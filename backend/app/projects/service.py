@@ -1191,7 +1191,7 @@ def refresh_project_financial_summary() -> dict:
                 ON qtl.line_customer_qbo_id = qc.qbo_id
               INNER JOIN myapp.qbo_transactions qt
                 ON qt.id = qtl.transaction_id
-                AND qt.entity_type IN ('Bill', 'Check', 'CreditCardCharge', 'Purchase', 'PurchaseOrder', 'VendorCredit')
+                AND qt.entity_type IN ('Bill', 'Check', 'Purchase', 'VendorCredit')
               WHERE qc.is_project = 1
             ),
 

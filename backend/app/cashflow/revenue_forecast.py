@@ -5,8 +5,9 @@ from app + QBO data instead of hand-kept rows.
 
 How each month is built (same rules as the workbook):
   * every job's value is spread linearly by CALENDAR DAY across its dates;
-  * open quotes count at their win probability (20/40/60/80% from the status;
-    Red Flag 80%; Inactive / Lost count as nothing);
+  * quotes count by the one rule in quote_rule.py (40%+ open quotes at their
+    win chance; won / Red Flag quotes not in QuickBooks yet; placeholder and
+    passed dates listed as not scheduled);
   * gross profit = each job's own OH&P % x its monthly revenue (no flat GM%);
   * operating profit = GP - overhead - owner comp; revenue gap to breakeven
     = |loss| / that month's GM%.
@@ -141,7 +142,7 @@ def _won_projects(conn):
     return proj
 
 
-def build(start=None, months=12):
+def build(start=None, months=12, min_prob=40):
     today = date.today()
     start = date(start.year, start.month, 1) if start else date(today.year, today.month, 1)
     months = max(1, min(int(months or 12), 60))
@@ -195,7 +196,7 @@ def build(start=None, months=12):
               "start": str(min(s for s, _ in p["ranges"])) if p["ranges"] else None,
               "end": str(max(e for _, e in p["ranges"])) if p["ranges"] else None}
         if not p["ranges"]:
-            unscheduled.append({**it, "reason": "Won — no Schedule dates"})
+            unscheduled.append({**it, "reason": "Won, no dates in Project Setup"})
             continue
         last = max(e for _, e in p["ranges"])
         if last < start:
@@ -203,38 +204,22 @@ def build(start=None, months=12):
         it["alloc"] = _allocate(p["ranges"], p["value"], mlist)
         items.append(it)
 
-    # ── pipeline (and won quotes with no QBO project) ──
-    for o in opps:
-        bucket, w = _bucket_for(o["pipeline_status"])
-        if not bucket:
+    # ── pipeline (and won quotes with no QBO project): the one quote rule ──
+    from . import quote_rule as QR
+    with engine.connect() as conn:
+        qr = QR.quotes(conn, today, min_prob)
+    for q in qr["counted"] + qr["unscheduled"]:
+        it = {"kind": "opportunity", "id": q["id"], "quote": q["quote"], "name": q["name"],
+              "customer": q["customer"], "bucket": q["bucket"], "weight": q["weight"],
+              "value": q["value"], "weighted": q["weighted"], "ohp_pct": round(q["ohp_pct"] * 100, 2),
+              "start": str(q["start"]) if q["start"] else None, "end": str(q["end"]) if q["end"] else None,
+              "end_estimated": q["end_estimated"]}
+        if q["reason"]:
+            unscheduled.append({**it, "reason": q["reason"]})
             continue
-        if o["project_qbo_id"] and o["project_qbo_id"] in linked and bucket in ("won", "red_flag"):
-            continue  # counted from the project above
-        val = float((o["order_value"] if bucket == "won" and o["order_value"] else o["contract_value"]) or 0)
-        if val <= 0:
+        if q["end"] < start:
             continue
-        # Workbook rule: OH&P $ / total contract value; the stored % as fallback.
-        tcv = float(o["contract_value"] or 0) or val
-        pct = (float(o["ohp_amount"]) / tcv if o["ohp_amount"] is not None and tcv
-               else float(o["ohp_pct"] or 0) / 100)
-        s = o["target_start_date"]
-        e = o["target_end_date"]
-        est_end = False
-        if s and not e:
-            d = float(o["labor_days"] or 0) + float(o["travel_days"] or 0)
-            e = s + timedelta(days=max(0, math.ceil(max(d, 1) * 7 / 5) - 1))
-            est_end = True
-        name = o["title"] or o["customer"] or f"Quote {o['quote_number']}"
-        it = {"kind": "opportunity", "id": o["id"], "quote": o["quote_number"], "name": name,
-              "customer": o["customer"], "bucket": bucket, "weight": w,
-              "value": round(val, 2), "weighted": round(val * w, 2), "ohp_pct": round(pct * 100, 2),
-              "start": str(s) if s else None, "end": str(e) if e else None, "end_estimated": est_end}
-        if not s:
-            unscheduled.append({**it, "reason": "No start date"})
-            continue
-        if e < start:
-            continue
-        it["alloc"] = _allocate([(s, e)], val * w, mlist)
+        it["alloc"] = _allocate([(q["start"], q["end"])], q["weighted"], mlist)
         items.append(it)
 
     # ── roll-up ──
@@ -285,6 +270,6 @@ def build(start=None, months=12):
         },
         "items": sorted(items, key=lambda x: -sum(x["months"])),
         "unscheduled": sorted(unscheduled, key=lambda x: -x["weighted"]),
-        "as_of": str(today), "window_end": str(win_end),
+        "as_of": str(today), "window_end": str(win_end), "quote_rules": qr["rules"],
         "avg_won_ohp_pct": round(avg_pct * 100, 2),
     }

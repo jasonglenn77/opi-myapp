@@ -1,0 +1,11 @@
+-- What's new: finance pages merged (2026-12-01). Overview, Margins by PM and
+-- Financials became one Financials page with three tabs. Revenue Forecast became
+-- Cash Plan's Monthly P&L tab with the same quote rule. Project Money's bills list
+-- moved to Invoice & Pay Dates. One money definition across pages.
+INSERT INTO release_notes (title, body, page, tour_key, capability, published_at, created_by)
+SELECT * FROM (
+  SELECT 'Financials is one page with three tabs' AS title, 'Overview, Margins by PM and Financials are now the tabs of one Financials page. Today shows how finished jobs did over the last 12 months (revenue, cost, profit and margin against what the estimates planned), the queues and the money going out. Margins & job cost has the PM-by-month table, a Closed out only switch and job cost against estimate. Projects ledger is the old Financials table, with a stage filter (under way, finished, closed out) and each job''s status as Setup and Closeout show it. Every page now works out revenue, cost and margin the same way, and card refunds and vendor credits reduce cost.' AS body, '#/financials' AS page, NULL AS tour_key, 'page.financials' AS capability, NOW() AS published_at, 'release-finance-merges' AS created_by
+  UNION ALL SELECT 'Monthly P&L is a Cash Plan tab', 'Revenue Forecast is now the Monthly P&L tab of Cash Plan, and both tabs count the same quotes: open quotes at 40% or more by default (change it with the Quotes setting, which both tabs share), Won work counts once Project Setup has made its QuickBooks project, and Red Flag quotes don''t count. Quotes with no start date, a placeholder start (exactly 90 days after the RFQ) or a start that has passed are listed under Not in the forecast instead of being placed in a month.', '#/cashflow-plan', NULL, 'page.cashflow', NOW() - INTERVAL 1 SECOND, 'release-finance-merges'
+  UNION ALL SELECT 'QuickBooks bills on Invoice & Pay Dates', 'Invoice & Pay Dates has a QuickBooks bills tab: the bills, card charges, checks and credits booked to each job over the last few weeks, with what is still open. Every tab can now be grouped by week or by job. Project Money is off the menu.', '#/pay-dates', NULL, 'page.cashflow', NOW() - INTERVAL 2 SECOND, 'release-finance-merges'
+) d
+WHERE NOT EXISTS (SELECT 1 FROM release_notes WHERE created_by = 'release-finance-merges')

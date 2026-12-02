@@ -141,25 +141,18 @@ def build(weeks=13, biweekly=True, anchor=None, min_prob=40):
     line("won_unscheduled_out", "out", "Won, not scheduled: crew & expenses", won_out, layer="won",
          note="Their scheduled crew pay and expenses, over the first two weeks of the assumed start.")
 
-    # Pipeline: open quotes, weighted.
+    # Pipeline: open quotes, weighted, by the one quote rule (quote_rule.py,
+    # shared with Monthly P&L). Won quotes count only once Project Setup has made
+    # the QuickBooks project (then through the forecast lines above).
+    from . import quote_rule as QR
+    with engine.connect() as conn:
+        qr = QR.quotes(conn, today, min_prob)
     pin, pout = z(), z()
     counted, by_bucket = 0, {}
-    with engine.connect() as conn:
-        opps = conn.execute(text("""
-            SELECT id, quote_number, title, pipeline_status, contract_value, ohp_amount, target_start_date, target_end_date,
-                   labor_days, travel_days
-            FROM opportunities WHERE active = 1 AND status NOT IN ('won', 'lost') AND contract_value > 0
-              AND target_start_date >= :since"""), {"since": today - timedelta(days=30)}).mappings().all()
-    for o in opps:
-        bucket, w = _bucket_for(o["pipeline_status"])
-        if not bucket or bucket in ("won", "red_flag") or w * 100 < min_prob:
-            continue
-        val = float(o["contract_value"]) * w
-        cost = max(0.0, float(o["contract_value"]) - float(o["ohp_amount"] or 0)) * w
-        s = max(o["target_start_date"], today + timedelta(days=ORDER_LEAD_DAYS))
-        e = o["target_end_date"] or s + timedelta(days=max(0, math.ceil(max(float(o["labor_days"] or 0) + float(o["travel_days"] or 0), 1) * 7 / 5) - 1))
-        if e < s:
-            e = s
+    for q in qr["counted"]:
+        val, cost = q["weighted"], max(0.0, q["value"] - q["ohp_amount"]) * q["weight"]
+        s = max(q["start"], today + timedelta(days=ORDER_LEAD_DAYS))
+        e = max(q["end"], s)
         hit = False
         for pct, d in zip(TERMS, (s - timedelta(days=ORDER_LEAD_DAYS) + timedelta(days=PAY_LAG_DAYS),
                                    s + timedelta(days=PAY_LAG_DAYS), e + timedelta(days=PAY_LAG_DAYS))):
@@ -170,9 +163,11 @@ def build(weeks=13, biweekly=True, anchor=None, min_prob=40):
             hit |= _add(pout, s + timedelta(weeks=k), cost / wk, week_ends, week_ends[0] - timedelta(days=6))
         if hit:
             counted += 1
-            by_bucket[o["pipeline_status"]] = by_bucket.get(o["pipeline_status"], 0) + 1
+            by_bucket[q["bucket"]] = by_bucket.get(q["bucket"], 0) + 1
+    unsched = len([q for q in qr["unscheduled"] if not q["won"]])
     line("pipeline_in", "in", "Pipeline (weighted)", pin, layer="pipeline",
-         note=f"{counted} open quotes at {min_prob}%+ with a start date, at value x win probability, billed 35/35/30.")
+         note=f"{counted} open quotes at {min_prob}%+ with a start date, at value x win probability, billed 35/35/30."
+              + (f" {unsched} more have no usable start date (none, a placeholder, or passed) and aren't counted." if unsched else ""))
     line("pipeline_out", "out", "Pipeline costs (weighted)", pout, layer="pipeline",
          note="Their cost (value minus OH&P) x win probability, spread over the job.")
 

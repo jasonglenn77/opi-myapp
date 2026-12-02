@@ -13,6 +13,8 @@
 // come from), walks the controls in the order they appear, and ends with what to
 // do next and where related answers live. Keep the words in OPI's office language.
 
+import { finTab, cashPlanTab } from "./fin-tabs.js";
+
 const navItem = (href) => () => document.querySelector(`#sidebar a.nav-item[href="${href}"]`);
 const navGroup = (href) => () => navItem(href)()?.closest(".nav-group");
 
@@ -27,7 +29,7 @@ export const TOURS = {
       { el: navItem("#/running"), title: "Running Jobs: every job under way", body: "How each job is going: how far along it is against its days, costs against plan, checkpoints and sign-offs, invoices and crew pay, its problems, and the customer and crew updates the PM owes.\nGo here for: \"How is the Amazon job going?\" or \"Which jobs are over budget?\"" },
       { el: navGroup("#/projects"), title: "Run projects: the rest", body: "• All Projects: every project. Click one to open its workspace.\n• PM Portal: the PMs' own page for their jobs, crew forms and receipts.\n• Ashley's Tracker: invoices to send, late and paid.\n• Issues: every problem the app finds, in one list.\n• Project Closeout: finished jobs until they're billed, paid, paid out and closed.\n• Change Orders: every change order from sent to invoiced." },
       { el: navGroup("#/crew-payments"), title: "Bill & pay", body: "• Contractor Payments: each crew's pay schedule against what QuickBooks shows was paid.\n• Invoice & Pay Dates: every invoice, crew payment and planned expense across all jobs, by date. Change a date here and the job's schedule changes too.\n• Project Money: money in and out per job, by week.\nGo here for: \"What do we owe crews?\" or \"Which invoices are late?\"" },
-      { el: navGroup("#/overview"), title: "Finance: the company view", body: "• Overview: the owners' one glance (Today tiles and job costs).\n• Financials: every project's contract, invoiced, costs and margin.\n• Margins by PM: finished jobs by PM and month.\n• Cash Flow and Cash Plan: the weeks ahead. Cash Plan adds won jobs not yet scheduled, the weighted pipeline and payroll, and prints an owner report.\n• Revenue Forecast and Assumptions: billing ahead, and the averages behind every date and amount." },
+      { el: navGroup("#/financials"), title: "Finance: the company view", body: "• Financials: the owners' page. Today (results and queues), Margins & job cost (by PM and month, cost against estimate), and the Projects ledger (every project's numbers).\n• Cash Flow and Cash Plan: the weeks ahead. Cash Plan adds won jobs not yet scheduled, the weighted pipeline and payroll, prints an owner report, and has a Monthly P&L tab.\n• Assumptions: the averages behind every date and amount." },
       { el: navGroup("#/review"), title: "Data: keeping the numbers honest", body: "• Data Review: every place OPI's sheets, QuickBooks and the app disagree, to fix or set aside.\n• QuickBooks: the connection and the nightly sync.\n• Lookup Values and Rate Tables: the numbers quoting uses." },
       { el: navGroup("#/users"), title: "People & access", body: "Users and their roles, PMs and work crews (with crew passcodes), and the feedback people send from the Help menu.", optional: true },
       { title: "Where to go when you want to know…", body: "• A quote's status → Pipeline\n• What's left to set up on a new job → Project Setup\n• Who's free, PM or crew → Schedules, or the PM and crew cards in Project Setup\n• How a running job is doing → Running Jobs\n• Invoices to send or late → Ashley's Tracker or Invoice & Pay Dates\n• What needs attention anywhere → Issues\n• What we owe crews → Contractor Payments\n• Cash for the next 13 weeks → Cash Plan\n• How profitable jobs were → Margins by PM" },
@@ -227,8 +229,8 @@ export const TOURS = {
     steps: [
       { title: "Every money date, all jobs", body: "Every invoice to send, payment to collect, crew payment and planned expense across all projects, by date, so nothing slips. The same rows as each project's Billing & Schedule tab." },
       { el: "#pdRoot .su-kpis", title: "What's late and what's coming", body: "Invoices overdue to send, payments late, crew pay past due, and the next two weeks in and out." },
-      { el: "#pdRoot .tabs", title: "What to show", body: "Invoices and crew pay, only invoices, only crew pay, or planned expenses." },
-      { el: "#pdFilters", title: "Filters", body: "Date range, only overdue, a PM, a crew, or search." },
+      { el: "#pdRoot .su-bar-row .tabs", title: "What to show", body: "Invoices and crew pay, only invoices, only crew pay, planned expenses, or the QuickBooks bills and card charges already booked to each job." },
+      { el: "#pdFilters", title: "Filters", body: "By week or by job, date range, only overdue, a PM, a crew, or search." },
       { el: "#pdList", title: "Change a date here", body: "Overdue rows sit at the top in red. Change a date or amount and the project's schedule changes too; the PM is told." },
       { title: "Next", body: "• Invoicing day to day → Ashley's Tracker\n• What it does to cash → Cash Plan" },
     ],
@@ -243,32 +245,35 @@ export const TOURS = {
   },
 
   // ───────────────────────────────────────────────────────────── Finance
-  "#/overview": {
-    title: "Overview",
+  "#/financials:today": {
+    title: "Financials: Today",
     steps: [
-      { title: "Overview: the owners' one glance", body: "Today's priorities across the company, then how jobs have done on cost." },
+      { title: "Financials", body: "The owners' money page, in three tabs: Today, Margins & job cost, and the Projects ledger." },
+      { el: "#finTabs", title: "Tabs", body: "Today is the one glance. Margins & job cost shows how finished jobs did. The Projects ledger lists every project's numbers." },
+      { el: "#ovResults", title: "Results", body: "Finished jobs in the last 12 months: revenue, cost, profit and margin, against the margin the estimates planned. Jobs with nothing billed or no costs yet aren't counted." },
       { el: "#ovToday", title: "Today", body: "Lowest cash ahead, new jobs to set up, invoices overdue to send, finished jobs not closed, and open problems. Each tile opens its page." },
-      { el: "#ovRoot", title: "Job costs", body: "Finished or active jobs over a period: estimate against actual by cost type, and the jobs furthest off." },
-      { title: "Next", body: "• Cash ahead → Cash Plan\n• Margins by PM → Margins by PM\n• How running jobs are doing → Running Jobs" },
+      { el: "#ovMoney", title: "Money going out", body: "Crew pay and expenses coming due, and Data Review items." },
     ],
   },
-  "#/financials": {
-    title: "Financials",
+  "#/financials:ledger": {
+    title: "Financials: Projects ledger",
     steps: [
-      { title: "Financials", body: "Every project's numbers in one table: contract, invoiced, open balance, estimated cost, actual expense and the difference. From QuickBooks." },
+      { title: "Projects ledger", body: "Every project's numbers in one table: contract, invoiced, open balance, estimated cost, actual cost and profit. From QuickBooks." },
+      { el: "#stageTabs", title: "Stage", body: "All jobs, jobs under way, finished jobs, or only jobs Closeout has signed off." },
       { el: "#kpiStrip", title: "Totals", body: "The totals for what's shown." },
       { el: "#searchInput", title: "Search and filters", body: "Search, and each column's filter. Clear Filters resets them." },
       { el: "#projectsTableScroll", title: "Projects", body: "Click a heading to sort; click a project to open its Financials tab. Export sends what's shown to Excel." },
     ],
   },
-  "#/margins": {
-    title: "Margins by PM & Month",
+  "#/financials:margins": {
+    title: "Financials: Margins & job cost",
     steps: [
       { title: "Margins by PM", body: "Finished jobs grouped by the month they finished and their PM: revenue, cost, profit and margin, against what the estimate planned. A job's month comes from its completion form, else its last scheduled day." },
       { el: "#mgRoot .su-kpis", title: "Totals", body: "Revenue, cost, profit and margin for the period." },
-      { el: "#mgMonths, #mgPm", title: "Period and PM", body: "Last 6 to 36 months, one PM or all." },
+      { el: "#mgMonths, #mgPm, #mgClosed", title: "Period, PM, closed out", body: "Last 6 to 36 months, one PM or all, and optionally only jobs Closeout has signed off (their numbers are final)." },
       { el: ".mg-table", title: "PM by month", body: "Each cell: margin, revenue and job count. Red under 10%, amber under 20%. Click a cell (or a total) to list its jobs." },
       { el: "#mgExport", title: "Export", body: "Sends exactly the jobs listed to Excel. Jobs finished in the last 45 days are marked: their bills may still be coming." },
+      { el: "#mgJobCost", title: "Job cost vs estimate", body: "Finished or active jobs: estimate against actual by cost type, and the jobs furthest off. Click a category for its jobs." },
     ],
   },
   "#/cashflow": {
@@ -285,6 +290,7 @@ export const TOURS = {
   "#/cashflow-plan": {
     title: "Cash Plan",
     steps: [
+      { el: "#cpTabs", title: "Two views", body: "Weekly cash (this view) and the Monthly P&L: revenue, profit and the breakeven gap by month." },
       { title: "Cash Plan: the owners' cash view", body: "The cash forecast plus what's not on it yet: invoices and costs from won jobs not yet scheduled and from the weighted pipeline, payroll on its own line, and crew pay on the bi-weekly paydays." },
       { el: "#cpnKpis", title: "Where cash lands", body: "Today's balance, the lowest balance ahead and its week, and money in and out." },
       { el: "#cpnProb, #cpnWeeks", title: "What-ifs", body: "Which pipeline quotes count (by win chance), how many weeks, and the crew payday rhythm. Switch the won-jobs and pipeline lines on or off." },
@@ -293,12 +299,12 @@ export const TOURS = {
       { el: "#cpnPrint", title: "Owner report", body: "A clean page to print or save as PDF." },
     ],
   },
-  "#/revenue": {
-    title: "Revenue Forecast",
+  "#/cashflow-plan:pnl": {
+    title: "Cash Plan: Monthly P&L",
     steps: [
-      { title: "Revenue Forecast", body: "Billing ahead by month, from scheduled jobs and open quotes, so you can see the work coming in." },
+      { title: "Monthly P&L", body: "Earned revenue, gross profit, overhead and operating profit by month, from scheduled jobs and the weighted pipeline, and the revenue needed to break even. Quotes count by the same rule as the weekly Cash Plan." },
       { el: "#rfStart", title: "Range", body: "Start month and how many months." },
-      { el: "#rfRoot", title: "The forecast", body: "Monthly totals, with the jobs and quotes behind them. Won jobs with no dates are listed apart." },
+      { el: "#rfRoot", title: "The forecast", body: "Monthly totals, with the jobs and quotes behind them. Jobs and quotes with no usable dates are listed apart, with the reason." },
       { el: "#rfInfo", title: "How it works", body: "How each amount is placed." },
     ],
   },
@@ -398,6 +404,8 @@ export const TOURS = {
 // The project workspace has its id in the route; tours are matched by prefix.
 export function tourFor(hash) {
   const h = (hash || "").split("?")[0];
+  if (h === "#/financials") return `#/financials:${finTab(hash)}`;
+  if (h === "#/cashflow-plan" && cashPlanTab(hash) === "pnl") return "#/cashflow-plan:pnl";
   if (TOURS[h]) return h;
   if (h.startsWith("#/entity/project/")) return "#/entity/project";
   return null;

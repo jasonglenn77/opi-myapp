@@ -2,11 +2,13 @@
 // forecast plus, as switchable lines: won jobs not scheduled yet, the weighted
 // pipeline, payroll on its own line, and crew pay on bi-weekly paydays. A balance
 // chart with the lowest week marked, and a printable one-page owner report.
-// The Cash Flow page (#/cashflow) stays as it is.
+// The Cash Flow page (#/cashflow) stays as it is. Monthly P&L tab: revenue.js.
+// Which quotes count: backend cashflow/quote_rule.py (shared with Monthly P&L).
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { day, money0 } from "../utils/ui.js";
+import { cashPlanTabsHtml } from "../utils/fin-tabs.js";
 
 const LAYERS = [["won", "Won, not scheduled"], ["pipeline", "Pipeline (weighted)"]];
 const k$ = (n) => { const a = Math.abs(n); const s = n < 0 ? "-" : ""; return a >= 1e6 ? `${s}$${(a / 1e6).toFixed(2)}M` : a >= 1e3 ? `${s}$${Math.round(a / 1e3)}k` : `${s}$${Math.round(a)}`; };
@@ -21,7 +23,7 @@ export async function cashPlanPage(routeFn) {
   setShell({
     title: "Cash Plan",
     subtitle: "The owners' view: the cash forecast, plus won jobs not scheduled yet, the weighted pipeline, payroll and bi-weekly crew pay. Switch lines on and off to see what-ifs.",
-    bodyHtml: `<div id="cpnRoot"><div class="card p-6 text-sm text-black/45">Building the plan…</div></div>`,
+    bodyHtml: `${cashPlanTabsHtml("weekly")}<div id="cpnRoot"><div class="card p-6 text-sm text-black/45">Building the plan…</div></div>`,
     routeFn,
   });
   const root = document.getElementById("cpnRoot");

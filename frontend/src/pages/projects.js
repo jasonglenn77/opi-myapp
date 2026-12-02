@@ -2,6 +2,15 @@ import { api, hasCapability } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
 import { exportFinancialRows } from "../utils/financial-export.js";
+import { finTabsHtml } from "../utils/fin-tabs.js";
+
+// Financials > Projects ledger (#/financials?tab=ledger). Stage = the job's
+// derived status (projects/lifecycle.py, on /projects/basic as r.life):
+// under way = set up through on hold, finished = closing or closed (Closeout's
+// definition), closed out = Closeout signed off.
+const STAGES = [["all", "All jobs", null], ["active", "Under way", ["setup", "ready", "in_progress", "on_hold"]],
+                ["finished", "Finished", ["closing", "closed"]], ["closed", "Closed out", ["closed"]]];
+const inStage = (r, k) => { const st = STAGES.find(([x]) => x === k); return !st || !st[2] || st[2].includes(r.life?.status); };
 
 export async function projectsPage(routeFn) {
   // Data loads progressively AFTER the shell is rendered:
@@ -13,6 +22,7 @@ export async function projectsPage(routeFn) {
   // numeric range filters are { min:"", max:"" }.
   const state = {
     q:                "",
+    stage:            (() => { try { return localStorage.getItem("opi_ledger_stage") || "all"; } catch (_) { return "all"; } })(),
     sortKey:          "project_name",
     sortDir:          "asc",
     openFilter:       null,
@@ -86,7 +96,12 @@ export async function projectsPage(routeFn) {
     return "text-black/60";
   }
 
+  // Status = the job's derived status (projects/lifecycle.py), the same one
+  // Setup, Closeout, the PM Portal and Ashley's Tracker show (2026-12-01).
+  const LIFE = { setup: "Setup", ready: "Ready", in_progress: "In progress", on_hold: "On hold",
+                 closing: "Finished", closed: "Closed out", canceled: "Canceled" };
   function statusLabel(s) {
+    if (LIFE[s]) return LIFE[s];
     return s === "not_started"     ? "Not Started"    :
            s === "in_progress"     ? "In Progress"    :
            s === "on_hold"         ? "On Hold"        :
@@ -95,16 +110,18 @@ export async function projectsPage(routeFn) {
            s === "needs_attention" ? "Needs Attn"     : s;
   }
 
-  function statusBadges(statusStr) {
+  function statusBadges(statusStr, why = "") {
     if (!statusStr) return '<span class="text-black/30">—</span>';
     return statusStr.split(",").map(s => s.trim()).filter(Boolean).map(s => {
       const cls =
+        s === "setup" || s === "on_hold" ? "bg-kpi-attention-bg border-kpi-attention-bd text-kpi-attention-text" :
+        s === "closing" || s === "closed" ? "bg-kpi-completed-bg border-kpi-completed-bd text-kpi-completed-text" :
         s === "in_progress"     ? "bg-kpi-inProgress-bg border-kpi-inProgress-bd text-kpi-inProgress-text" :
         s === "completed"       ? "bg-kpi-completed-bg  border-kpi-completed-bd  text-kpi-completed-text"  :
         s === "canceled"        ? "bg-red-50 border-red-200 text-red-700"                                  :
         s === "needs_attention" ? "bg-kpi-attention-bg  border-kpi-attention-bd  text-kpi-attention-text"  :
                                   "bg-kpi-notStarted-bg border-kpi-notStarted-bd text-kpi-notStarted-text";
-      return `<span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${cls}">${escapeHtml(statusLabel(s))}</span>`;
+      return `<span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${cls}"${why ? ` title="${escapeHtml(why)}"` : ""}>${escapeHtml(statusLabel(s))}</span>`;
     }).join(" ");
   }
 
@@ -314,11 +331,7 @@ export async function projectsPage(routeFn) {
     } else if (MULTISELECT_COLS.includes(key)) {
       const titleMap = { all_statuses: "Filter Status", all_project_managers: "Filter PM", all_work_crews: "Filter Crew" };
       const rawOpts = key === "all_statuses"
-        ? [{ value: "needs_attention", label: "Needs Attention" },
-           { value: "not_started",     label: "Not Started" },
-           { value: "in_progress",     label: "In Progress" },
-           { value: "completed",       label: "Completed" },
-           { value: "canceled",        label: "Canceled" }]
+        ? Object.entries(LIFE).map(([value, label]) => ({ value, label }))
         : getOptions(key).map(x => ({ value: x, label: x }));
       const selected = state.filters[key] || [];
       const optRows = rawOpts.map(({ value, label }) => {
@@ -457,6 +470,7 @@ export async function projectsPage(routeFn) {
   // ── page HTML ──────────────────────────────────────────────────────────────
 
   const bodyHtml = `
+    ${finTabsHtml("ledger")}
     <div id="projectsPageRoot" class="flex flex-col gap-3">
 
       <!-- KPI strip — explicit text-ink-900 so it never inherits text-white -->
@@ -479,7 +493,10 @@ export async function projectsPage(routeFn) {
               </button>
             </div>
           </div>
-          <div id="rowCount" class="text-xs font-semibold text-black/50">Showing 0 projects</div>
+          <div class="flex flex-wrap items-center gap-3">
+            <div id="stageTabs"></div>
+            <div id="rowCount" class="text-xs font-semibold text-black/50">Showing 0 projects</div>
+          </div>
         </div>
 
         <!-- Single scroll container — both axes; thead sticky to top of THIS div -->
@@ -620,7 +637,7 @@ export async function projectsPage(routeFn) {
 
   setShell({
     title:      "Financials",
-    subtitle:   "Per-project financial breakdown — estimates, invoicing, costs, and margin. Status, team, and schedule mirror each project's assignment.",
+    subtitle:   "Every project's contract, invoiced, open balance, estimated cost, actual cost and profit.",
     bodyHtml,
     showLogout: true,
     routeFn,
@@ -658,7 +675,6 @@ export async function projectsPage(routeFn) {
 
   // Hide the empty page-title block on both layouts (saves ~56px of chrome).
   const pageTitleBlock = document.getElementById("pageTitle")?.closest(".mb-5");
-  if (pageTitleBlock) pageTitleBlock.style.display = "none";
 
   function fitCardHeight() {
     const card = document.getElementById("projectsCard");
@@ -730,9 +746,7 @@ export async function projectsPage(routeFn) {
           </td>
 
           <td class="py-1.5 px-2 text-xs">
-            ${r.needs_assignment === 1
-              ? '<span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold bg-kpi-attention-bg border-kpi-attention-bd text-kpi-attention-text whitespace-nowrap">Needs Attn</span>'
-              : statusBadges(r.all_statuses)}
+            ${statusBadges(r.all_statuses, r.life?.why || "")}
           </td>
 
           <td class="py-1.5 px-2 text-xs whitespace-nowrap"
@@ -788,6 +802,7 @@ export async function projectsPage(routeFn) {
   function filtered() {
     const q = normalize(state.q);
     return rows.filter(r => {
+      if (!inStage(r, state.stage)) return false;
       if (state.filters.project_name &&
           !normalize(r.project_name).includes(normalize(state.filters.project_name))) return false;
 
@@ -841,7 +856,22 @@ export async function projectsPage(routeFn) {
     });
   }
 
+  function renderStages() {
+    const el = document.getElementById("stageTabs");
+    if (!el) return;
+    el.innerHTML = `<div class="tabs" role="tablist">${STAGES.map(([k, l]) =>
+      `<button type="button" role="tab" class="tab !text-xs !py-1 !px-2.5" data-stage="${k}" aria-selected="${state.stage === k}">${l}${state.loadingBasic ? "" : ` <span class="tab-n">${rows.filter((r) => inStage(r, k)).length}</span>`}</button>`).join("")}</div>`;
+  }
+  document.getElementById("stageTabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-stage]");
+    if (!b) return;
+    state.stage = b.dataset.stage;
+    try { localStorage.setItem("opi_ledger_stage", state.stage); } catch (_) {}
+    renderAll(true);
+  });
+
   function renderAll(skipThead = false) {
+    renderStages();
     const list = sorted(filtered());
     renderKpiStrip(list);
     if (!skipThead) renderThead();
@@ -1008,6 +1038,8 @@ export async function projectsPage(routeFn) {
       else                                    state.filters[k] = "";
     });
     document.getElementById("searchInput").value = "";
+    state.stage = "all";
+    try { localStorage.setItem("opi_ledger_stage", "all"); } catch (_) {}
     renderAll();
   });
 
@@ -2085,6 +2117,8 @@ async function openArModal(triggerEl, qboIds = []) {
   // As soon as basic data arrives, show the real rows with skeleton financials
   basicPromise.then(data => {
     rows = data.projects || [];
+    // One status per job, derived (see LIFE); the per-line statuses stay on line_statuses.
+    rows.forEach((r) => { r.line_statuses = r.all_statuses; r.all_statuses = r.life?.status || ""; });
     state.loadingBasic = false;
     renderAll();
     requestAnimationFrame(() => requestAnimationFrame(fitCardHeight));

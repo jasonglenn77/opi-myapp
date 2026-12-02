@@ -1686,7 +1686,7 @@ body.hp-explaining, body.hp-explaining * { cursor:help !important; }
 .mg-btn.on { background:#eef4fb; box-shadow:inset 0 0 0 1px #bfd3ea; }
 .mg-btn:focus-visible { outline:2px solid #4f7f61; }
 .mg-jobs th, .mg-jobs td { padding:7px 12px; border-top:1px solid rgba(0,0,0,.05); text-align:left; white-space:nowrap; }
-.mg-jobs thead th { font-size:10.5px; text-transform:uppercase; letter-spacing:.03em; color:rgba(0,0,0,.5); background:#f8fafc; border-top:0; }
+.mg-jobs thead th { font-size:10.5px; text-transform:uppercase; letter-spacing:.03em; color:rgba(0,0,0,.5); background:#f8fafc; border-top:0; position:sticky; top:0; z-index:1; }
 .mg-jobs .r { text-align:right; }
 
 /* ── Step cards (utils/stepcards.js): Project Setup + Project Closeout ───── */

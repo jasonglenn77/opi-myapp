@@ -1,7 +1,9 @@
-// Overview — the company-wide view for owners and the office.
+// Financials > Today (#/financials?tab=today), the owners' one glance, and the
+// job cost table that Financials > Margins & job cost mounts (mountJobCost).
 //
-//   Money tiles   crew pay and expenses coming due, what's past due (from the
-//                 Project Money schedule), and open Data Review items.
+//   Today          results of finished jobs (the shared money definition,
+//                  jobcost/service.py job_money, via /api/margins), the Today
+//                  queue strip, money coming due and open Data Review items.
 //   Job cost vs estimate   per cost category (crew labor, lifts, materials,
 //                 lodging, ...): estimated vs actual dollars, actual/estimate,
 //                 the typical job, how many jobs ran over and by how much, jobs
@@ -9,11 +11,13 @@
 //                 Click a category -> its jobs; click a job -> the estimate
 //                 lines and QuickBooks bills behind the numbers.
 // Definitions (finished job, "over") are on the Assumptions page.
-import { api } from "../api.js";
+import { api, hasCapability } from "../api.js";
 import { setShell } from "../shell.js";
 import { fmtMoney } from "../utils/format.js";
 import { escapeHtml } from "../utils/html.js";
 import { mountToday } from "../utils/today.js";
+import { finTabsHtml } from "../utils/fin-tabs.js";
+import { money0 } from "../utils/ui.js";
 
 const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
 const k = (n) => Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : Math.abs(n) >= 1000 ? `$${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : `$${Math.round(n)}`;
@@ -22,44 +26,11 @@ const PREF = "opi_overview_prefs";
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF) || "{}"); } catch (_) { return {}; } };
 const savePrefs = (p) => { try { localStorage.setItem(PREF, JSON.stringify(p)); } catch (_) {} };
 
-export async function overviewPage(routeFn) {
+export function mountJobCost(root) {
   const pf = loadPrefs();
-  const st = { scope: pf.scope || "finished", months: pf.months ?? 12, sum: null, money: null, review: null,
+  const st = { scope: pf.scope || "finished", months: pf.months ?? 12, sum: null,
                openCat: null, catJobs: {}, filter: "all", showAll: false, openJob: null, jobDetail: {} };
-  setShell({
-    title: "Overview",
-    subtitle: "Company-wide: money coming due, job cost against estimate, and records that need attention.",
-    bodyHtml: `<div id="ovToday" class="mb-6"></div><div id="ovRoot" class="grid" style="grid-template-columns:minmax(0,1fr);gap:20px"><div class="card p-6 text-sm text-black/45">Loading…</div></div>`,
-    routeFn,
-  });
-  const root = document.getElementById("ovRoot");
-  mountToday(document.getElementById("ovToday"));
   const qs = () => `scope=${st.scope}&months=${st.scope === "active" ? 0 : st.months}`;
-
-  // ---- money + review tiles --------------------------------------------------
-  function tiles() {
-    const m = st.money;
-    const tile = (href, label, val, sub, tone = "") => `<a href="${href}" class="card p-4 block hover:shadow-md transition-shadow">
-      <div class="text-[11px] uppercase tracking-wide text-black/45">${label}</div>
-      <div class="text-xl font-bold tabular-nums mt-1 ${tone}">${val}</div><div class="text-xs text-black/50 mt-0.5">${sub}</div></a>`;
-    if (!m) return `<div class="card p-4 text-sm text-black/45">Loading money schedule…</div>`;
-    const sum = (rows) => rows.reduce((a, r) => a + r.amount, 0);
-    const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
-    const in4 = addDays(m.this_week_end, 21);
-    const payday = m.planned.filter((r) => r.kind === "crew" && !r.overdue && r.date === m.next_payday);
-    const crew4 = m.planned.filter((r) => r.kind === "crew" && !r.overdue && r.date <= in4);
-    const exp4 = m.planned.filter((r) => r.kind === "expense" && !r.overdue && r.date <= in4);
-    const late = m.planned.filter((r) => r.overdue);
-    const rv = st.review;
-    const openRv = rv ? Object.values(rv.counts || {}).reduce((a, c) => a + (c.open || 0), 0) : null;
-    return `<div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
-      ${tile("#/money", `Next payday · ${day(m.next_payday)}`, fmtMoney(sum(payday)), `${payday.length} crew payments`)}
-      ${tile("#/money", "Crew pay, next 4 weeks", fmtMoney(sum(crew4)), `${new Set(crew4.map((r) => r.entity_id)).size} projects`)}
-      ${tile("#/money", "Expenses, next 4 weeks", fmtMoney(sum(exp4)), "planned, not yet billed")}
-      ${tile("#/money", "Past due", fmtMoney(sum(late)), `${late.length} planned payments or bills`, late.length ? "text-rose-700" : "")}
-      ${tile("#/review", "Data Review", openRv != null ? openRv.toLocaleString() : "…", openRv != null ? "open items where records disagree" : "checking…", openRv ? "text-amber-700" : "")}
-    </div>`;
-  }
 
   // ---- job cost --------------------------------------------------------------
   // Each bar is scaled to its own estimate (the dark tick = 100%, the bar runs
@@ -216,7 +187,6 @@ export async function overviewPage(routeFn) {
       `<button ${attr}="${v}" class="px-3 py-1.5 font-semibold ${on ? "bg-ink-900 text-white" : "bg-white text-black/60 hover:bg-slate-200 hover:text-ink-900"}">${l}</button>`).join("")}</div>`;
     const s = st.sum;
     root.innerHTML = `
-      ${tiles()}
       <section class="card p-5">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div style="max-width:48rem">
@@ -287,6 +257,78 @@ export async function overviewPage(routeFn) {
 
   render();
   loadSummary();
-  api("/money/schedule?weeks_back=0&weeks_ahead=5").then((m) => { st.money = m; render(); }).catch(() => {});
-  api("/review/summary").then((r) => { st.review = r; render(); }).catch(() => {});
+}
+
+// ---- Today tab -----------------------------------------------------------------
+export async function overviewPage(routeFn) {
+  const st = { money: null, review: null, res: null };
+  setShell({
+    title: "Financials",
+    subtitle: "How finished jobs did, money coming due, and what needs attention today.",
+    bodyHtml: `${finTabsHtml("today")}<div id="ovResults" class="mb-6"></div><div id="ovToday" class="mb-6"></div><div id="ovMoney"></div>`,
+    routeFn,
+  });
+  const cash = hasCapability("page.cashflow");
+  mountToday(document.getElementById("ovToday"));
+
+  // Results: finished jobs (Closeout's definition: closing or closed) in the last
+  // 12 months, from the same rows as Margins & job cost. Jobs with nothing billed
+  // or no costs yet are left out of the totals there and here.
+  function results() {
+    const el = document.getElementById("ovResults");
+    if (!el) return;
+    const r = st.res;
+    if (!r) { el.innerHTML = `<div class="card p-4 text-sm text-black/45">Loading results…</div>`; return; }
+    const c = r.rows.filter((x) => x.counted);
+    const t = c.reduce((a, x) => ({ rev: a.rev + x.revenue, cost: a.cost + x.cost, profit: a.profit + x.profit }), { rev: 0, cost: 0, profit: 0 });
+    const pl = c.filter((x) => x.planned_margin != null && x.contract > 0);
+    const plRev = pl.reduce((a, x) => a + x.contract, 0), plProfit = pl.reduce((a, x) => a + x.planned_profit, 0);
+    const margin = t.rev ? t.profit / t.rev : null, planned = plRev ? plProfit / plRev : null;
+    const left = r.rows.length - c.length, closed = r.rows.filter((x) => x.closed).length;
+    const tile = (label, val, sub, tone = "") => `<a href="#/financials?tab=margins" class="card p-4 block hover:shadow-md transition-shadow">
+      <div class="text-[11px] uppercase tracking-wide text-black/45">${label}</div>
+      <div class="text-xl font-bold tabular-nums mt-1 ${tone}">${val}</div><div class="text-xs text-black/50 mt-0.5">${sub}</div></a>`;
+    el.innerHTML = `<div class="text-[11px] uppercase tracking-wide font-bold text-white/55 mb-2">Finished jobs, last 12 months</div>
+      <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
+      ${tile("Revenue", money0(t.rev), `${c.length} jobs · ${closed} closed out`)}
+      ${tile("Cost", money0(t.cost), "Bills and card charges on the jobs")}
+      ${tile("Profit", money0(t.profit), "Revenue minus cost")}
+      ${tile("Margin", pct(margin), planned != null ? `Estimates planned ${pct(planned)}` : "Profit ÷ revenue", margin != null && margin < 0.15 ? "text-rose-700" : "")}
+      ${left ? tile("Not counted yet", left, "Finished, but nothing billed or no costs yet", "text-amber-700") : ""}
+    </div>`;
+  }
+
+  function money() {
+    const el = document.getElementById("ovMoney");
+    if (!el) return;
+    const m = st.money;
+    const tile = (href, label, val, sub, tone = "") => `<a href="${href}" class="card p-4 block hover:shadow-md transition-shadow">
+      <div class="text-[11px] uppercase tracking-wide text-black/45">${label}</div>
+      <div class="text-xl font-bold tabular-nums mt-1 ${tone}">${val}</div><div class="text-xs text-black/50 mt-0.5">${sub}</div></a>`;
+    const rv = st.review;
+    const openRv = rv ? Object.values(rv.counts || {}).reduce((a, c) => a + (c.open || 0), 0) : null;
+    const reviewTile = tile("#/review", "Data Review", openRv != null ? openRv.toLocaleString() : "…", openRv != null ? "open items where records disagree" : "checking…", openRv ? "text-amber-700" : "");
+    if (!cash) { el.innerHTML = `<div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">${reviewTile}</div>`; return; }
+    if (!m) { el.innerHTML = `<div class="card p-4 text-sm text-black/45">Loading money schedule…</div>`; return; }
+    const sum = (rows) => rows.reduce((a, r) => a + r.amount, 0);
+    const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+    const in4 = addDays(m.this_week_end, 21);
+    const payday = m.planned.filter((r) => r.kind === "crew" && !r.overdue && r.date === m.next_payday);
+    const crew4 = m.planned.filter((r) => r.kind === "crew" && !r.overdue && r.date <= in4);
+    const exp4 = m.planned.filter((r) => r.kind === "expense" && !r.overdue && r.date <= in4);
+    const late = m.planned.filter((r) => r.overdue);
+    el.innerHTML = `<div class="text-[11px] uppercase tracking-wide font-bold text-white/55 mb-2">Money going out</div>
+      <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
+      ${tile("#/pay-dates", `Next payday · ${day(m.next_payday)}`, money0(sum(payday)), `${payday.length} crew payments`)}
+      ${tile("#/pay-dates", "Crew pay, next 4 weeks", money0(sum(crew4)), `${new Set(crew4.map((r) => r.entity_id)).size} projects`)}
+      ${tile("#/pay-dates", "Expenses, next 4 weeks", money0(sum(exp4)), "planned, not yet billed")}
+      ${/* Project Money's past-due rule; stays until the past-due review with Ashley (2026-12-01) */ ""}${tile("#/money", "Past due", money0(sum(late)), `${late.length} planned payments or bills`, late.length ? "text-rose-700" : "")}
+      ${reviewTile}
+    </div>`;
+  }
+
+  results(); money();
+  api("/margins?months=12").then((r) => { st.res = r; results(); }).catch(() => { st.res = { rows: [] }; results(); });
+  if (cash) api("/money/schedule?weeks_back=0&weeks_ahead=5").then((m) => { st.money = m; money(); }).catch(() => {});
+  api("/review/summary").then((r) => { st.review = r; money(); }).catch(() => {});
 }

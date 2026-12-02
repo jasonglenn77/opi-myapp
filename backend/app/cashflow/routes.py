@@ -102,6 +102,7 @@ def credit_cards(_user=Depends(require_capability("page.cashflow"))):
 def revenue_forecast(
     start_month: Optional[str] = Query(None, description="First month YYYY-MM (defaults to this month)"),
     months: int = Query(12, ge=1, le=60),
+    min_prob: int = Query(40, ge=20, le=80, description="Open quotes at this win chance or more count"),
     _user=Depends(require_capability("page.cashflow")),
 ):
     """B151 Rolling Summary rebuilt from app data: monthly earned revenue
@@ -113,7 +114,7 @@ def revenue_forecast(
             sm = datetime.strptime(start_month + "-01", "%Y-%m-%d").date()
         except ValueError:
             raise HTTPException(status_code=400, detail="start_month must be YYYY-MM")
-    return RF.build(start=sm, months=months)
+    return RF.build(start=sm, months=months, min_prob=min_prob)
 
 
 @router.get("/forecast")

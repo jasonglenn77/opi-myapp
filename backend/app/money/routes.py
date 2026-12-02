@@ -72,9 +72,13 @@ def _actuals(conn, since, until):
                JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.name')) AS payee,
                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
                  SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1)) AS item,
-               ROUND(SUM(l.amount), 2) AS amt
+               -- signed like the one money definition (jobcost/service.py COST_SIGNED_SQL):
+               -- card refunds and vendor credits reduce cost
+               ROUND(SUM(CASE WHEN t.entity_type = 'VendorCredit' THEN -l.amount
+                              WHEN t.entity_type = 'Purchase' AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.Credit')) = 'true' THEN -l.amount
+                              ELSE l.amount END), 2) AS amt
         FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
-        WHERE l.line_customer_qbo_id IS NOT NULL AND t.entity_type IN ('Bill', 'Purchase')
+        WHERE l.line_customer_qbo_id IS NOT NULL AND t.entity_type IN ('Bill', 'Purchase', 'Check', 'VendorCredit')
           AND t.txn_date BETWEEN :s AND :u
         GROUP BY l.line_customer_qbo_id, t.id, t.entity_type, t.qbo_id, t.doc_number, t.txn_date,
                  t.due_date, t.balance_amt, t.total_amt, vendor, payee, item
@@ -94,10 +98,24 @@ def _actuals(conn, since, until):
         open_amt = round(float(r["amt"] or 0) * (bal / total), 2) if r["entity_type"] == "Bill" and total > 0 else 0.0
         out.append({"entity_id": str(r["e"]), "kind": kind, "category": cat, "item": item,
                     "date": str(r["txn_date"]), "due": str(r["due_date"]) if r["due_date"] else None,
-                    "type": "Card" if r["entity_type"] == "Purchase" else "Bill",
+                    "type": {"Purchase": "Card" if float(r["amt"] or 0) >= 0 else "Card refund",
+                             "VendorCredit": "Vendor credit", "Check": "Check"}.get(r["entity_type"], "Bill"),
                     "doc": r["doc_number"], "vendor": r["vendor"] or r["payee"] or "Unknown",
                     "amount": float(r["amt"] or 0), "open": open_amt})
     return out
+
+
+@router.get("/bills")
+def bills(weeks: int = Query(8, ge=1, le=26), user=Depends(get_current_user)):
+    """QuickBooks bills, card charges, checks and credits booked to a job in the
+    last `weeks` weeks (Invoice & Pay Dates > QuickBooks bills, 2026-12-01)."""
+    _require(user)
+    today = date.today()
+    since = today - timedelta(days=7 * weeks)
+    with engine.connect() as conn:
+        rows = _actuals(conn, since, today)
+        projects = _project_meta(conn, {a["entity_id"] for a in rows})
+    return {"today": str(today), "since": str(since), "rows": rows, "projects": projects}
 
 
 @router.get("/schedule")

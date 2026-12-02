@@ -41,6 +41,7 @@ import { cashPlanPage } from "./pages/cash-plan.js";
 import { clientPage } from "./pages/client.js";
 import { customerPortalAdminPage } from "./pages/customer-portal-admin.js";
 import { marginsPage } from "./pages/margins.js";
+import { finTab, cashPlanTab } from "./utils/fin-tabs.js";
 // Base Quoting Metrics is embedded inside the Estimate page now; the standalone
 // route is intentionally retired. The mountable function is still exported from
 // base-quoting-metrics.js and is consumed by estimate.js.
@@ -255,9 +256,15 @@ async function routePage() {
   if (hash.startsWith("#/login")) return loginPage(route);
   if (hash.startsWith("#/set-password")) return setPasswordPage(route);
   if (hash === "#/projects") return projectsHubPage(route);
-  if (hash === "#/financials") return projectsPage(route);
+  if (hash.split("?")[0] === "#/financials") {
+    // One exec Financials page, three tabs (utils/fin-tabs.js), 2026-12-01.
+    const t = finTab(hash);
+    if (t === "margins") return marginsPage(route);
+    if (t === "ledger") return projectsPage(route);
+    return overviewPage(route);
+  }
   if (hash === "#/cashflow") return cashflowPage(route);
-  if (hash === "#/revenue") return revenuePage(route);
+  if (hash === "#/revenue") { location.replace("#/cashflow-plan?tab=pnl"); return; }
   if (hash === "#/customers") return customersPage(route);
   if (hash === "#/contacts") return contactsPage(route);
   if (hash === "#/pipeline") return pipelinePage(route);
@@ -294,9 +301,9 @@ async function routePage() {
   if (hash === "#/issues") return issuesPage(route);
   if (hash === "#/change-orders") return changeOrdersRegisterPage(route);
   if (hash === "#/pay-dates") return payDatesPage(route);
-  if (hash === "#/cashflow-plan") return cashPlanPage(route);
+  if (hash.split("?")[0] === "#/cashflow-plan") return cashPlanTab(hash) === "pnl" ? revenuePage(route) : cashPlanPage(route);
   if (hash === "#/customer-portal") return customerPortalAdminPage(route);
-  if (hash === "#/margins") return marginsPage(route);
+  if (hash === "#/margins") { location.replace("#/financials?tab=margins"); return; }
   if (hash === "#/help-mine") return helpMinePage(route);
   if (hash === "#/help-admin") return helpAdminPage(route);
   if (hash === "#/crew-ops") { location.replace("#/crew-payments"); return; }   // Crew Operations retired 11/25
@@ -307,7 +314,7 @@ async function routePage() {
   if (hash === "#/progress") return progressPage(route);
   if (hash === "#/running") return runningPage(route);
   if (hash === "#/money") return moneyPage(route);
-  if (hash === "#/overview") return overviewPage(route);
+  if (hash === "#/overview") { location.replace("#/financials?tab=today"); return; }
   if (hash === "#/users") return usersPage(route);
   if (hash === "#/teams") return teamsPage(route);
   if (hash === "#/quickbooks") return quickBooksPage(route);

@@ -98,7 +98,7 @@ export async function cashflowPage(routeFn) {
               <li><span class="font-semibold text-ink-900">Won — not scheduled</span>: won projects with no Job Schedule dates. Their cash stays out of the weekly balance until they're dated.</li>
               <li><span class="font-semibold text-ink-900">Drill in</span>: expand any section; use <span class="font-semibold">⇄</span> to switch views (by vendor / project / type / item); click a project to open its Billing &amp; Schedule tab. Sections you open stay open when the page refreshes in the background.</li>
               <li><span class="font-semibold text-ink-900">What-if</span>: expand Recurring and type into a weekly cell to see the balance change. Nothing is saved; <span class="font-semibold">Reset to actual</span> undoes it.</li>
-              <li>For crew pay and project expenses across every project by week, see <a href="#/money" class="text-brand-700 font-semibold hover:underline">Project Money</a>.</li>
+              <li>For crew pay and project expenses across every project by week, see <a href="#/pay-dates" class="text-brand-700 font-semibold hover:underline">Invoice &amp; Pay Dates</a>.</li>
             </ul>
           </div>
 

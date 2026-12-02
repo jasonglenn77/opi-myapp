@@ -536,7 +536,7 @@ def projects(user=Depends(get_current_user)):
         ON qtl.line_customer_qbo_id = qc.qbo_id
       INNER JOIN myapp.qbo_transactions qt
         ON qt.id = qtl.transaction_id
-        AND qt.entity_type IN ('Bill', 'Check', 'CreditCardCharge', 'Purchase', 'PurchaseOrder', 'VendorCredit')
+        AND qt.entity_type IN ('Bill', 'Check', 'Purchase', 'VendorCredit')
       WHERE qc.is_project = 1
     ),
                
@@ -1928,7 +1928,7 @@ def projects_financials_item_lines(req: FinancialsItemLinesRequest, user=Depends
             FROM myapp.qbo_customers qc
             JOIN myapp.qbo_transaction_lines qtl ON qtl.line_customer_qbo_id = qc.qbo_id
             JOIN myapp.qbo_transactions qt ON qt.id = qtl.transaction_id
-                 AND qt.entity_type IN ('Bill','Check','CreditCardCharge','Purchase','PurchaseOrder','VendorCredit')
+                 AND qt.entity_type IN ('Bill','Check','Purchase','VendorCredit')
             WHERE qc.is_project = 1 AND qc.qbo_id IN ({ph}) AND {item_clause}
             ORDER BY qt.txn_date DESC, qt.id DESC
         """)
@@ -1945,6 +1945,13 @@ def projects_financials_item_lines(req: FinancialsItemLinesRequest, user=Depends
             JOIN myapp.qbo_transactions qt ON qt.customer_qbo_id = qc.qbo_id AND qt.entity_type = :etype
             JOIN myapp.qbo_sales_transaction_lines qstl ON qstl.transaction_id = qt.id AND qstl.line_level='child'
             WHERE qc.is_project = 1 AND qc.qbo_id IN ({ph}) AND {sql_item}
+              -- Same documents as the pivot: the latest version of each, and only
+              -- accepted estimates (pending and rejected ones aren't the job's plan).
+              AND qt.id = (SELECT MAX(t2.id) FROM myapp.qbo_transactions t2
+                           WHERE t2.customer_qbo_id = qt.customer_qbo_id AND t2.entity_type = qt.entity_type
+                             AND COALESCE(t2.doc_number, CONCAT('__nodoc__', t2.qbo_id)) = COALESCE(qt.doc_number, CONCAT('__nodoc__', qt.qbo_id)))
+              AND (qt.entity_type <> 'Estimate'
+                   OR JSON_UNQUOTE(JSON_EXTRACT(qt.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed'))
             ORDER BY qt.txn_date DESC, qt.id DESC
         """)
 
@@ -2058,7 +2065,9 @@ def projects_financials_by_item(req: FinancialsByItemRequest, user=Depends(get_c
             ON qtl.line_customer_qbo_id = qc.qbo_id
         INNER JOIN myapp.qbo_transactions qt
             ON qt.id = qtl.transaction_id
-            AND qt.entity_type IN ('Bill', 'Check', 'CreditCardCharge', 'Purchase', 'PurchaseOrder', 'VendorCredit')
+            -- The cost types of the one money definition (jobcost/service.py
+            -- COST_TYPES): purchase orders are commitments, not cost.
+            AND qt.entity_type IN ('Bill', 'Check', 'Purchase', 'VendorCredit')
         LEFT JOIN (
             SELECT item_qbo_id, MAX(item_name) AS item_name
             FROM myapp.qbo_sales_transaction_lines
