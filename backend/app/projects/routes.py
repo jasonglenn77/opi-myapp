@@ -158,18 +158,48 @@ _STATUS_ORDER = ["needs_attention", "pending", "not_started", "in_progress", "co
 
 
 def _latest_status(conn, qbo_id):
-    """The status of the project's final assignment row (latest by date, then
-    sort order). Falls back to 'needs_attention' when there are no rows."""
+    """The project's status in the older vocabulary (not_started / in_progress /
+    completed / canceled / on_hold, or the undated line's own needs_attention /
+    pending), used by Billing, Cash Flow, books, forms, crew access and the PM
+    Portal. 2026-11-30: worked out from ALL of the job's lines, the PM's Mark
+    complete and holds, the same way as projects/lifecycle.statuses, so these
+    pages agree with Setup and Closeout. (It used to be the stored status of the
+    latest-starting line, which says "not started" on a job whose first visit is
+    under way.) One query."""
     r = conn.execute(text("""
-        SELECT psi.status
+        SELECT COUNT(*) AS n_lines,
+               SUM(psi.status <> 'canceled') AS live, SUM(psi.status = 'on_hold') AS held,
+               MIN(CASE WHEN psi.status <> 'canceled' THEN psi.start_date END) AS start,
+               MAX(CASE WHEN psi.status <> 'canceled'
+                        THEN DATE_ADD(psi.end_date, INTERVAL COALESCE(psi.overage_days, 0) DAY) END) AS last_day,
+               SUM(psi.status NOT IN ('canceled', 'completed')
+                   AND (psi.start_date IS NULL OR psi.end_date IS NULL)) AS undated,
+               SUBSTRING_INDEX(GROUP_CONCAT(psi.status ORDER BY psi.start_date IS NULL, psi.start_date DESC,
+                                            psi.sort_order DESC, psi.id DESC), ',', 1) AS latest,
+               (SELECT 1 FROM myapp.project_pm_status ps WHERE ps.entity_id = :q AND ps.completed_on IS NOT NULL) AS pm_done,
+               (SELECT 1 FROM myapp.project_holds h WHERE h.entity_id = :q AND h.released_at IS NULL LIMIT 1) AS hold
         FROM myapp.project_schedule_items psi
         JOIN myapp.projects p ON p.id = psi.project_id
         JOIN myapp.qbo_customers qc ON qc.id = p.qbo_customer_id
         WHERE qc.qbo_id = :q
-        ORDER BY psi.start_date IS NULL, psi.start_date DESC, psi.sort_order DESC, psi.id DESC
-        LIMIT 1
-    """), {"q": qbo_id}).scalar()
-    return r or "needs_attention"
+    """), {"q": qbo_id}).mappings().first()
+    if not r or not r["n_lines"]:
+        return "needs_attention"
+    from datetime import date
+    today = date.today()
+    if not r["live"]:
+        return "canceled"
+    if r["hold"] or (r["held"] and r["held"] == r["live"]):
+        return "on_hold"
+    if r["pm_done"]:
+        return "completed"
+    if r["last_day"] and r["last_day"] < today and not r["undated"]:
+        return "completed"
+    if r["start"] and r["start"] <= today:
+        return "in_progress"
+    if r["start"]:
+        return "not_started"
+    return r["latest"] or "needs_attention"   # no dates yet: the line's own status
 
 
 def _operational_status(p):
@@ -951,12 +981,21 @@ def projects_basic(user=Depends(get_current_user)):
         from app.projects import lifecycle as LC
         life = LC.statuses(conn)
 
-    # operational_status now = the final assignment row's status (from the SQL).
+    # 2026-11-30: operational_status (the older vocabulary the hub's sort, filters
+    # and profit logic read) follows the derived status, so they agree with the
+    # badge. Setup keeps the line's own needs_attention / pending wording.
+    LEGACY = {"ready": "not_started", "in_progress": "in_progress", "closing": "completed", "closed": "completed",
+              "on_hold": "on_hold", "canceled": "canceled"}
     out = [dict(r) for r in rows]
     for r in out:
         lv = life.get(str(r.get("project_qbo_id") or ""))
         if lv:
             r["life"] = lv
+            if lv["status"] == "setup":
+                if r.get("operational_status") not in ("needs_attention", "pending"):
+                    r["operational_status"] = "not_started"
+            else:
+                r["operational_status"] = LEGACY[lv["status"]]
     visible = filter_visible(out, user, key="qbo_customer_id")
     return {"projects": visible[:1000]}
 
@@ -1055,18 +1094,6 @@ def projects_attention(user=Depends(get_current_user)):
         ) x
         WHERE rn = 1
     """)
-    # kick-off milestone progress + today's daily-log activity (both cheap
-    # group-bys). Totals come from the kickoff/daily modules so they stay in sync.
-    from app.kickoff.routes import MILESTONES
-    kickoff_total = len(MILESTONES)
-    kickoff_sql = text("""
-        SELECT entity_id AS pid, SUM(done) AS done, COUNT(*) AS touched
-        FROM myapp.project_milestones GROUP BY entity_id
-    """)
-    daily_sql = text("""
-        SELECT entity_id AS pid, SUM(done) AS done_today
-        FROM myapp.project_daily_log WHERE log_date = CURDATE() GROUP BY entity_id
-    """)
     # overdue A/R per project: any latest-version invoice with an open balance
     # past its due date — except held retainage (paid but for a held-back 5-15%,
     # billing/retainage.py), which is expected at release, not overdue.
@@ -1098,8 +1125,6 @@ def projects_attention(user=Depends(get_current_user)):
     with engine.connect() as conn:
         est_rows = conn.execute(est_sql).mappings().all()
         offer_rows = conn.execute(offer_sql).mappings().all()
-        kickoff_rows = conn.execute(kickoff_sql).mappings().all()
-        daily_rows = conn.execute(daily_sql).mappings().all()
         setup_rows = conn.execute(setup_sql).mappings().all()
         ar_rows = conn.execute(ar_sql).mappings().all()
         # crew labor + expenses estimated (from latest-version accepted estimates)
@@ -1147,12 +1172,6 @@ def projects_attention(user=Depends(get_current_user)):
             "state": state, "age_days": int(r["age_days"]) if r["age_days"] is not None else None,
             "crew_name": (r["crew_name"] or "").strip() or None,
         }
-    for r in kickoff_rows:
-        out.setdefault(str(r["pid"]), {})["kickoff"] = {
-            "done": int(r["done"] or 0), "total": kickoff_total,
-        }
-    for r in daily_rows:
-        out.setdefault(str(r["pid"]), {})["daily"] = {"today_done": int(r["done_today"] or 0)}
     for r in setup_rows:
         out.setdefault(str(r["pid"]), {})["setup"] = {
             "wire": bool(r["wire"]),
@@ -1189,7 +1208,7 @@ def projects_attention(user=Depends(get_current_user)):
                 "summary": _crew_consistency_summary(st, cc_a.get(pid, []),
                                                      cc_o.get(pid, []), cc_b.get(pid, [])),
             }
-    return {"attention": out, "kickoff_total": kickoff_total}
+    return {"attention": out}
 
 
 # ---------------------------------------------------------------------------
@@ -1558,23 +1577,10 @@ def project_card(qbo_id: str, user=Depends(get_current_user)):
         """), {"q": qbo_id}).mappings().first()
         financial = {k: (float(v) if v is not None else None) for k, v in (fin or {}).items()}
 
-        # kick-off & process progress (from the existing milestone system) + the
-        # next still-open milestone, and today's daily-log activity.
-        from app.kickoff.routes import MILESTONES
-        done_keys = {r[0] for r in conn.execute(text(
-            "SELECT milestone_key FROM myapp.project_milestones WHERE entity_id=:q AND done=1"),
-            {"q": qbo_id}).all()}
-        next_open = next((m["label"] for m in MILESTONES if m["key"] not in done_keys), None)
-        kickoff = {"done": len(done_keys & {m["key"] for m in MILESTONES}),
-                   "total": len(MILESTONES), "next": next_open}
-        drow = conn.execute(text("""
-            SELECT SUM(done) AS done_today, COUNT(*) AS touched_today,
-                   (SELECT MAX(log_date) FROM myapp.project_daily_log WHERE entity_id=:q) AS last_date
-            FROM myapp.project_daily_log WHERE entity_id=:q AND log_date=CURDATE()
-        """), {"q": qbo_id}).mappings().first()
-        daily = {"today_done": int(drow["done_today"] or 0) if drow else 0,
-                 "today_touched": int(drow["touched_today"] or 0) if drow else 0,
-                 "last_date": str(drow["last_date"]) if drow and drow["last_date"] else None}
+        # project management status from the PM Portal lifecycle (11/25; was
+        # the old 13-step kickoff list + Daily Log).
+        from app.pm.lifecycle import pm_summary
+        pm = pm_summary(conn, qbo_id)
 
         # Whether the books are closed (all schedule items complete) — once closed,
         # only sent A/R stays relevant; upcoming invoices/crew/expenses are moot.
@@ -1648,7 +1654,7 @@ def project_card(qbo_id: str, user=Depends(get_current_user)):
         "site_setup": site_setup, "expense_categories": expense_categories,
         "estimates": estimates,
         "offer": offer, "financial": financial, "crew_paid": crew_paid_info,
-        "kickoff": kickoff, "daily": daily, "upcoming": upcoming,
+        "pm": pm, "upcoming": upcoming,
     }
 
 

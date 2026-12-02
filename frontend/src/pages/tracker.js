@@ -22,7 +22,12 @@ const money = (v) => (v == null ? "—" : "$" + Math.round(Number(v)).toLocaleSt
 const money2 = (v) => (v == null ? "—" : "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const fmtMD = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.split("-"); return `${Number(m)}/${Number(d)}`; };
 const fmtMDY = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.split("-"); return `${Number(m)}/${Number(d)}/${y.slice(2)}`; };
+// Job status on the Invoicing view = the derived status Setup / Closeout / PM
+// Portal use (2026-11-30). The older line statuses below still label schedule
+// lines on the Sheet and PM Schedule views.
+const LIFE_KEYS = ["setup", "ready", "in_progress", "closing", "closed", "on_hold", "canceled"];
 const STATUS = {
+  setup: ["Setup", "at-st-attn"], ready: ["Ready", "at-st-ns"], closing: ["Closing", "at-st-pend"], closed: ["Closed", "at-st-done"],
   in_progress: ["In progress", "at-st-prog"], not_started: ["Not started", "at-st-ns"], pending: ["Pending", "at-st-pend"],
   on_hold: ["On hold", "at-st-hold"],
   needs_attention: ["Needs attention", "at-st-attn"], completed: ["Completed", "at-st-done"], canceled: ["Canceled", "at-st-cxl"],
@@ -207,9 +212,9 @@ export async function trackerPage(routeFn) {
           <div class="at-pname"><span class="at-caret">${open ? "▾" : "▸"}</span>${escapeHtml(r.name)}</div>
           <div class="at-sub">${escapeHtml(r.customer || "")}${r.flags.includes("pending_estimate") ? ` · <span class="at-flag-pend">pending estimate</span>` : ""}${r.retainage_held > 0.5 ? ` · <span class="at-flag-ret" title="Invoices paid except the retainage the customer is holding back — expected at release, not overdue">${money(r.retainage_held)} retainage held</span>` : ""}${r.unbilled ? ` · <span class="at-flag-unb" title="Partly billed — the rest is ${escapeHtml(UNB_WHY[r.unbilled.why] || "")}">${money(r.unbilled.amount)} balance to bill</span>` : ""}</div>
         </td>
-        <td><button type="button" class="at-stbtn" data-assign="${escapeHtml(r.entity_id)}" title="Change status, dates, PM or crew">${statusPill(r.status)}</button>${holdsByEntity.has(String(r.entity_id)) ? `<div class="mt-1">${holdPillHtml(holdsByEntity.get(String(r.entity_id)))}</div>` : ""}</td>
+        <td><button type="button" class="at-stbtn" data-assign="${escapeHtml(r.entity_id)}" title="${escapeHtml(r.status_why ? `${r.status_why}. ` : "")}Status follows the job's dates and setup. Change dates, PM or crew here.">${statusPill(r.status)}</button>${holdsByEntity.has(String(r.entity_id)) ? `<div class="mt-1">${holdPillHtml(holdsByEntity.get(String(r.entity_id)))}</div>` : ""}</td>
         <td class="at-nowrap">${pmCell(r)}</td>
-        <td class="at-nowrap">${r.start ? `${fmtMDY(r.start)} – ${fmtMDY(r.end)}<div class="at-sub">${r.days != null ? `${r.days} days` : ""}</div>` : `<span class="at-muted">No dates</span>`}</td>
+        <td class="at-nowrap">${r.start ? `${fmtMDY(r.start)} – ${fmtMDY(r.end)}<div class="at-sub" title="Crew-days from the PM's work days: used so far of planned">${r.days ? `${r.days_used || 0} of ${r.days} crew-days` : ""}</div>` : `<span class="at-muted">No dates</span>`}</td>
         <td class="at-num">${money(r.contract)}</td>
         <td class="at-num">${money(r.invoiced)}<div class="at-bar"><span style="width:${Math.min(100, pct)}%"></span></div><div class="at-sub">${r.pct_invoiced != null ? pct + "%" : ""}</div></td>
         <td class="at-num">${money(r.remaining)}</td>
@@ -345,7 +350,7 @@ export async function trackerPage(routeFn) {
           ${[["relevant", "Active + open items"], ["attention", "Needs attention"], ["all", "All projects"]].map(([k, l]) => `<button type="button" class="${st.scope === k ? "on" : ""}" data-scope="${k}">${l}</button>`).join("")}
         </div>
         <select class="at-select" data-pm><option value="">All PMs</option>${pmOptions().map(([id, n]) => `<option value="${id}" ${st.pm === id ? "selected" : ""}>${escapeHtml(n)}</option>`).join("")}</select>
-        <select class="at-select" data-status><option value="">All statuses</option>${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}" ${st.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <select class="at-select" data-status><option value="">All statuses</option>${LIFE_KEYS.map((k) => `<option value="${k}" ${st.status === k ? "selected" : ""}>${STATUS[k][0]}</option>`).join("")}</select>
       </div>
       <div class="at-legend">
         <span class="at-chip at-c-paid">Paid</span><span class="at-chip at-c-sent">Sent</span><span class="at-chip at-c-bill">To bill</span>
@@ -443,7 +448,7 @@ export async function trackerPage(routeFn) {
         ${invToggle()}
         <input type="search" class="at-search" placeholder="Search project, customer, estimate # or job name…" value="${escapeHtml(st.q)}" data-q>
         <select class="at-select" data-pm><option value="">All PMs</option>${pmOptions().map(([id, nm]) => `<option value="${id}" ${st.pm === id ? "selected" : ""}>${escapeHtml(nm)}</option>`).join("")}</select>
-        <select class="at-select" data-status><option value="">All statuses</option>${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}" ${st.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <select class="at-select" data-status><option value="">All statuses</option>${Object.entries(STATUS).filter(([k]) => !["setup", "ready", "closing", "closed"].includes(k)).map(([k, [l]]) => `<option value="${k}" ${st.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <span class="ws-export">
           <button type="button" class="at-btn" data-export="xlsx">Export Excel</button>
           <button type="button" class="at-btn" data-export="csv">CSV</button>

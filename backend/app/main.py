@@ -45,7 +45,6 @@ from app.customers.routes import router as customers_router
 from app.documents.routes import router as documents_router
 from app.kickoff.routes import router as kickoff_router
 from app.tracker.routes import router as tracker_router
-from app.daily.routes import router as daily_router
 from app.payments.routes import router as payments_router
 from app.invoices.routes import router as invoices_router
 from app.expenses.routes import router as expenses_router
@@ -58,6 +57,8 @@ from app.phases.routes import router as phases_router
 from app.packages.routes import router as packages_router
 from app.pm.routes import router as pm_router
 from app.pm.contacts import router as pm_contacts_router
+from app.pm.lifecycle import router as pm_lifecycle_router
+from app.pm.workdays import router as pm_workdays_router
 from app.crewauth.routes import router as crewauth_router
 from app.forms.routes import router as forms_router
 from app.crewportal.routes import router as crewportal_router
@@ -107,7 +108,6 @@ app.include_router(customers_router)
 app.include_router(documents_router)
 app.include_router(tracker_router)
 app.include_router(kickoff_router)
-app.include_router(daily_router)
 app.include_router(payments_router)
 app.include_router(invoices_router)
 app.include_router(expenses_router)
@@ -120,6 +120,8 @@ app.include_router(phases_router)
 app.include_router(packages_router)
 app.include_router(pm_router)
 app.include_router(pm_contacts_router)
+app.include_router(pm_lifecycle_router)
+app.include_router(pm_workdays_router)
 app.include_router(crewauth_router)
 app.include_router(forms_router)
 app.include_router(crewportal_router)
@@ -421,172 +423,6 @@ def audit_log(limit: int = 200, _admin=Depends(require_admin)):
             except Exception: pass
         out.append(d)
     return out
-
-
-@app.get("/api/crew-hub")
-def crew_hub(_u=Depends(require_capability("page.assignment"))):
-    """Office crew-operations hub: upcoming/overdue crew payments + a total, and the
-    active projects that still have no crew assigned (with any offer's status)."""
-    from .db import engine
-    from datetime import date
-    today = date.today()
-    with engine.connect() as conn:
-        # 1) Actual crew cash PAID per project = Contract-Labor bill lines tagged to it
-        #    (the same signal the Billing tab burns down against — reliable even when
-        #    the installment 'status' field was never marked paid).
-        paid_by = {str(r[0]): float(r[1] or 0) for r in conn.execute(text("""
-            SELECT l.line_customer_qbo_id, ROUND(SUM(l.amount), 2)
-            FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
-            WHERE t.entity_type = 'Bill' AND l.line_customer_qbo_id IS NOT NULL
-              AND JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')) LIKE 'Contract Labor%'
-            GROUP BY l.line_customer_qbo_id
-        """)).all()}
-        # All per-crew installments (non-rollup), ordered so we can burn down by date.
-        # Crew Model v2 (CR3): label = "Company · Lead" ("Company · lead TBD"
-        # when the schedule points straight at the company). Math unchanged.
-        inst = conn.execute(text("""
-            SELECT s.entity_id, s.estimate_qbo_id, i.pay_date, i.amount,
-                   TRIM(CASE WHEN wc.id IS NULL THEN ''
-                             WHEN pc.id IS NULL THEN CONCAT(wc.name, ' · lead TBD')
-                             ELSE CONCAT(pc.name, ' · ', wc.name) END) AS crew_name,
-                   NULL AS crew_company, qc.display_name AS project
-            FROM project_payment_installments i
-            JOIN project_payment_schedules s ON s.id = i.schedule_id
-            LEFT JOIN work_crews wc ON wc.id = s.crew_id
-            LEFT JOIN work_crews pc ON pc.id = wc.parent_id
-            LEFT JOIN qbo_customers qc ON qc.qbo_id = s.entity_id
-            WHERE s.is_rollup = 0
-            ORDER BY s.entity_id, i.pay_date, i.id
-        """)).mappings().all()
-        # Multi-crew split (item #3): allocations per (project, estimate). A
-        # split estimate's owed rows render one row PER COMPANY per installment
-        # (amount = that company's share of the owed remainder, label
-        # "MTY · 60%"); totals unchanged in aggregate.
-        split_allocs = {}
-        for r in conn.execute(text("""
-            SELECT a.entity_id, a.estimate_qbo_id, a.pct, wc.name
-            FROM project_estimate_crew_allocations a
-            JOIN work_crews wc ON wc.id = a.company_crew_id
-            ORDER BY a.entity_id, a.estimate_qbo_id, a.sort_order, a.id
-        """)).mappings().all():
-            split_allocs.setdefault((str(r["entity_id"]), str(r["estimate_qbo_id"])), []).append(
-                {"name": r["name"], "pct": float(r["pct"] or 0)})
-        # Assignment schedule window per project (earliest start .. latest end).
-        win_by = {}
-        for r in conn.execute(text("""
-            SELECT qc.qbo_id, MIN(psi.start_date) AS s, MAX(psi.end_date) AS e
-            FROM project_schedule_items psi JOIN projects p ON p.id = psi.project_id
-            JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
-            GROUP BY qc.qbo_id
-        """)).mappings().all():
-            win_by[str(r["qbo_id"])] = {"start": str(r["s"]) if r["s"] else None,
-                                        "end": str(r["e"]) if r["e"] else None}
-
-        # 2) Canonical latest status per project (final assignment row).
-        status_by = {str(r["qbo_id"]): r["status"] for r in conn.execute(text("""
-            SELECT qc.qbo_id, x.status FROM (
-              SELECT p.qbo_customer_id, psi.status,
-                     ROW_NUMBER() OVER (PARTITION BY p.qbo_customer_id
-                       ORDER BY (psi.start_date IS NULL), psi.start_date DESC, psi.sort_order DESC, psi.id DESC) rn
-              FROM project_schedule_items psi JOIN projects p ON p.id = psi.project_id
-            ) x JOIN qbo_customers qc ON qc.id = x.qbo_customer_id WHERE x.rn = 1
-        """)).mappings().all()}
-        crewed = {str(r[0]) for r in conn.execute(text("""
-            SELECT DISTINCT qc.qbo_id
-            FROM project_schedule_item_work_crews swc
-            JOIN project_schedule_items psi ON psi.id = swc.schedule_item_id
-            JOIN projects p ON p.id = psi.project_id
-            JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
-            WHERE swc.unassigned_at IS NULL
-        """)).all()}
-        projects = conn.execute(text("""
-            SELECT qc.qbo_id, qc.display_name
-            FROM projects p JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
-            WHERE qc.is_project = 1
-        """)).mappings().all()
-        # Offers target COMPANIES (CR3): label the company (parent lookup for
-        # legacy child-crew offers) + the boss name when set.
-        offer_by = {str(r["entity_id"]): r for r in conn.execute(text("""
-            SELECT o.entity_id, o.status, o.sent_at,
-                   TRIM(CONCAT(COALESCE(pc.name, wc.name, ''),
-                        CASE WHEN COALESCE(pc.boss_name, wc.boss_name) IS NOT NULL
-                             THEN CONCAT(' · ', COALESCE(pc.boss_name, wc.boss_name)) ELSE '' END)) AS crew_name
-            FROM work_offers o
-            LEFT JOIN work_crews wc ON wc.id = o.crew_id
-            LEFT JOIN work_crews pc ON pc.id = wc.parent_id
-            JOIN (SELECT entity_id, MAX(id) mid FROM work_offers GROUP BY entity_id) latest
-              ON latest.entity_id = o.entity_id AND latest.mid = o.id
-        """)).mappings().all()}
-
-    # Burn each project's crew installments down against what was ACTUALLY paid to its
-    # crews (earliest dates fill first); only the unpaid remainder is still "owed".
-    from collections import defaultdict
-    EPS = 0.5
-    by_proj = defaultdict(list)
-    for r in inst:
-        by_proj[str(r["entity_id"])].append(r)
-    upcoming, overdue = [], []
-    for eid, rows in by_proj.items():
-        cum = 0.0
-        paid = paid_by.get(eid, 0.0)
-        for r in rows:
-            amt = float(r["amount"] or 0)
-            covered = min(amt, max(0.0, paid - cum))
-            cum += amt
-            owed = round(amt - covered, 2)
-            if owed <= EPS:
-                continue  # fully covered by actual crew payments
-            pd = r["pay_date"]
-            base = {"pay_date": str(pd) if pd else None, "entity_id": eid,
-                    "project": r["project"] or "(unknown project)",
-                    "company": r["crew_company"],
-                    "status": "partial" if covered > EPS else "scheduled",
-                    "schedule": win_by.get(eid)}
-            allocs = split_allocs.get((eid, str(r["estimate_qbo_id"] or "")))
-            if allocs and len(allocs) >= 2:
-                # split estimate: one owed row per company (share of the owed
-                # remainder, last allocation absorbs rounding)
-                fmt_pct = lambda p: str(int(p)) if float(p) == int(p) else str(round(p, 2))
-                acc = 0.0
-                for idx, a in enumerate(allocs):
-                    share = round(owed - acc, 2) if idx == len(allocs) - 1 else round(owed * a["pct"] / 100.0, 2)
-                    acc = round(acc + share, 2) if idx < len(allocs) - 1 else acc
-                    if share <= 0:
-                        continue
-                    item = dict(base, amount=share, crew=f"{a['name']} · {fmt_pct(a['pct'])}%")
-                    (overdue if (pd and pd < today) else upcoming).append(item)
-                continue
-            item = dict(base, amount=owed,
-                        crew=(r["crew_name"] or "").strip() or "(crew TBD)")
-            (overdue if (pd and pd < today) else upcoming).append(item)
-    upcoming.sort(key=lambda x: x["pay_date"] or "9999")
-    overdue.sort(key=lambda x: x["pay_date"] or "9999")
-
-    ACTIVE = {"needs_attention", "pending", "not_started", "in_progress", "on_hold"}
-    needs_crew = []
-    for p in projects:
-        qid = str(p["qbo_id"])
-        if qid in crewed:
-            continue
-        st = status_by.get(qid, "needs_attention")
-        if st not in ACTIVE:
-            continue
-        off = offer_by.get(qid)
-        needs_crew.append({
-            "entity_id": qid, "project": p["display_name"] or "(unnamed)", "status": st,
-            "schedule": win_by.get(qid),
-            "offer": None if not off else {
-                "status": off["status"], "sent_at": str(off["sent_at"]) if off["sent_at"] else None,
-                "crew": (off["crew_name"] or "").strip() or None},
-        })
-    needs_crew.sort(key=lambda x: (x["offer"] is not None, x["project"].lower()))
-
-    return {
-        "today": today.isoformat(),
-        "upcoming": upcoming, "upcoming_total": round(sum(x["amount"] for x in upcoming), 2),
-        "overdue": overdue, "overdue_total": round(sum(x["amount"] for x in overdue), 2),
-        "needs_crew": needs_crew, "needs_crew_count": len(needs_crew),
-    }
 
 
 @app.get("/api/config")

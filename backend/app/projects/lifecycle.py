@@ -5,7 +5,9 @@ A project's status is earned, not picked (owner decision 2026-11-12):
                the job hasn't started
   ready        set up, start date still ahead
   in_progress  today is between the first start and the last day (end + overage)
-  closing      past its last day, Closeout not finished
+  closing      the PM marked it complete, or past its last day; Closeout not finished
+               (an undated line keeps it in progress unless that line is canceled
+               or already completed)
   closed       Closeout Review signed off (the margin step closed out)
   on_hold      manual: an active hold (projects/holds.py)
   canceled     manual: every schedule line canceled
@@ -42,7 +44,7 @@ def statuses(conn, eids=None):
         SELECT qc.qbo_id AS e, MIN(s.start_date) AS start,
                MAX(DATE_ADD(s.end_date, INTERVAL COALESCE(s.overage_days, 0) DAY)) AS last_day,
                SUM(s.status <> 'canceled') AS live_lines, SUM(s.status = 'on_hold') AS held_lines,
-               SUM(s.start_date IS NULL OR s.end_date IS NULL) AS undated
+               SUM(s.status NOT IN ('canceled', 'completed') AND (s.start_date IS NULL OR s.end_date IS NULL)) AS undated
         FROM qbo_customers qc JOIN projects p ON p.qbo_customer_id = qc.id
         JOIN project_schedule_items s ON s.project_id = p.id
         WHERE qc.is_project = 1 {where} GROUP BY qc.qbo_id"""
@@ -56,6 +58,13 @@ def statuses(conn, eids=None):
     held = set()
     try:
         held = {str(r[0]) for r in conn.execute(text("SELECT entity_id FROM project_holds WHERE released_at IS NULL")).all()}
+    except Exception:
+        conn.rollback()
+    pm_done = {}
+    try:
+        pm_done = {str(r[0]): r[1] for r in conn.execute(_in(
+            "SELECT entity_id, completed_on FROM project_pm_status WHERE completed_on IS NOT NULL AND entity_id IN :e", "e"),
+            {"e": ids}).all()}
     except Exception:
         conn.rollback()
     reviews = defaultdict(int)
@@ -88,10 +97,14 @@ def statuses(conn, eids=None):
             st = "on_hold"
         elif e in closed:
             st = "closed"
+        elif e in pm_done:
+            st, why = "closing", f"PM marked complete {pm_done[e]:%m/%d/%y}"
         elif last and last < today and not r["undated"]:
             st, why = "closing", f"Ended {last:%m/%d/%y}"
         elif start and start <= today:
             st = "in_progress"
+            if last and last < today and r["undated"]:
+                why = f"Dated work ended {last:%m/%d/%y}, but a line has no dates: date it or cancel it in Project Setup"
         else:
             pm, crew = staffed[e]
             missing = [w for w, ok in (("PM", pm), ("crew", crew), ("dates", bool(start and last and not r["undated"])),

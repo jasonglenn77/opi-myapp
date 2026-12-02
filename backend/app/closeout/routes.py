@@ -44,7 +44,7 @@ TOL = 1.0               # dollars
 
 # (key, group, label, auto|manual)
 STEPS = [
-    ("marked_complete", "Job", "Job finished (past its last day)", "auto"),
+    ("marked_complete", "Job", "Job finished (the PM marked it complete, or past its last day)", "auto"),
     ("completion_form", "Job", "Completion form on file", "auto"),
     ("change_orders", "Job", "Change orders settled (none pending)", "auto"),
     ("final_invoice", "Money in", "Final invoice sent (nothing left to bill)", "auto"),
@@ -87,16 +87,24 @@ def _projects(conn, ids=None, finished_only=None):
         GROUP BY qc.qbo_id, qc.id, qc.display_name, qc.parent_qbo_id, p.id
     """
     rows = conn.execute(_q(sql, "ids") if ids else text(sql), {"ids": list(ids)} if ids else {}).mappings().all()
+    # 2026-11-25 (owner): the PM marking a job complete hands it to Closeout,
+    # even before its last scheduled day.
+    pm_done = {}
+    try:
+        pm_done = {str(r[0]): r[1] for r in conn.execute(text(
+            "SELECT entity_id, completed_on FROM project_pm_status WHERE completed_on IS NOT NULL")).all()}
+    except Exception:
+        conn.rollback()
     out = {}
     for r in rows:
         st = r["status"]
         if ids is None or finished_only:
             if st == "canceled":
                 continue
-            finished = st == "completed" or (r["end"] and r["end"] < today)
+            finished = st == "completed" or (r["end"] and r["end"] < today) or str(r["e"]) in pm_done
             if not finished:
                 continue
-        out[str(r["e"])] = dict(r)
+        out[str(r["e"])] = {**dict(r), "pm_done": pm_done.get(str(r["e"]))}
     return out
 
 
@@ -215,10 +223,13 @@ def _gather(conn, ids=None, finished_only=None):
                                 WHERE form_code = 'completion' AND project_qbo_id IN :ids GROUP BY project_qbo_id""", "ids"), p).all():
         d["forms"][str(r[0])] = {"source": "Crew portal", "at": r[1]}
 
-    # Costs so far (bills + card charges on the job), for the margin step.
-    for r in conn.execute(_q("""SELECT project_qbo_id, expense_line_amt, actual_profit, actual_profit_pct, projected_profit_pct
-                                FROM project_financial_summary WHERE project_qbo_id IN :ids""", "ids"), p).mappings():
-        d["cost"][str(r["project_qbo_id"])] = dict(r)
+    # Revenue, cost, profit and margin for the margin step: the one definition in
+    # jobcost/service.py (2026-11-30), from the same budget/actual loaded above.
+    rev = JCS.revenue_by_project(conn, E)
+    for e in E:
+        d["cost"][e] = JCS.job_money(d["est"].get(e, 0.0), rev[e][0] if e in rev else 0.0,
+                                     sum(d["budget"][e].values()) if e in d["budget"] else 0.0,
+                                     sum(d["actual"][e].values()) if e in d["actual"] else 0.0)
 
     cids = [P[e]["cid"] for e in E]
     for r in conn.execute(_q("""
@@ -270,8 +281,10 @@ def _steps(e, d):
     form = d["forms"].get(e)
 
     auto = {
-        "marked_complete": (P["status"] == "completed",
-                            "Past its last day" if P["status"] == "completed" else f"Status is {(P['status'] or 'not set').replace('_', ' ')}: if the work is done, move the end date on the Assignment"),
+        "marked_complete": (bool(P.get("pm_done")) or P["status"] == "completed",
+                            f"The PM marked it complete ({P['pm_done']:%m/%d/%y})" if P.get("pm_done") else
+                            "Past its last day (the PM hasn't marked it complete)" if P["status"] == "completed" else
+                            f"Status is {(P['status'] or 'not set').replace('_', ' ')}: if the work is done, the PM marks it complete in the PM Portal"),
         "completion_form": (bool(form), f"From {form['source']}" if form else "No completion form in the Drive folder or the crew portal"),
         "change_orders": (co_n == 0, "None pending" if co_n == 0 else f"{co_n} change order{'s' if co_n != 1 else ''} or estimate{'s' if co_n != 1 else ''} still pending"),
         "final_invoice": (contract > 0 and unbilled <= tol_bill,
@@ -295,9 +308,11 @@ def _steps(e, d):
             state = "todo" if mark["status"] == "noted" else mark["status"]
         if key == "margin":
             c = d["cost"].get(e) or {}
-            pct = c.get("actual_profit_pct")
-            why = (f"Margin so far {float(pct) * 100:.1f}% (profit ${float(c.get('actual_profit') or 0):,.0f}); compare it with the quote on Financials"
-                   if pct is not None else "No cost summary yet (Financials refresh)")
+            pct = c.get("margin_pct")
+            why = (f"Margin so far {pct:.1f}% (profit ${c['profit']:,.0f})"
+                   + (f" against {c['planned_margin_pct']:.1f}% planned" if c.get("planned_margin_pct") is not None else "")
+                   if pct is not None else
+                   "No margin yet: " + " and ".join(c.get("flags") or ["no money on the job"]))
         out.append({"key": key, "group": group, "label": label, "how": how, "state": state, "why": why,
                     "mark": {k: (str(v) if k == "at" else v) for k, v in mark.items()} if mark else None})
     money = {"contract": round(contract, 2), "invoiced": round(invoiced, 2), "unbilled": max(0, unbilled) if unbilled > tol_bill else 0,
@@ -376,8 +391,8 @@ def _row(e, d, today):
         "days_since_end": (today - end).days if end else None,
         "status": P["status"], "steps": steps, "done": done, "total": len(steps), "money": money, "flags": flags,
         "crew_diffs": [x["text"] for x in cc.get("diffs") or []],
-        "margin_pct": round(float(c["actual_profit_pct"]) * 100, 1) if c.get("actual_profit_pct") is not None else None,
-        "profit": float(c["actual_profit"]) if c.get("actual_profit") is not None else None,
+        "margin_pct": c.get("margin_pct"),
+        "profit": c.get("profit") if c.get("margin_pct") is not None else None,
     }
 
 
@@ -422,6 +437,7 @@ def _changed_since(conn, built):
     rows = conn.execute(text("""
         SELECT entity_id FROM project_closeout_steps WHERE at > :b
         UNION SELECT entity_id FROM project_books_open WHERE at > :b
+        UNION SELECT entity_id FROM project_pm_status WHERE updated_at > :b
         UNION SELECT qc.qbo_id FROM project_schedule_items psi JOIN projects p ON p.id = psi.project_id
               JOIN qbo_customers qc ON qc.id = p.qbo_customer_id WHERE psi.updated_at > :b
         UNION SELECT s.entity_id FROM project_payment_schedules s WHERE s.updated_at > :b
@@ -867,26 +883,24 @@ def _det_signoff(conn, e, d, money):
 def _det_margin(conn, e, d, money):
     from app import snapshots
     c = d["cost"].get(e) or {}
-    out = {"contract": money["contract"], "revenue": round(money["invoiced"] or money["contract"], 2),
-           "cost": round(_f(c.get("expense_line_amt")), 2) if c else None,
-           "profit": round(_f(c["actual_profit"]), 2) if c.get("actual_profit") is not None else None,
-           "margin_pct": round(_f(c["actual_profit_pct"]) * 100, 1) if c.get("actual_profit_pct") is not None else None,
-           "planned_margin_pct": round(_f(c["projected_profit_pct"]) * 100, 1) if c.get("projected_profit_pct") is not None else None,
-           "categories": []}
+    # One definition (jobcost/service.py job_money): revenue - cost = profit, always.
+    out = {"contract": money["contract"], "revenue": c.get("revenue"), "cost": c.get("cost"),
+           "profit": c.get("profit"), "margin_pct": c.get("margin_pct"),
+           "planned_cost": c.get("planned_cost"), "planned_margin_pct": c.get("planned_margin_pct"),
+           "flags": c.get("flags") or [], "categories": []}
+    # Categories from the same live budget/actual as the numbers above; pending
+    # estimates' cost (spend can arrive before a change order is accepted) from
+    # the job-cost snapshot, shown inside the estimate column as before.
+    est = dict(d["budget"][e]) if e in d["budget"] else {}
+    act = dict(d["actual"][e]) if e in d["actual"] else {}
     got = snapshots.get("jobcost")
     j = next((x for x in (got[0].get("jobs", []) if got else []) if str(x.get("id")) == e), None)
-    if j:
-        est, pend, act = j.get("est") or {}, j.get("pend") or {}, j.get("act") or {}
-        for cat in sorted(set(est) | set(pend) | set(act), key=lambda k: -max(_f(est.get(k)) + _f(pend.get(k)), _f(act.get(k)))):
-            budget = _f(est.get(cat)) + _f(pend.get(cat))
-            actual = _f(act.get(cat))
-            out["categories"].append({"category": cat, "estimate": round(budget, 2), "actual": round(actual, 2),
-                                      "over": round(actual - budget, 2)})
-        est_cost = sum(_f(v) for v in est.values())
-        if est_cost <= 0:
-            out["planned_margin_pct"] = None   # no costed estimate: a "100%" plan means nothing
-        elif out["planned_margin_pct"] is None and money["contract"]:
-            out["planned_margin_pct"] = round((money["contract"] - est_cost) / money["contract"] * 100, 1)
+    pend = (j or {}).get("pend") or {}
+    for cat in sorted(set(est) | set(pend) | set(act), key=lambda k: -max(_f(est.get(k)) + _f(pend.get(k)), _f(act.get(k)))):
+        budget = _f(est.get(cat)) + _f(pend.get(cat))
+        actual = _f(act.get(cat))
+        out["categories"].append({"category": cat, "estimate": round(budget, 2), "actual": round(actual, 2),
+                                  "over": round(actual - budget, 2)})
     return out
 
 

@@ -25,7 +25,9 @@ export async function marginsPage(routeFn) {
   }
 
   function agg(list) {
-    const r = list.reduce((a, x) => ({ rev: a.rev + x.revenue, cost: a.cost + x.cost, profit: a.profit + x.profit, n: a.n + 1 }), { rev: 0, cost: 0, profit: 0, n: 0 });
+    // Only jobs with a margin count toward totals: nothing billed or no costs yet
+    // would skew them (2026-11-30). They're still listed, with the reason.
+    const r = list.filter((x) => x.counted !== false).reduce((a, x) => ({ rev: a.rev + x.revenue, cost: a.cost + x.cost, profit: a.profit + x.profit, n: a.n + 1 }), { rev: 0, cost: 0, profit: 0, n: 0 });
     r.margin = pct(r.profit, r.rev);
     return r;
   }
@@ -72,7 +74,7 @@ export async function marginsPage(routeFn) {
           <td><a class="font-semibold text-ink-900 hover:underline" href="${projectLink(r.id, "financials")}">${esc(r.name)}</a>${new Date(r.completed) > recent ? ` <span class="text-[10px] font-bold text-amber-700" title="Finished in the last 45 days: bills for it may still be coming in">costs may still come in</span>` : ""}</td>
           <td>${esc(r.pm)}</td><td title="${esc(r.completed_source || "")}">${day(r.completed)}</td>
           <td class="r">${money0(r.revenue)}</td><td class="r">${money0(r.cost)}</td><td class="r">${money0(r.profit)}</td>
-          <td class="r font-bold ${tone(r.margin)}">${r.margin == null ? "—" : `${r.margin.toFixed(1)}%`}</td><td class="r text-black/55">${r.planned_margin == null ? "—" : `${r.planned_margin.toFixed(1)}%`}</td></tr>`).join("")}</tbody></table></div>
+          <td class="r font-bold ${tone(r.margin)}">${r.margin == null ? `<span class="text-[11px] font-semibold text-amber-700" title="Left out of the totals">${esc((r.flags || []).join(", ") || "—")}</span>` : `${r.margin.toFixed(1)}%`}</td><td class="r text-black/55">${r.planned_margin == null ? "—" : `${r.planned_margin.toFixed(1)}%`}</td></tr>`).join("")}</tbody></table></div>
       </section>`;
     root.querySelector("#mgMonths").addEventListener("change", (e) => { st.months = +e.target.value; root.querySelector(".mg-table").style.opacity = .5; load(); });
     root.querySelector("#mgPm").addEventListener("change", (e) => { st.pmFilter = e.target.value; st.sel = { pm: null, month: null }; render(); });

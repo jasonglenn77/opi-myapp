@@ -95,7 +95,7 @@ export async function runningPage(routeFn) {
   const bar = (label, v, time, cls) => `<div class="rj-bar" title="${label}: ${pct(v)}"><span class="rj-bl">${label}</span><span class="rj-track">${time != null ? `<i class="rj-time" style="left:${Math.min(100, time * 100)}%"></i>` : ""}<b class="${cls}" style="width:${Math.min(100, (v || 0) * 100)}%"></b></span><span class="rj-bv">${pct(v)}</span></div>`;
   const costCls = (j) => (j.pct_cost != null && j.pct_cost > 1 ? "bad" : j.pct_cost != null && j.pct_time != null && j.pct_cost - j.pct_time > 0.2 ? "warn" : "");
   const billCls = (j) => (j.pct_invoiced != null && j.pct_time != null && j.pct_time - j.pct_invoiced > 0.25 ? "warn" : "");
-  const dayTxt = (j) => j.phase === "soon" ? `starts in ${j.days_to_start} day${j.days_to_start === 1 ? "" : "s"}` : j.phase === "late" ? `past end date ${day(j.end)}` : `day ${j.day_n} of ${j.days_total}`;
+  const dayTxt = (j) => j.phase === "soon" ? `starts in ${j.days_to_start} day${j.days_to_start === 1 ? "" : "s"}` : j.phase === "late" ? `past end date ${day(j.end)}` : (j.days_total ? `crew-day ${j.day_n} of ${j.days_total}` : "no crew days planned");
 
   function listHtml() {
     const rows = visible();
@@ -196,7 +196,7 @@ export async function runningPage(routeFn) {
           <div class="min-w-0 flex-1">
             <div class="text-lg font-extrabold leading-tight">${esc(j.name)}</div>
             <div class="text-xs text-black/55 mt-0.5">${esc([j.customer ? `Dealer: ${j.customer}` : null, j.pm ? `PM: ${j.pm}` : null, j.crews.length ? `Crew: ${j.crews.map((c) => c.name).join(", ")}` : "No crew assigned"].filter(Boolean).join(" · "))}</div>
-            <div class="text-sm font-semibold text-ink-900 mt-1">${day(j.start)} to ${day(j.end)} · <span class="rj-day">${row.phase === "soon" ? `starts in ${row.days_to_start} days` : `Day ${j.day_n} of ${j.days_total}`}</span> <span class="text-xs font-normal text-black/45">(working days, Mon–Fri)</span></div>
+            <div class="text-sm font-semibold text-ink-900 mt-1">${day(j.start)} to ${day(j.end)} · <span class="rj-day">${row.phase === "soon" ? `starts in ${row.days_to_start} days` : (j.days_total ? `Crew-day ${j.day_n} of ${j.days_total}` : "No crew days planned")}</span> <span class="text-xs font-normal text-black/45">(from the PM's work days${j.days_unconfirmed ? `, ${j.days_unconfirmed} not confirmed yet` : ""})</span></div>
           </div>
           <div class="text-right"><div class="text-[10px] uppercase tracking-wide font-bold text-black/45">Projected margin</div>
             <div class="font-extrabold tabular-nums ${j.projected_margin != null && j.projected_margin < 15 ? "text-rose-700" : ""}">${j.projected_margin != null ? `${j.projected_margin.toFixed(1)}%` : "—"}</div>

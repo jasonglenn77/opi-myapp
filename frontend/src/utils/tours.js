@@ -116,15 +116,6 @@ export const TOURS = {
       { el: "#schedTableScroll", title: "The calendar", body: "Each row is a crew slot; bars are jobs. Click a job to edit its lines, crew and dates." },
     ],
   },
-  "#/crew-ops": {
-    title: "Crew Operations",
-    steps: [
-      { title: "Crew Operations", body: "The crews' side of the business: pay coming up, pay overdue, and jobs that still need a crew. Use it to plan pay runs and fill crews." },
-      { el: "#pageBody .card", title: "At a glance", body: "Upcoming crew pay, overdue pay, and jobs that need a crew. Click a tile for the list behind it." },
-      { title: "Next", body: "• Each crew's schedule against what's been paid → Contractor Payments\n• Who's free → Schedules" },
-    ],
-  },
-
   // ───────────────────────────────────────────────────────────── Run projects
   "#/running": {
     title: "Running Jobs",

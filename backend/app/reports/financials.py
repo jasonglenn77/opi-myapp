@@ -120,6 +120,15 @@ def select_jobs(conn, status=None, pm=None, crew=None, date_from=None, date_to=N
     return out
 
 
+def _profit_cols(j):
+    """Profit, margin and planned margin from the one definition used on every
+    page (jobcost/service.py job_money). Margin is blank when nothing is billed
+    or no cost has landed yet (the reason goes in Flags)."""
+    m = JC.job_money(j.get("contract"), j.get("invoiced"), sum(j["est"].values()), sum(j["act"].values()))
+    pct = lambda v: round(v / 100, 4) if v is not None else None
+    return [m["profit"], pct(m["margin_pct"]), pct(m["planned_margin_pct"])]
+
+
 def _flags(j, labor_paid):
     fl = []
     est, pend = j["est"].get("Crew labor", 0.0), (j.get("pend") or {}).get("Crew labor", 0.0)
@@ -129,6 +138,8 @@ def _flags(j, labor_paid):
         fl.append(f"Completion dates {j['done']['gap_days']} days apart")
     if j.get("pending_contract"):
         fl.append("Pending estimates")
+    m = JC.job_money(j.get("contract"), j.get("invoiced"), sum(j["est"].values()), sum(j["act"].values()))
+    fl += [f.capitalize() for f in m["flags"]]
     return "; ".join(fl)
 
 
@@ -196,7 +207,7 @@ def build(status=None, pm=None, crew=None, date_from=None, date_to=None, date_fi
              _d(j["done"].get("completion_form")), _d(j["done"].get("final_invoice")), _d(j["done"].get("last_cost")),
              j.get("contract"), j.get("pending_contract"), j.get("invoiced"), j.get("open_ar"), total(j["est"]), total(j.get("pend")),
              total(j["act"]), j["est"].get("Crew labor", 0.0), (j.get("pend") or {}).get("Crew labor", 0.0), labor_paid(j),
-             (j.get("contract") or 0) - total(j["act"]), _flags(j, labor_paid(j))] for j in jobs]
+             *_profit_cols(j), _flags(j, labor_paid(j))] for j in jobs]
     _sheet(wb, "Summary", "Summary", [
         ("Project", 44, "link"), ("PM", 18, "text"), ("Crew", 26, "text"), ("State", 10, "text"), ("Status", 12, "text"), ("Start", 11, "date"),
         ("Completion (best)", 12, "date"), ("Completion source", 18, "text"), ("Last scheduled day", 12, "date"), ("Marked complete", 12, "date"),
@@ -204,7 +215,8 @@ def build(status=None, pm=None, crew=None, date_from=None, date_to=None, date_fi
         ("Contract", 14, "money"), ("Pending estimates", 14, "money"), ("Invoiced", 14, "money"), ("Open A/R", 14, "money"),
         ("Estimated cost", 14, "money"), ("Pending cost", 14, "money"), ("Actual cost", 14, "money"),
         ("Labor estimate", 14, "money"), ("Labor pending", 14, "money"), ("Labor actual", 14, "money"),
-        ("Contract less actual cost", 15, "money"), ("Flags", 44, "text")], rows, first=True)
+        ("Profit (invoiced less cost)", 15, "money"), ("Margin", 10, "pct"), ("Planned margin", 10, "pct"),
+        ("Flags", 44, "text")], rows, first=True)
 
     rows = []
     for j in jobs:

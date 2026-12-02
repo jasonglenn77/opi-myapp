@@ -139,9 +139,13 @@ def customers_entities(user=Depends(require_capability(PAGE_CUSTOMERS))):
 
     proj_latest, proj_end = {}, {}
     for r in psi_rows:
-        proj_latest[r["project_qbo_id"]] = r["latest_status"]
         if r["end_date"]:
             proj_end[r["project_qbo_id"]] = str(r["end_date"])
+    # 2026-11-30: the job's derived status (projects/lifecycle.py), the same one
+    # Setup, Closeout, the PM Portal and Ashley's Tracker show.
+    from app.projects.lifecycle import statuses as _life
+    with engine.connect() as conn2:
+        proj_latest = {str(k): v["status"] for k, v in _life(conn2).items()}
 
     # Change orders / pending estimates per project: sort each project's tagged
     # estimates by date; the oldest is the original contract (already in the
@@ -182,7 +186,7 @@ def customers_entities(user=Depends(require_capability(PAGE_CUSTOMERS))):
             "avenue": "project" if is_proj else "job",
             "type": "project" if is_proj else "job",
             "entity_id": c["qbo_id"], "name": c["display_name"],
-            "status": proj_latest.get(c["qbo_id"], "needs_attention") if is_proj
+            "status": proj_latest.get(str(c["qbo_id"]), "setup") if is_proj
                       else ("active" if c["active"] else "inactive"),
             "value": round(f["invoiced"], 2), "open_ar": round(f["open_ar"], 2),
             "collected": round(f["collected"], 2), "contact_name": None,

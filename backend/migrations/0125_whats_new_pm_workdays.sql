@@ -1,0 +1,10 @@
+-- What's new: the PM's work days, management setup, Mark complete -> Closeout,
+-- and the job's schedule, money and progress on the Lifecycle tab.
+INSERT INTO release_notes (title, body, page, tour_key, capability, published_at, created_by)
+SELECT * FROM (
+  SELECT 'Crew work days' AS title, 'Each job has a Work days tab: a calendar per crew of the days they work inside the office''s dates (weekends on or off, days off). Confirm each day as worked, or not worked with a reason. Crew-days used now come from this record instead of the Job Schedule sheet, which is shown as a check only. A day added outside the scheduled dates goes to the office in Project Setup as a date change, and days with no crew working drop off the crew''s form schedule.' AS body, '#/pm' AS page, NULL AS tour_key, 'page.pm_portal' AS capability, NOW() AS published_at, 'release-pm-workdays' AS created_by
+  UNION ALL SELECT 'Mark a job complete', 'At the end of a job, the PM marks it complete from the Lifecycle tab. The app checks the completion form, the confirmed work days and the off-rent first (a note explains anything still open). The job moves to the office''s Closeout, leaves the PM''s board, and the office gets an alert.', '#/pm', NULL, 'page.pm_portal', NOW() - INTERVAL 1 SECOND, 'release-pm-workdays'
+  UNION ALL SELECT 'Ready for you, and changes from the office', 'The Lifecycle tab shows whether the office has finished Project Setup for the job, the job''s schedule, money (contract, invoiced, owed, each budget line against spend) and progress, and a list of the changes the office made to dates, crews, the PM and the schedules.', '#/pm', NULL, 'page.pm_portal', NOW() - INTERVAL 2 SECOND, 'release-pm-workdays'
+  UNION ALL SELECT 'Job finished: PM complete', 'Closeout''s first step now reads the PM''s Mark complete. A job the PM finished early shows up in Closeout straight away, and the step says when the PM marked it.', '#/closeout', NULL, 'page.assignment', NOW() - INTERVAL 3 SECOND, 'release-pm-workdays'
+) d
+WHERE NOT EXISTS (SELECT 1 FROM release_notes WHERE created_by = 'release-pm-workdays')

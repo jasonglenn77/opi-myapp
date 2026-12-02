@@ -1,17 +1,10 @@
 """
-PM project lifecycle + kickoff forms (Phase 3).
-
-A project carries two things beyond its documents:
-  * a 13-step lifecycle (assignment -> final invoice), each milestone with an
-    SLA due-date computed from the project's anchor dates, and
-  * two structured kickoff forms (Customer, Crew) filled during the kickoff
-    calls — sectioned intake forms mirroring OPI's Word checklists.
-
-Templates (milestones + form fields) live here in code, like the document
-folder tree. Per-project status/answers live in project_milestones and
-project_kickoff_responses. Gated by page.customers (same as the project page).
+Kickoff checklists: the two structured forms (Customer, Crew) the PM fills in
+during the kickoff calls, mirroring OPI's Word checklists. Answers live in
+project_kickoff_responses. The job's steps moved to app/pm/lifecycle.py (11/25);
+the old 13-step list here is retired (its project_milestones rows are still read
+by the lifecycle as evidence).
 """
-from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,28 +17,8 @@ from app.permissions import has_capability, PAGE_CUSTOMERS, PAGE_PM_PORTAL
 
 router = APIRouter(prefix="/api/kickoff", tags=["kickoff"])
 
-# ── lifecycle milestones ────────────────────────────────────────────────────
-# anchor: which project date the SLA counts from
-#   assigned     = PM assignment timestamp
-#   start / end  = project start / end date
-#   customer_held / crew_held = the held date entered on that kickoff form
-#   None         = no computed due date
-MILESTONES = [
-    {"key": "kickoff_email",     "label": "Kickoff Schedule Email Sent",                                     "anchor": "assigned",     "offset": 1,  "sla": "Within 24h of assignment"},
-    {"key": "precall_planning",  "label": "Pre-Call Planning for Kickoff",                                   "anchor": "assigned",     "offset": 7,  "sla": "Within 1 week of assignment"},
-    {"key": "customer_kickoff",  "label": "Customer Kickoff Held",                                            "anchor": None,           "offset": 0,  "sla": "Fills the Customer kickoff form", "form": "customer"},
-    {"key": "checklist_sent",    "label": "Kickoff Checklist Completed & Sent (Internal + External)",         "anchor": "customer_held","offset": 1,  "sla": "Within 24h of customer kickoff"},
-    {"key": "procurement_check", "label": "Internal Materials & Equipment Procurement Check (Ops Team)",      "anchor": "customer_held","offset": 1,  "sla": "Within 24h of customer kickoff"},
-    {"key": "crew_kickoff",      "label": "Crew Kickoff Held",                                                "anchor": "start",        "offset": -7, "sla": "7 days before project start", "form": "crew"},
-    {"key": "crew_email",        "label": "Crew Email Sent (Checklist + Expectations Sheet)",                 "anchor": "crew_held",    "offset": 1,  "sla": "Within 24h of crew kickoff"},
-    {"key": "text_threads",      "label": "Project Text Threads Created",                                     "anchor": "start",        "offset": -1, "sla": "24h before project start"},
-    {"key": "day1_kickoff",      "label": "Day 1 Kickoff — Layout Confirmed, Roadblocks Identified",          "anchor": "start",        "offset": 1,  "sla": "24h after project start"},
-    {"key": "before_photos",     "label": "Before Pictures Taken / BOLs Received & Filed",                    "anchor": "start",        "offset": 0,  "sla": "Day of project start"},
-    {"key": "completion_media",  "label": "Completion Photos / Leftover Material / Videos / Form Signed & Filed","anchor": "end",       "offset": 0,  "sla": "Last day (project end)"},
-    {"key": "marketing_videos",  "label": "Marketing Videos Filed",                                           "anchor": "end",          "offset": 3,  "sla": "Within 72h of project end"},
-    {"key": "completion_email",  "label": "Completion Email Sent (incl. Completion Form)",                    "anchor": "end",          "offset": 0,  "sla": "Same day as project end — triggers ready-for-final-invoice", "final_invoice": True},
-]
-MILESTONE_KEYS = {m["key"] for m in MILESTONES}
+# The job's steps (and their due dates) live in app/pm/lifecycle.py since
+# 11/25; this module serves the two kickoff checklists only.
 
 # ── kickoff form templates ──────────────────────────────────────────────────
 # Mirror OPI's Word checklists in order and wording ("Customer Project Kickoff
@@ -289,49 +262,16 @@ def _held_date(conn, entity_id, form_key):
     return (r["value"] if r and r["value"] else None)
 
 
-def _due_date(anchor_key, offset, meta, held):
-    from datetime import date
-
-    def parse(s):
-        if not s:
-            return None
-        try:
-            return date.fromisoformat(str(s)[:10])
-        except ValueError:
-            return None
-
-    base = None
-    if anchor_key == "assigned":
-        base = parse(meta.get("assigned_at"))
-    elif anchor_key == "start":
-        base = parse(meta.get("start_date"))
-    elif anchor_key == "end":
-        base = parse(meta.get("end_date"))
-    elif anchor_key == "customer_held":
-        base = parse(held.get("customer"))
-    elif anchor_key == "crew_held":
-        base = parse(held.get("crew"))
-    if not base:
-        return None
-    return str(base + timedelta(days=offset))
-
 
 # ── endpoints ───────────────────────────────────────────────────────────────
 @router.get("/project/{entity_id}")
 def get_project_kickoff(entity_id: str, user=Depends(get_current_user)):
-    """Lifecycle milestones (with computed due dates + status) and form summaries."""
+    """The two kickoff checklists' summaries (filled counts, held dates)."""
     _require(user)
     with engine.connect() as conn:
         meta = _project_meta(conn, entity_id)
         if not meta:
             raise HTTPException(status_code=404, detail="Project not found")
-        status_rows = conn.execute(text("""
-            SELECT m.milestone_key, m.done, m.note, m.done_at,
-                   TRIM(CONCAT(COALESCE(u.first_name,''),' ',COALESCE(u.last_name,''))) AS done_by
-            FROM project_milestones m LEFT JOIN users u ON u.id = m.done_by_user_id
-            WHERE m.entity_id=:e
-        """), {"e": entity_id}).mappings().all()
-        st = {r["milestone_key"]: r for r in status_rows}
         held = {"customer": _held_date(conn, entity_id, "customer"), "crew": _held_date(conn, entity_id, "crew")}
         # filled-field counts per form (excludes the reserved held key)
         counts = {}
@@ -340,70 +280,13 @@ def get_project_kickoff(entity_id: str, user=Depends(get_current_user)):
             counts[fk] = sum(1 for k in FIELD_DEFS[fk]
                              if (r := rows.get((_store_key(fk, k), k))) and _norm(r["value"]) is not None)
 
-    milestones = []
-    for m in MILESTONES:
-        s = st.get(m["key"])
-        milestones.append({
-            "key": m["key"], "label": m["label"], "sla": m["sla"],
-            "form": m.get("form"), "final_invoice": m.get("final_invoice", False),
-            "due_date": _due_date(m["anchor"], m["offset"], meta, held),
-            "done": bool(s["done"]) if s else False,
-            "done_at": str(s["done_at"]) if s and s["done_at"] else None,
-            "done_by": (s["done_by"].strip() if s and s["done_by"] else None) if s else None,
-            "note": (s["note"] if s else None),
-        })
     forms = [{
         "key": fk, "label": FORMS[fk]["label"], "milestone": FORMS[fk]["milestone"],
         "field_count": len(FORM_KEYS[fk]), "filled_count": counts.get(fk, 0),
         "held_date": held.get(fk),
     } for fk in FORMS]
 
-    return {"entity": {"type": "project", "id": entity_id, **meta}, "milestones": milestones, "forms": forms}
-
-
-class MilestoneUpdate(BaseModel):
-    milestone_key: str
-    done: Optional[bool] = None
-    note: Optional[str] = None
-
-
-@router.post("/project/{entity_id}/milestone")
-def update_milestone(entity_id: str, body: MilestoneUpdate, user=Depends(get_current_user)):
-    _require(user)
-    if body.milestone_key not in MILESTONE_KEYS:
-        raise HTTPException(status_code=400, detail="Unknown milestone")
-    uid = user.get("id")
-    with engine.begin() as conn:
-        if not _project_meta(conn, entity_id):
-            raise HTTPException(status_code=404, detail="Project not found")
-        # stamp who/when when transitioning to done; clear when un-done
-        sets, params = [], {"e": entity_id, "k": body.milestone_key, "uid": uid}
-        if body.done is not None:
-            sets.append("done=:done")
-            params["done"] = 1 if body.done else 0
-            if body.done:
-                sets.append("done_by_user_id=:uid"); sets.append("done_at=NOW()")
-            else:
-                sets.append("done_by_user_id=NULL"); sets.append("done_at=NULL")
-        if body.note is not None:
-            sets.append("note=:note"); params["note"] = body.note
-        # upsert
-        exists = conn.execute(text("SELECT id FROM project_milestones WHERE entity_id=:e AND milestone_key=:k"),
-                              {"e": entity_id, "k": body.milestone_key}).first()
-        if exists:
-            conn.execute(text(f"UPDATE project_milestones SET {', '.join(sets)} WHERE entity_id=:e AND milestone_key=:k"), params)
-        else:
-            cols = ["entity_id", "milestone_key", "done", "done_by_user_id", "done_at", "note"]
-            vals = {
-                "entity_id": entity_id, "milestone_key": body.milestone_key,
-                "done": 1 if body.done else 0,
-                "done_by_user_id": uid if body.done else None,
-                "note": body.note,
-            }
-            done_at_sql = "NOW()" if body.done else "NULL"
-            conn.execute(text(f"""INSERT INTO project_milestones (entity_id, milestone_key, done, done_by_user_id, done_at, note)
-                                  VALUES (:entity_id, :milestone_key, :done, :done_by_user_id, {done_at_sql}, :note)"""), vals)
-    return {"ok": True}
+    return {"entity": {"type": "project", "id": entity_id, **meta}, "forms": forms}
 
 
 def _store_key(form_key, field_key):

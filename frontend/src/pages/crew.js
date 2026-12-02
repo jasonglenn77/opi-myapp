@@ -7,8 +7,6 @@
 import { api, apiCached, getMe } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
-import { mountForeman } from "./crew-foreman.js";
-import { mountDailyPanel } from "./daily.js";
 
 export async function crewPortalPage(routeFn, params = null) {
   const role = getMe()?.role || "";
@@ -98,14 +96,11 @@ export async function crewPortalPage(routeFn, params = null) {
     mount(`
       <div class="mx-auto w-full max-w-5xl grid grid-cols-1 gap-3 pb-3">
         <div><a href="#/crew/child/${params.childId}" class="text-xs font-semibold text-blue-600 hover:text-blue-800">← ${escapeHtml(crewName)} · other projects</a></div>
-        <div id="crewForemanHost" class="grid gap-3"></div>
+        <div class="card p-4">
+          <div class="text-base font-extrabold text-ink-900">${escapeHtml(label)}</div>
+          <div class="text-sm text-black/60 mt-1">The crew's daily updates, photos and safety forms for this job are filled in on <a href="#/field" class="font-semibold text-blue-600 hover:text-blue-800">Field forms</a>. The PM reviews them in the PM Portal.</div>
+        </div>
       </div>`, routeFn);
-    // the daily log keys on the project's QBO id (shared with the project page),
-    // not the internal qc.id used for crew-portal routing.
-    const dailyHost = document.getElementById("crewDailyHost");
-    if (dailyHost && pr?.project_qbo_id) mountDailyPanel(dailyHost, pr.project_qbo_id);
-    const fh = document.getElementById("crewForemanHost");
-    if (fh) mountForeman(fh, pr?.project_qbo_id || `c${params.projectId}`);
     return;
   }
 
@@ -130,7 +125,6 @@ export async function crewPortalPage(routeFn, params = null) {
             ${projs.length ? projs.map(pr => projectRow(child.id, pr)).join("") : `<div class="text-sm text-black/35 italic px-2 py-3">No projects.</div>`}
           </div>
         </div>
-        <div class="text-center text-[11px] text-black/30 pt-1">Open a project for its foreman daily-execution view (skeleton).</div>
       </div>`, routeFn);
     loadCrewOffers(child.id);
   };

@@ -52,7 +52,7 @@ const statusBadge = (s) => {
 // Which project-workspace tab each detail card opens.
 const CARD_TAB = {
   schedule: "assignment", team: "assignment", estimates: "changeorders", expenses: "billing",
-  offer: "billing", financial: "financials", process: "kickoff", notes: "assignment", upcoming: "billing",
+  offer: "billing", financial: "financials", notes: "assignment", upcoming: "billing",
 };
 
 // Flag legend — icon + meaning, for the collapsible header legend.
@@ -67,7 +67,6 @@ const FLAG_LEGEND = [
   ["warn", "≠", "Contract-Labor bill from a vendor not linked to a crew company"],
   ["warn", "▦", "No schedule dates set"],
   ["mut", "⑂", "Multiple separate date ranges"],
-  ["mut", "☑", "Kick-off & process incomplete"],
 ];
 
 // Flag severity → chip classes (row) and card left-accent (detail).
@@ -162,16 +161,6 @@ function deriveFlags(p, fin, att) {
   const aro = att && att.ar_overdue;
   if (aro && aro.days > 0)
     flags.push({ c: "bad", i: "◵", card: "upcoming", t: `Invoice ${aro.days}d overdue · ${money(aro.total)} A/R` });
-
-  // kick-off & process — only surface once a project is active (scheduled or
-  // in progress); a neutral flag, not an alarm. Daily-log status stays in the
-  // card (its workflow is still being finalized), not the flag row.
-  const kick = att && att.kickoff;
-  if (["not_started", "in_progress"].includes(p.operational_status)) {
-    const done = kick ? kick.done : 0, total = (kick && kick.total) || 13;
-    if (done < total)
-      flags.push({ c: "mut", i: "☑", card: "process", t: `Kick-off & process: ${done} of ${total} steps done` });
-  }
 
   return flags;
 }
@@ -607,23 +596,18 @@ export async function projectsHubPage(routeFn) {
         + line("Expenses to spend", up.expenses?.total);
     }
 
-    const kk = c.kickoff || { done: 0, total: 13 };
-    const kpct = kk.total ? Math.round((kk.done / kk.total) * 100) : 0;
-    const dl = c.daily || {};
-    const dailyLine = dl.today_touched
-      ? `<span class="text-emerald-700 font-semibold">${dl.today_done}/${dl.today_touched} done today</span>`
-      : (dl.last_date ? `<span class="text-black/45">last log ${escapeHtml(shortDate(dl.last_date))}</span>` : `<span class="text-black/40">no log today</span>`);
-    const process = `
-      <div class="flex items-baseline justify-between mb-1"><span class="text-[12.5px] text-black/60">Kick-off &amp; process</span><span class="text-[12.5px] font-bold text-ink-900">${kk.done}/${kk.total}</span></div>
-      <div class="h-1.5 rounded bg-black/10 overflow-hidden mb-1.5"><div class="h-full ${kpct >= 100 ? "bg-emerald-500" : "bg-indigo-400"}" style="width:${kpct}%"></div></div>
-      ${kk.next ? `<div class="text-[11.5px] text-black/45 mb-1.5">Next: ${escapeHtml(kk.next)}</div>` : `<div class="text-[11.5px] text-emerald-700 mb-1.5">All steps complete</div>`}
-      <div class="flex items-center justify-between text-[12px] border-t border-black/[0.06] pt-1.5">
-        <span class="text-black/55">Daily log · ${dailyLine}</span>
-      </div>
+    // Project management status from the PM Portal (was the old 13-step
+    // kickoff list + Daily Log, retired 11/25).
+    const pm = c.pm;
+    const ppct = pm && pm.total ? Math.round((pm.done / pm.total) * 100) : 0;
+    const process = pm ? `
+      <div class="flex items-baseline justify-between mb-1"><span class="text-[12.5px] text-black/60">${escapeHtml(pm.stage_label || "")}</span><span class="text-[12.5px] font-bold text-ink-900">${pm.done}/${pm.total} steps</span></div>
+      <div class="h-1.5 rounded bg-black/10 overflow-hidden mb-1.5"><div class="h-full ${ppct >= 100 ? "bg-emerald-500" : "bg-indigo-400"}" style="width:${ppct}%"></div></div>
+      ${pm.completed_on ? `<div class="text-[11.5px] text-emerald-700 mb-1.5">The PM marked it complete ${escapeHtml(shortDate(pm.completed_on))}</div>`
+        : pm.next ? `<div class="text-[11.5px] text-black/45 mb-1.5">Next: ${escapeHtml(pm.next)}${pm.overdue ? ` · <span class="text-rose-700 font-semibold">${pm.overdue} overdue</span>` : ""}</div>` : ""}
       <div class="flex gap-1.5 mt-2">
-        <a href="#/entity/project/${escapeHtml(String(p.project_qbo_id))}" data-tab="kickoff" class="ph-tablink text-[11px] font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded px-2 py-1 hover:bg-blue-100">Kick-off →</a>
-        <a href="#/entity/project/${escapeHtml(String(p.project_qbo_id))}" data-tab="daily" class="ph-tablink text-[11px] font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded px-2 py-1 hover:bg-blue-100">Daily log →</a>
-      </div>`;
+        <a href="#/pm/project/${escapeHtml(String(p.project_qbo_id))}" class="text-[11px] font-semibold text-blue-700 border border-blue-200 bg-blue-50 rounded px-2 py-1 hover:bg-blue-100">PM Portal →</a>
+      </div>` : `<div class="text-[11.5px] text-black/40">No project management yet.</div>`;
 
     return `
       <div class="flex items-center gap-2 mb-2">
@@ -638,7 +622,7 @@ export async function projectsHubPage(routeFn) {
         ${box(p.project_qbo_id, "financial", "Financials", "LIVE", financial, fb.financial)}
         ${box(p.project_qbo_id, "upcoming", "Upcoming", "LIVE", upcoming, fb.upcoming)}
         ${box(p.project_qbo_id, "expenses", "Expenses by category", "LIVE", expensesByCat, fb.expenses)}
-        ${box(p.project_qbo_id, "process", "Kick-off &amp; process", "LIVE", process, fb.process)}
+        ${box(p.project_qbo_id, "process", "Project management", "LIVE", process, fb.process)}
         ${box(p.project_qbo_id, "notes", "Notes", "LIVE", notes, fb.notes)}
       </div>`;
   };

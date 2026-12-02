@@ -1316,4 +1316,41 @@ def refresh_project_financial_summary() -> dict:
             WHERE qc.id IS NULL
         """)).rowcount
 
+        # 2026-11-30: revenue, cost, planned cost, profit and margin come from the
+        # one definition in jobcost/service.py, so this table (Financials, All
+        # Projects) agrees with Closeout, Margins by PM and the export. The SQL
+        # above still supplies the contract and the A/R columns. Column names are
+        # kept: invoice_line_amt now holds revenue (invoice totals less credit
+        # memos), expense_line_amt the job cost (refunds and vendor credits off),
+        # estimate_cost_amt the planned cost (contract labor at its line amount).
+        from app.jobcost import service as JCS
+        est = JCS.budget_by_category(conn)
+        act = JCS.actual_by_category(conn)
+        rev = JCS.revenue_by_project(conn)
+        frac = lambda num, den: round(num / den, 8) if den else None
+        params = []
+        for pid, contract in conn.execute(text(
+                "SELECT project_qbo_id, estimate_line_amt FROM myapp.project_financial_summary")).all():
+            pid = str(pid)
+            m = JCS.job_money(contract, rev[pid][0] if pid in rev else 0.0,
+                              sum(est[pid].values()) if pid in est else 0.0,
+                              sum(act[pid].values()) if pid in act else 0.0)
+            params.append({
+                "p": pid, "ec": m["planned_cost"], "inv": m["revenue"], "exp": m["cost"],
+                "profit": m["profit"],
+                "profit_pct": frac(m["profit"], m["revenue"]) if m["margin_pct"] is not None else None,
+                "proj": m["planned_profit"],
+                "proj_pct": frac(m["planned_profit"], m["contract"]) if m["planned_margin_pct"] is not None else None,
+                "diff": round(m["planned_cost"] - m["cost"], 2),
+                "diff_pct": frac(m["planned_cost"] - m["cost"], m["planned_cost"]),
+            })
+        if params:
+            conn.execute(text("""
+                UPDATE myapp.project_financial_summary SET
+                  estimate_cost_amt = :ec, invoice_line_amt = :inv, expense_line_amt = :exp,
+                  balance_amt = :profit, actual_profit = :profit, actual_profit_pct = :profit_pct,
+                  projected_profit = :proj, projected_profit_pct = :proj_pct,
+                  cost_diff_amt = :diff, cost_diff_pct = :diff_pct
+                WHERE project_qbo_id = :p"""), params)
+
     return {"ok": True, "upserted_rows": int(upserted or 0), "deleted_rows": int(deleted or 0)}

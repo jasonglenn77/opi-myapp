@@ -5,10 +5,10 @@ Margins by PM and completion month (the new Financials view OPI asked for:
   GET /api/margins?months=12
 
 One row per finished job: its completion month (jobcost/completion.py: the
-completion form's date, else the last scheduled day), PM, revenue (invoiced,
-falling back to the contract), cost so far (bills and card charges by category,
-from the job-cost build), profit and margin, and the margin the estimate
-planned. The page groups them by PM x month; exporting a group uses the
+completion form's date, else the last scheduled day), PM, revenue, cost, profit,
+margin and the margin the estimate planned, all from the one definition in
+jobcost/service.py (job_money). Jobs with nothing billed or no costs yet are
+listed with a flag and left out of the totals. The page groups them by PM x month; exporting a group uses the
 existing Financials export (/api/reports/financials.xlsx) with those job ids.
 """
 from datetime import date
@@ -41,17 +41,18 @@ def margins(months: int = 12, user=Depends(require_capability("page.financials")
         best = dd.get("best")
         if not best or best < since:
             continue
-        cost = sum(float(v or 0) for v in (j.get("act") or {}).values())
-        est_cost = sum(float(v or 0) for v in (j.get("est") or {}).values())
-        contract = float(j.get("contract") or 0)
-        rev = float(j.get("invoiced") or 0) or contract
-        profit = rev - cost
+        # One definition (jobcost/service.py job_money, 2026-11-30): revenue is what
+        # was billed, never the contract; a job with nothing billed or no costs
+        # yet has no margin and stays out of the totals (counted = False).
+        m = JC.job_money(j.get("contract"), j.get("invoiced"),
+                         sum(float(v or 0) for v in (j.get("est") or {}).values()),
+                         sum(float(v or 0) for v in (j.get("act") or {}).values()))
         rows.append({
             "id": str(j["id"]), "name": j["name"], "pm": j.get("pm") or "No PM", "month": best.isoformat()[:7],
             "completed": best.isoformat(), "completed_source": dd.get("best_source"),
-            "contract": round(contract, 2), "revenue": round(rev, 2), "cost": round(cost, 2), "profit": round(profit, 2),
-            "margin": round(profit / rev * 100, 1) if rev else None,
-            "planned_margin": round((contract - est_cost) / contract * 100, 1) if contract else None,
+            "contract": m["contract"], "revenue": m["revenue"], "cost": m["cost"], "profit": m["profit"],
+            "margin": m["margin_pct"], "planned_margin": m["planned_margin_pct"],
+            "counted": m["margin_pct"] is not None, "flags": m["flags"],
             "open_ar": round(float(j.get("open_ar") or 0), 2),
         })
     rows.sort(key=lambda r: (r["month"], r["pm"], r["name"]), reverse=True)

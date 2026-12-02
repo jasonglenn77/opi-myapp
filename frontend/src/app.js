@@ -16,7 +16,6 @@ import { cashflowPage } from "./pages/cashflow.js";
 import { revenuePage } from "./pages/revenue.js";
 import { crewPortalPage } from "./pages/crew.js";
 import { crewFormsPage } from "./pages/crew-forms.js";
-import { crewOpsPage } from "./pages/crew-ops.js";
 import { trackerPage } from "./pages/tracker.js";
 import { reviewPage } from "./pages/review.js";
 import { assumptionsPage } from "./pages/assumptions.js";
@@ -300,7 +299,7 @@ async function routePage() {
   if (hash === "#/margins") return marginsPage(route);
   if (hash === "#/help-mine") return helpMinePage(route);
   if (hash === "#/help-admin") return helpAdminPage(route);
-  if (hash === "#/crew-ops") return crewOpsPage(route);
+  if (hash === "#/crew-ops") { location.replace("#/crew-payments"); return; }   // Crew Operations retired 11/25
   if (hash === "#/tracker") return trackerPage(route);
   if (hash === "#/review") return reviewPage(route);
   if (hash === "#/assumptions") return assumptionsPage(route);

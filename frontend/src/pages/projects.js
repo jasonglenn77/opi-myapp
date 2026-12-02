@@ -152,8 +152,10 @@ export async function projectsPage(routeFn) {
     const openInv = list.reduce((s, r) => s + Number(r.open_invoice_count  || 0), 0);
     const ap  = inv - exp;
     const apP = inv !== 0 ? ap / inv : null;
-    const pp  = inv - ec;
-    const ppP = inv !== 0 ? pp / inv : null;
+    // Planned profit = contract − planned cost, the same as the "Projected Profit"
+    // column and every other page (jobcost/service.py job_money, 2026-11-30).
+    const pp  = el - ec;
+    const ppP = el !== 0 ? pp / el : null;
     const invVsEst   = inv - el;
     const estVsExp   = ec - exp;   // Est.Cost − Expense (budget vs actual spend)
 
@@ -232,10 +234,10 @@ export async function projectsPage(routeFn) {
             <div class="text-base sm:text-lg font-extrabold leading-tight ${ap > 0 ? "text-emerald-700" : ap < 0 ? "text-red-600" : "text-ink-900"}">${$$(ap)}</div>
             ${pct(apP)}
           </div>
-          <div class="${subHide}">Actual (Invoice − Expense)</div>
+          <div class="${subHide}">Actual (Invoiced − Cost)</div>
         </div>
         <div class="${right}">
-          <div class="${sub}">Projected</div>
+          <div class="${sub}">Planned (Contract − Est. Cost)</div>
           <div class="flex items-baseline gap-1 justify-end sm:justify-start">
             <div class="text-sm font-bold ${pp > 0 ? "text-emerald-700" : pp < 0 ? "text-red-600" : "text-black/70"}">${$$(pp)}</div>
             ${pct(ppP)}

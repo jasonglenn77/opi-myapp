@@ -103,16 +103,6 @@ def _running(jobs, today):
     return out
 
 
-def _weekdays(a, b):
-    if not a or not b or b < a:
-        return 0
-    n, d = 0, a
-    while d <= b:
-        n += d.weekday() < 5
-        d += timedelta(days=1)
-    return n
-
-
 def _projected(j):
     """Margin if the rest of the job's costs land on plan: revenue = contract +
     pending estimates; cost = the larger of the cost budget and what's known."""
@@ -211,11 +201,15 @@ def running(fresh: bool = False, user=Depends(get_current_user)):
     with engine.connect() as conn:
         crews = _crews(conn, ids)
         comms = _comms(conn, ids)
+        # 2026-11-30: the one day count, crew-days from the PM's work-day calendar
+        # (pm/workdays.py day_counts), the same as the PM Portal and the Tracker.
+        from app.pm.workdays import day_counts
+        dc = day_counts(conn, ids, today)
     rows = []
     for j in jobs:
         s, e = date.fromisoformat(j["start"]), date.fromisoformat(j["end"])
-        total = _weekdays(s, e)
-        n = _weekdays(s, min(today, e)) if today >= s else 0
+        c = dc.get(j["id"]) or {}
+        total, n = c.get("planned", 0), c.get("used", 0)
         margin, budget, known = _projected(j)
         steps = _comm_steps(j, comms.get(j["id"], []), today)
         phase = "soon" if today < s else ("late" if today > e else "now")
@@ -357,13 +351,16 @@ def job(entity_id: str, user=Depends(get_current_user)):
         folders = _folders(conn, entity_id)
         opp, proj, pm, signer = _people(conn, entity_id)
     s, e = date.fromisoformat(j["start"]), date.fromisoformat(j["end"])
+    with engine.connect() as conn:
+        from app.pm.workdays import day_counts
+        c = day_counts(conn, [entity_id], today).get(entity_id) or {}
     margin, budget, known = _projected(j)
     try:
         problems = [i for i in _issues()["items"] if i["entity_id"] == entity_id]
     except Exception as ex:
         problems = [{"area": "data", "sev": "warn", "title": f"Couldn't load problems: {ex}", "key": "err"}]
     return {
-        "job": {**j, "days_total": _weekdays(s, e), "day_n": _weekdays(s, min(today, e)) if today >= s else 0,
+        "job": {**j, "days_total": c.get("planned", 0), "day_n": c.get("used", 0), "days_unconfirmed": c.get("unconfirmed", 0),
                 "projected_margin": margin, "cost_budget": budget, "cost_known": known, "crews": crews,
                 "customer": (proj or {}).get("customer"), "contact": opp and {k: opp.get(k) for k in ("full_name", "email", "phone")}},
         "problems": problems,

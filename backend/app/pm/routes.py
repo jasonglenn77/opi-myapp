@@ -210,33 +210,20 @@ def _contract_block(pfs, inv):
     }
 
 
-# ── Overview tab (Design v3, Milestone B) ────────────────────────────────────
-# One aggregate for the PM project detail's default tab: the Assignment-phase
-# facts, the office Billing & Schedule tab's financial rollups (REUSED, not
-# recomputed differently), and a PM-lane/Crew-lane tracking list.
-@router.get("/project/{qbo_id}/overview")
-def pm_project_overview(qbo_id: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
-    # Reuse the office Billing & Schedule computations verbatim so the PM sees
-    # the SAME numbers the office sees (billing/routes.py get_bundle). The
-    # create-if-missing schedule seeding is part of that contract — it's the
-    # same idempotent auto-seed the office tab performs on first open.
-    from app.billing.routes import (
-        _canonical_status, _compose_invoices, _compose_crew, _compose_expenses,
-        _ensure_estimate_billing, _ensure_invoice_schedules, _ensure_crew_schedules,
-        _ensure_expense_items, _ensure_expense_installments,
-        _default_crew_for_project, _all_crew_vendor_ids,
-    )
+# ── Job facts (Lifecycle tab's Job card; was the Overview tab, retired 11/25) ─
+# Who's on the job and what the office set up: PMs, crews (company · boss ·
+# lead), and the final schedule item's travel / overage / wire / equipment /
+# notes. Read-only, no schedule seeding (the old Overview rebuilt billing
+# schedules on every open; Money › Billing & spend still does that).
+@router.get("/project/{qbo_id}/job")
+def pm_project_job(qbo_id: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
     from app.invoices.routes import _project_ctx
     from app.payments.routes import _project_meta
-    from app.kickoff.routes import MILESTONES
-    from app.forms.routes import form_status_rows
-
-    with engine.begin() as conn:
+    with engine.connect() as conn:
         ctx = _project_ctx(conn, qbo_id)
         if not ctx:
             raise HTTPException(status_code=404, detail="Project not found")
         meta = _project_meta(conn, qbo_id) or {}
-
         # ── assignment block (Assignment page's real tables) ─────────────────
         # Flags/notes come from the project's FINAL schedule item — the same
         # ROW_NUMBER order /api/pm/projects and the hub use for canonical status.
@@ -286,44 +273,8 @@ def pm_project_overview(qbo_id: str, user=Depends(require_capability(PAGE_PM_POR
             GROUP BY wc.id ORDER BY is_primary DESC, wc.name
         """), {"e": qbo_id}).mappings().all()
 
-        # ── financials (mirror of billing get_bundle) ────────────────────────
-        _ensure_estimate_billing(conn, qbo_id, _default_crew_for_project(conn, qbo_id, meta))
-        _ensure_invoice_schedules(conn, qbo_id, ctx)
-        _ensure_crew_schedules(conn, qbo_id, ctx, meta)
-        _ensure_expense_items(conn, qbo_id, ctx)
-        _ensure_expense_installments(conn, qbo_id, ctx)
-
-        op_status = _canonical_status(conn, qbo_id)
-        from app.projects import books as BK
-        books_closed = BK.books_closed(conn, qbo_id, op_status)
-        crew_vendor_ids = _all_crew_vendor_ids(conn, qbo_id)
-        inv = _compose_invoices(conn, qbo_id, books_closed)
-        crew = _compose_crew(conn, qbo_id, meta, crew_vendor_ids, books_closed)
-        exp = _compose_expenses(conn, qbo_id, books_closed)
-        pfs = _pfs_row(conn, qbo_id)
-
-        # ── tracking: PM lane ────────────────────────────────────────────────
-        kick_done = conn.execute(text(
-            "SELECT COUNT(*) FROM project_milestones WHERE entity_id = :e AND done = 1"),
-            {"e": qbo_id}).scalar() or 0
-        kick_total = len(MILESTONES)
-        last_log = conn.execute(text(
-            "SELECT MAX(log_date) FROM project_daily_log WHERE entity_id = :e"),
-            {"e": qbo_id}).scalar()
-
-        # ── tracking: Crew lane — the SAME rows GET /api/forms/status serves:
-        # merged templates + submission stats + the cadence status engine
-        # (required, cadence, day exclusions, status, overdue_days and the
-        # {expected_so_far, filled} progress counts from app/forms/status.py).
-        crew_forms, _st, _win = form_status_rows(conn, qbo_id, project_status=op_status)
-
-    kick_status = ("complete" if kick_total and kick_done >= kick_total
-                   else "in_progress" if kick_done else "not_started")
-    last_log_s = str(last_log) if last_log else None
-
     return {
-        "project": {"qbo_id": str(qbo_id), "name": ctx["name"], "status": op_status,
-                    "customer": meta.get("customer_name"),
+        "project": {"qbo_id": str(qbo_id), "name": ctx["name"], "customer": meta.get("customer_name"),
                     "start_date": ctx.get("start_date"), "end_date": ctx.get("end_date")},
         "assignment": {
             "pms": [{"name": (r["name"] or "").strip() or None,
@@ -342,33 +293,7 @@ def pm_project_overview(qbo_id: str, user=Depends(require_capability(PAGE_PM_POR
             "overage_days": int(item["overage_days"] or 0) if item else 0,
             "equipment": (item["equipment_type"] if item else None) or None,
             "notes": (item["notes"] if item else None) or None,
-        },
-        "financials": {
-            # CANONICAL project value (2026-09-22 tie-out): the same
-            # estimate_line_amt the All Projects hub shows — NOT the billing
-            # schedule total (which only covers milestones set up so far).
-            # _contract_block also carries est profit/margin (hub formula),
-            # value_source ('qbo_estimate' | 'billing_schedule' fallback) and
-            # billing_schedule_total for the coverage note.
-            **_contract_block(pfs, inv),
-            "books_closed": books_closed,
-            # over_under = actual − scheduled (signed): positive = over.
-            "crew": {"scheduled_total": crew["summary"]["total"],
-                     "paid_total": crew["paid_qbo"],
-                     "over_under": round(crew["paid_qbo"] - crew["summary"]["total"], 2)},
-            "expenses": [{"category": c["category"],
-                          "scheduled_total": c["estimated"],
-                          "actual_total": c["actual"],
-                          "over_under": round(c["actual"] - c["estimated"], 2)}
-                         for c in exp["by_category"]],
-        },
-        "tracking": {
-            "kickoff": {"items_done": int(kick_done), "items_total": kick_total,
-                        "status": kick_status},
-            "daily_log": {"last_date": last_log_s,
-                          "logged_today": last_log_s == date.today().isoformat()},
-            "crew_forms": crew_forms,
-        },
+        }
     }
 
 

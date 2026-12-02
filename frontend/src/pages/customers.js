@@ -22,8 +22,8 @@ const AVENUES = [
 ];
 const AV_DOT = { pipeline: "bg-blue-500", project: "bg-emerald-500", job: "bg-violet-500" };
 // status buckets used for the per-avenue breakdown on card faces
-const BUCKET_LABEL = { open: "open", declined: "inactive", lost: "lost", needs_assignment: "needs attn",
-  pending: "pending", not_started: "not started", in_progress: "in progress", completed: "complete", canceled: "canceled", active: "active" };
+const BUCKET_LABEL = { open: "open", declined: "inactive", lost: "lost", needs_assignment: "setup",
+  pending: "closing", not_started: "ready", in_progress: "in progress", completed: "closed", canceled: "canceled", active: "active" };
 const BUCKET_DOT = { open: "bg-blue-500", declined: "bg-orange-400", lost: "bg-red-500", needs_assignment: "bg-rose-400",
   pending: "bg-amber-400", not_started: "bg-slate-400", in_progress: "bg-indigo-500", completed: "bg-emerald-500", canceled: "bg-black/30", active: "bg-emerald-500" };
 const pipelineBucketOf = (s) => { const t = (s || "").toLowerCase(); if (t.includes("lost")) return "lost"; if (t.includes("inactive")) return "declined"; return "open"; };
@@ -57,6 +57,12 @@ const EST_STATUS_COLORS = {
 function projBucket(v) {
   const s = (v || "").toString().trim().toLowerCase();
   if (!s) return "all";
+  // Projects carry the derived status (setup / ready / in_progress / closing /
+  // closed / on_hold / canceled, 2026-11-30); legacy jobs keep their own.
+  if (s === "setup") return "needs_assignment";
+  if (s === "ready") return "not_started";
+  if (s === "closing" || s === "on_hold") return "pending";
+  if (s === "closed") return "completed";
   if (s === "needs_attention" || s === "needs attention") return "needs_assignment";
   if (s === "pending") return "pending";
   if (s === "not_started" || s === "not started" || s === "inactive") return "not_started";

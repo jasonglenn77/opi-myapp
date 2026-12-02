@@ -114,9 +114,10 @@ def rules(conn):
                    "older jobs have no job-tagged costs.",
          "where": "jobcost/service.py"},
         {"area": "Job cost", "name": "Finished job",
-         "value": f"Scheduled end date at least {JC.FINISHED_AFTER_DAYS} days ago, or status completed",
-         "drives": "Which jobs count as finished (late bills have time to arrive).",
-         "where": "jobcost/service.py FINISHED_AFTER_DAYS"},
+         "value": f"The PM marked it complete or it's past its last day (the same rule as Closeout). "
+                  f"Cost-vs-estimate comparisons wait {JC.FINISHED_AFTER_DAYS} days after the end",
+         "drives": "Which jobs count as finished on Overview, Margins by PM and the export; the wait gives late bills time to arrive.",
+         "where": "jobcost/service.py (state), FINISHED_AFTER_DAYS"},
         {"area": "Job cost", "name": "Over estimate",
          "value": f"Actual more than {JC.OVER_PCT:.0%} above the estimate for that category",
          "drives": "The \"jobs over\" counts and dollars.", "where": "jobcost/service.py OVER_PCT"},

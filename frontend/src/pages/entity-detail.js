@@ -8,7 +8,6 @@ import { escapeHtml } from "../utils/html.js";
 import { driveSourceHtml } from "../utils/drive-link.js";
 import { openDocViewer } from "../utils/doc-viewer.js";
 import { mountKickoffPanel } from "./kickoff.js";
-import { mountDailyPanel } from "./daily.js";
 import { mountChangeOrdersPanel } from "./change-orders.js";
 import { mountAssignmentPanel } from "./assignment-panel.js";
 // 0062: non-working day math for the Overview days-remaining calculator.
@@ -62,7 +61,7 @@ const opStatusBadge = (s) => {
 const BACK_LABELS = {
   "#/projects": "All Projects", "#/tracker": "Ashley's Tracker", "#/customers": "Customers",
   "#/pipeline": "Pipeline", "#/schedule": "Schedules", "#/assignment": "Assignments",
-  "#/crew-ops": "Crew Operations", "#/financials": "Financials", "#/cashflow": "Cash Flow",
+  "#/financials": "Financials", "#/cashflow": "Cash Flow",
   "#/pm": "PM Portal",
 };
 function resolveBackLink(entityType, entityId) {
@@ -325,18 +324,12 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
     if (host) attachDocDropTargets(host);
   }
 
-  // Kickoff & Process and the Daily Log are MANAGED in the PM Portal (#/pm)
-  // now — the office workspace keeps these tabs as read-only views.
+  // The kickoff checklists are filled in on the PM Portal; the office sees a
+  // read-only copy.
   function showKickoff() {
     const body = document.getElementById("tabBody");
     body.innerHTML = "";
     mountKickoffPanel(body, entityId, { readOnly: true });
-  }
-
-  function showDaily() {
-    const body = document.getElementById("tabBody");
-    body.innerHTML = "";
-    mountDailyPanel(body, entityId, { readOnly: true });
   }
 
   function showBilling() {
@@ -579,8 +572,8 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
     return `
       <div class="p-4 sm:p-5 max-w-4xl">
         <div class="flex items-center gap-3 mb-4">
-          ${opStatusBadge(p.operational_status)}
-          <span class="text-xs text-black/45">Operational status (assignment lifecycle)</span>
+          ${p.life ? `<span class="text-[11px] font-semibold rounded px-2 py-0.5 ${{ setup: "bg-amber-100 text-amber-800", ready: "bg-sky-100 text-sky-800", in_progress: "bg-emerald-100 text-emerald-800", closing: "bg-amber-100 text-amber-800", closed: "bg-black/10 text-black/60", on_hold: "bg-rose-100 text-rose-800", canceled: "bg-black/10 text-black/50" }[p.life.status] || "bg-black/10 text-black/50"}">${escapeHtml(p.life.label)}</span>` : opStatusBadge(p.operational_status)}
+          <span class="text-xs text-black/45">${p.life && p.life.why ? escapeHtml(p.life.why) : "Status follows the job's dates, setup and closeout"}</span>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4">
           ${fact("Start", dash(fmtDate(p.start_date)))}
@@ -750,7 +743,6 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
     if (t === "overview") showOverview();
     else if (t === "assignment") showAssignment();
     else if (t === "kickoff") showKickoff();
-    else if (t === "daily") showDaily();
     else if (t === "changeorders") showChangeOrders();
     else if (t === "billing") showBilling();
     else if (t === "financials") showFinancials();
@@ -761,7 +753,7 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
     const bar = document.getElementById("tabBar");
     if (!bar) return;
     const btn = (key, label) => `<button type="button" data-tab="${key}" class="px-3 py-2 text-xs font-bold border-b-2 ${activeTab === key ? "border-blue-600 text-ink-900" : "border-transparent text-black/40 hover:text-black/70"}">${label}</button>`;
-    bar.innerHTML = btn("overview", "Overview") + btn("assignment", "Assignment") + btn("documents", "Documents") + btn("kickoff", "Kickoff &amp; Process") + btn("changeorders", "Change Orders") + btn("billing", "Billing &amp; Schedule") + btn("financials", "Financials");
+    bar.innerHTML = btn("overview", "Overview") + btn("assignment", "Assignment") + btn("documents", "Documents") + btn("kickoff", "Checklists") + btn("changeorders", "Change Orders") + btn("billing", "Billing &amp; Schedule") + btn("financials", "Financials");
     bar.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => goTab(b.getAttribute("data-tab"))));
   }
 

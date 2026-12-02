@@ -13,9 +13,10 @@ and before 2025 job costs were almost never tagged to a job, so older work has
 no actuals to compare.
 
 Rules (also listed on the Assumptions page):
-  finished     = scheduled end date at least FINISHED_AFTER_DAYS ago, or the
-                 project's status is completed
-  active       = started, not finished
+  finished     = the job's derived status is closing or closed (the PM marked it
+                 complete, or it's past its last day), the same rule as Closeout.
+                 Costs can still arrive for a few weeks; pages flag recent ones.
+  active       = in progress (or on hold after starting); canceled jobs are left out
   pending      = cost lines on Pending estimates tagged to the project. OPI staff
                  can run behind on change orders, so spend may arrive before the
                  estimate is accepted. Pending is shown beside the estimate, and
@@ -31,7 +32,7 @@ from sqlalchemy import bindparam, text
 
 from app.db import engine
 
-FINISHED_AFTER_DAYS = 45
+FINISHED_AFTER_DAYS = 45   # cost comparisons wait this long after a job ends (late bills)
 OVER_PCT = 0.10
 CACHE_SECONDS = 600
 
@@ -87,17 +88,90 @@ def budget_by_category(conn, ids=None):
     return out
 
 
+# ── The one definition of a job's money (2026-11-30) ────────────────────────
+# Every page that shows a job's revenue, cost, profit or margin uses these:
+# Closeout, Financials (project_financial_summary), Margins by PM, Overview's
+# job cost, Running Jobs / the PM Portal money card and the Excel export.
+#
+#   revenue       = what the customer was billed: the latest version of each
+#                   invoice and sales receipt (header total), less credit memos
+#                   and refund receipts. Header totals, not line sums: 77 invoices
+#                   have line items that don't add up to what was billed.
+#   cost          = QuickBooks bills, card purchases and checks tagged to the job,
+#                   less card refunds (a Purchase marked Credit) and vendor credits.
+#                   Purchase orders are not cost.
+#   planned cost  = the accepted estimates' cost lines (budget_by_category):
+#                   contract labor at its line amount, other items at their cost,
+#                   margin lines (OH&P, Buffer) left out.
+#   contract      = the accepted estimates' header totals.
+#   margin        = (revenue - cost) / revenue, only when something was billed;
+#                   planned margin = (contract - planned cost) / contract.
+COST_TYPES = ("Bill", "Purchase", "Check", "VendorCredit")
+COST_SIGNED_SQL = """CASE WHEN t.entity_type = 'VendorCredit' THEN -l.amount
+         WHEN t.entity_type = 'Purchase' AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.Credit')) = 'true' THEN -l.amount
+         ELSE l.amount END"""
+REVENUE_TYPES = {"Invoice": 1, "SalesReceipt": 1, "CreditMemo": -1, "RefundReceipt": -1}
+
+
+def revenue_by_project(conn, ids=None):
+    """{project qbo_id: [revenue, open invoice balance]} (see the rules above)."""
+    flt = "AND t.customer_qbo_id IN :ids" if ids is not None else ""
+    q = text(f"""
+        WITH latest AS (
+          SELECT t.customer_qbo_id, t.entity_type, t.total_amt, t.balance_amt,
+                 ROW_NUMBER() OVER (PARTITION BY t.customer_qbo_id, t.entity_type,
+                                    COALESCE(t.doc_number, CONCAT('__nd__', t.qbo_id)) ORDER BY t.id DESC) AS rn
+          FROM qbo_transactions t
+          JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id AND qc.is_project = 1
+          WHERE t.entity_type IN ('Invoice', 'SalesReceipt', 'CreditMemo', 'RefundReceipt') {flt})
+        SELECT customer_qbo_id, entity_type, SUM(total_amt), SUM(balance_amt) FROM latest WHERE rn = 1
+        GROUP BY customer_qbo_id, entity_type""")
+    out = defaultdict(lambda: [0.0, 0.0])
+    if ids is not None:
+        if not ids:
+            return out
+        q = q.bindparams(bindparam("ids", expanding=True))
+    for r in conn.execute(q, {"ids": list(ids)} if ids is not None else {}).all():
+        out[str(r[0])][0] += REVENUE_TYPES[r[1]] * float(r[2] or 0)
+        if r[1] == "Invoice":
+            out[str(r[0])][1] += float(r[3] or 0)
+    return out
+
+
+def job_money(contract, revenue, planned_cost, cost):
+    """Profit and margin from the four numbers above, the same way everywhere.
+    Margin needs something billed; a job with no costs yet is flagged, not
+    shown as a 100% margin."""
+    contract, revenue = float(contract or 0), float(revenue or 0)
+    planned_cost, cost = float(planned_cost or 0), float(cost or 0)
+    profit = revenue - cost
+    flags = []
+    if revenue <= 0:
+        flags.append("nothing billed")
+    if cost <= 0:
+        flags.append("no costs yet")
+    return {
+        "contract": round(contract, 2), "revenue": round(revenue, 2), "cost": round(cost, 2),
+        "profit": round(profit, 2),
+        "margin_pct": round(profit / revenue * 100, 1) if revenue > 0 and cost > 0 else None,
+        "planned_cost": round(planned_cost, 2), "planned_profit": round(contract - planned_cost, 2),
+        "planned_margin_pct": round((contract - planned_cost) / contract * 100, 1) if contract > 0 and planned_cost > 0 else None,
+        "flags": flags,
+    }
+
+
 def actual_by_category(conn, ids=None):
-    """Bills + card/check purchases charged to each project, per category."""
+    """Job cost per project per category (see the rules above)."""
     flt = "AND l.line_customer_qbo_id IN :ids" if ids is not None else ""
+    types = ", ".join(f"'{x}'" for x in COST_TYPES)
     q = text(f"""
         SELECT l.line_customer_qbo_id AS e,
                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
                  SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1)) AS item,
-               SUM(l.amount) AS v
+               SUM({COST_SIGNED_SQL}) AS v
         FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
         JOIN qbo_customers qc ON qc.qbo_id = l.line_customer_qbo_id AND qc.is_project = 1
-        WHERE t.entity_type IN ('Bill', 'Purchase') {flt}
+        WHERE t.entity_type IN ({types}) {flt}
         GROUP BY l.line_customer_qbo_id, item""")
     out = defaultdict(lambda: defaultdict(float))
     if ids is not None:
@@ -171,31 +245,29 @@ def _load():
             elif r[1] == "Pending":
                 pend_contract[str(r[0])] += float(r[2] or 0)
 
-        billed = defaultdict(lambda: [0.0, 0.0])    # invoiced, still open
-        for r in conn.execute(text("""
-            SELECT t.customer_qbo_id, t.entity_type, SUM(t.total_amt), SUM(t.balance_amt)
-            FROM qbo_transactions t JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id AND qc.is_project = 1
-            WHERE t.entity_type IN ('Invoice', 'CreditMemo') GROUP BY t.customer_qbo_id, t.entity_type
-        """)).all():
-            sign = -1 if r[1] == "CreditMemo" else 1
-            billed[str(r[0])][0] += sign * float(r[2] or 0)
-            if sign > 0:
-                billed[str(r[0])][1] += float(r[3] or 0)
+        billed = revenue_by_project(conn)    # revenue, still open
 
         act = actual_by_category(conn)
+        # 2026-11-30: finished / active / upcoming follow the job's derived status
+        # (projects/lifecycle.py), the same rule Closeout uses: finished = the PM
+        # marked it complete or it's past its last day (closing or closed).
+        from app.projects import lifecycle as LC
+        life = LC.statuses(conn)
 
     today = date.today()
-    fin_cut = today - timedelta(days=FINISHED_AFTER_DAYS)
+    STATE = {"closing": "finished", "closed": "finished", "in_progress": "active", "setup": "upcoming",
+             "ready": "upcoming", "canceled": "canceled"}
     jobs = []
     for pid, p in projects.items():
         if not p["start"] or not p["end"]:
             continue
-        if p["end"] <= fin_cut or (p["status"] or "").lower() in ("completed", "complete"):
-            state = "finished"
-        elif p["start"] <= today:
-            state = "active"
+        lv = life.get(pid) or {}
+        st = lv.get("status")
+        if st == "on_hold":
+            state = "active" if p["start"] <= today else "upcoming"
         else:
-            state = "upcoming"
+            state = STATE.get(st) or ("active" if p["start"] <= today else "upcoming")
+        p["status"] = st or p["status"]
         cats = set(est.get(pid, {})) | set(act.get(pid, {})) | set(pend.get(pid, {}))
         if not cats:
             continue
@@ -217,6 +289,8 @@ def data_sig():
             "SELECT MAX(id) FROM qbo_sync_runs",
             "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(id), '')) FROM qbo_transactions",
             "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM project_schedule_items",
+            "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM project_pm_status",
+            "SELECT COUNT(*) FROM project_closeout_steps WHERE step_key = 'margin' AND status = 'done'",
             "SELECT CURDATE()"))
 
 
@@ -245,7 +319,10 @@ def _scoped(scope, months):
     jobs = dataset()["jobs"]
     if scope == "active":
         return [j for j in jobs if j["state"] == "active"]
-    out = [j for j in jobs if j["state"] == "finished"]
+    # Cost comparisons skip jobs that ended in the last FINISHED_AFTER_DAYS: their
+    # late bills haven't landed, so they'd look under budget.
+    settled = str(date.today() - timedelta(days=FINISHED_AFTER_DAYS))
+    out = [j for j in jobs if j["state"] == "finished" and j["end"] <= settled]
     if months:
         since = str(date.today() - timedelta(days=int(months * 30.4)))
         out = [j for j in out if j["end"] >= since]

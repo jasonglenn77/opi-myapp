@@ -3,10 +3,11 @@
 //   home    (#/pm)                    My Active / Upcoming projects (scoped to
 //                                     the logged-in user's PM link, expandable
 //                                     to all) + Procedures & Resources pills
-//   detail  (#/pm/project/<qboId>)    compact read-only header + tabs hosting
-//                                     Kickoff & Process, Daily Log, Documents —
-//                                     the SAME panels/endpoints the office
-//                                     workspace used (office is read-only now).
+//   detail  (#/pm/project/<qboId>)    compact header + tabs: Lifecycle (stages,
+//                                     job / schedule / money / progress cards),
+//                                     Work days, Checklists, Forms, Money
+//                                     (billing & spend | receipts), Documents,
+//                                     Contacts, Crew.
 // No project profitability anywhere on these pages (crew/PM surface).
 import { api, hasCapability, getToken } from "../api.js";
 import { setShell } from "../shell.js";
@@ -20,7 +21,8 @@ import { openDocViewer } from "../utils/doc-viewer.js";
 import { createFormRenderer } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs } from "../utils/drawing-markup.js";
 import { mountKickoffPanel } from "./kickoff.js";
-import { mountDailyPanel } from "./daily.js";
+import { mountPmLifecycle, mountPmSchedule, todayStripHtml, boardRowsHtml, focusMatch } from "./pm-lifecycle.js";
+import { tabs } from "../utils/ui.js";
 
 const ALL_KEY = "opi_pm_all";  // remembered "All projects" toggle
 const FILTER_KEY = "opi_pm_filters"; // remembered search/status/pm filters
@@ -87,157 +89,105 @@ export async function pmPage(routeFn, params = null) {
   return pmHome(routeFn);
 }
 
-// ── PM home ──────────────────────────────────────────────────────────────────
+// ── PM home: the board (PM Portal v2 Phase 1) ──────────────────────────────
+// Every job's stage, next step, crew-days used vs quoted, spend vs budget and
+// today's chips, sorted by what needs attention (GET /api/pm/board).
+const STAGE_KEY = "opi_pm_stage";
 async function pmHome(routeFn) {
   let showAll = false;
   try { showAll = sessionStorage.getItem(ALL_KEY) === "1"; } catch (_) {}
+  mount(routeFn, `<div class="w-full"><div class="text-sm text-white/60">Loading your jobs…</div></div>`);
 
   let data;
-  try { data = await loadList(showAll); }
-  catch (e) {
+  try {
+    const [d, hs] = await Promise.all([api(`/pm/board${showAll ? "?all=1" : ""}`), loadHolds()]);
+    _holds = hs.byEntity; data = d;
+    _listCache[d.scope] = { active: d.jobs, upcoming: [], pm: d.pm, scope: d.scope };
+  } catch (e) {
     mount(routeFn, `<div class="card p-5 text-sm text-red-700">Failed to load your projects: ${escapeHtml(e?.message || String(e))}</div>`);
     return;
   }
 
-  // Per-project unreviewed-form counts, filled in from the review queue we
-  // already fetch for this page (no extra calls). null until it loads.
-  let formCounts = null;
-
-  const projCard = (p) => {
-    const fc = formCounts && formCounts[String(p.qbo_id)];
-    const formChips = fc
-      ? `${fc.flags ? `<span class="pm-chip pm-chip-flag">⚑ ${fc.flags}</span>` : ""}
-         <span class="pm-chip pm-chip-review">${fc.n} to review</span>`
-      : "";
-    return `
-    <a href="#/pm/project/${encodeURIComponent(p.qbo_id)}" class="pm-card">
-      <div class="min-w-0 flex-1">
-        <div class="flex items-start gap-2">
-          <div class="min-w-0 flex-1">
-            <div class="text-sm font-bold text-ink-900 truncate">${escapeHtml(p.name || "(unnamed)")}</div>
-            <div class="text-[11px] text-black/50 truncate">${escapeHtml(p.customer || "")}</div>
-          </div>
-          <div class="flex items-center gap-1 shrink-0">${formChips}</div>
-        </div>
-        <div class="mt-1.5 flex items-center gap-2 flex-wrap">
-          ${statusBadge(p.status)}${holdPill(p.qbo_id)}
-          <span class="text-[11px] text-black/45 tabular-nums">${escapeHtml(windowText(p))}</span>
-          ${p.leads_due ? `<span class="pm-chip pm-chip-flag" title="${p.leads_due} crew line${p.leads_due === 1 ? "" : "s"} in progress or starting within 7 days with no crew lead">Pick crew lead${p.leads_due > 1 ? ` · ${p.leads_due}` : ""}</span>` : ""}
-        </div>
-        ${data.scope === "all" && p.pm_names ? `<div class="mt-1 text-[10px] text-black/40 truncate">PM: ${escapeHtml(p.pm_names)}${p.is_mine ? " · yours" : ""}</div>` : ""}
-      </div>
-      <span class="text-black/25 text-lg shrink-0">›</span>
-    </a>`;
-  };
-
-  const section = (title, items, emptyText) => `
-    <div class="mb-5">
-      <div class="flex items-center gap-2 mb-2">
-        <div class="text-sm font-extrabold text-white">${title}</div>
-        <span class="text-[11px] font-semibold text-white/50 tabular-nums">${items.length}</span>
-      </div>
-      ${items.length
-        ? `<div class="pm-grid">${items.map(projCard).join("")}</div>`
-        : `<div class="rounded-xl border border-dashed border-white/20 px-4 py-5 text-center text-xs text-white/50">${emptyText}</div>`}
-    </div>`;
-
-  const mineLabel = data.scope === "all" ? "Active Projects (all)" : "My Active Projects";
-  const upLabel = data.scope === "all" ? "Upcoming Projects (all)" : "Upcoming Projects";
   const notLinked = !data.pm;
   const notice = notLinked && data.scope !== "all"
     ? `<div class="pm-ro-note mb-4">Your login isn't linked to a Project Manager yet, so no projects are listed as yours. Ask the office to link your account on the Users page — or use "All projects" below.</div>`
     : "";
-
   const filters = loadFilters();
-  // Distinct PM names for the PM filter (only meaningful in "all" scope).
-  const pmNames = [...new Set([...(data.active || []), ...(data.upcoming || [])]
-    .flatMap((p) => String(p.pm_names || "").split(",").map((s) => s.trim()).filter(Boolean)))].sort();
-  const statusesPresent = [...new Set([...(data.active || []), ...(data.upcoming || [])].map((p) => p.status).filter(Boolean))];
-  // Sticky at every width: sits just under the app's top bar on an OPAQUE
-  // shell-colored strip (translucent would go black over scrolled content).
-  const filterBar = `
-    <div class="pm-filterbar">
-      <input id="pmSearch" type="search" placeholder="Search project or customer…" value="${escapeHtml(filters.q || "")}"
-             class="pm-filter" style="flex:1 1 200px" />
-      <select id="pmStatusFilter" class="pm-filter">
-        <option value="">All statuses</option>
-        ${statusesPresent.map((s) => `<option value="${escapeHtml(s)}" ${filters.status === s ? "selected" : ""}>${escapeHtml((STATUS[s] || { label: s }).label)}</option>`).join("")}
-      </select>
-      ${data.scope === "all" ? `
-      <select id="pmPmFilter" class="pm-filter">
-        <option value="">All PMs</option>
-        ${pmNames.map((n) => `<option value="${escapeHtml(n)}" ${filters.pm === n ? "selected" : ""}>${escapeHtml(n)}</option>`).join("")}
-      </select>` : ""}
-      <button type="button" id="pmAllToggle" class="pm-btn">
-        <span class="inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${data.scope === "all" ? "bg-blue-600 border-blue-600 text-white" : "border-black/30 text-transparent"}"><svg style="width:10px;height:10px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg></span>
-        All projects
-      </button>
-    </div>`;
+  let stage = "all", focus = null;
+  try { stage = sessionStorage.getItem(STAGE_KEY) || "all"; } catch (_) {}
+  const pmNames = [...new Set((data.jobs || []).flatMap((p) => String(p.pm_names || "").split(",").map((x) => x.trim()).filter(Boolean)))].sort();
+  const nowHour = Number(String(data.now || "0").split(":")[0]);
+
+  const visible = () => {
+    const f = loadFilters();
+    return applyFilters(data.jobs, f).filter((j) => (stage === "all" || j.stage === stage) && focusMatch(j, focus));
+  };
+  const stageTabs = () => tabs([["all", "All", data.jobs.length], ["precon", "Pre-con", data.counts.precon],
+    ["active", "Active", data.counts.active], ["finishing", "Finishing", data.counts.finishing]], stage, "data-stage");
 
   mount(routeFn, `
     <div class="w-full">
-      ${data.pm && data.pm.name ? `<div class="text-xs text-white/60 mb-3">Signed in as PM ${escapeHtml(data.pm.name)}</div>` : ""}
+      ${data.pm && data.pm.name ? `<div class="text-xs text-white/60 mb-3">Signed in as PM ${escapeHtml(data.pm.name)} · ${escapeHtml(new Date(`${data.today}T00:00:00`).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }))}</div>` : ""}
       ${notice}
-      <div id="pmMyWork" class="mb-5"></div>
+      <div id="pmToday" class="mb-4">${todayStripHtml(data.summary, nowHour, data.deadline_hour)}</div>
+      <div class="pm-filterbar">
+        <div id="pmStageTabs">${stageTabs()}</div>
+        <input id="pmSearch" type="search" placeholder="Search project or customer…" value="${escapeHtml(filters.q || "")}" class="pm-filter" style="flex:1 1 200px" />
+        ${data.scope === "all" ? `
+        <select id="pmPmFilter" class="pm-filter">
+          <option value="">All PMs</option>
+          ${pmNames.map((n) => `<option value="${escapeHtml(n)}" ${filters.pm === n ? "selected" : ""}>${escapeHtml(n)}</option>`).join("")}
+        </select>` : ""}
+        <button type="button" id="pmAllToggle" class="pm-btn">
+          <span class="inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${data.scope === "all" ? "bg-blue-600 border-blue-600 text-white" : "border-black/30 text-transparent"}"><svg style="width:10px;height:10px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg></span>
+          All projects
+        </button>
+      </div>
+      <div id="pmFocus" class="mb-2"></div>
+      ${data.summary.completed ? `<div class="text-xs text-white/55 mb-2">${data.summary.completed} job${data.summary.completed === 1 ? "" : "s"} you marked complete ${data.summary.completed === 1 ? "is" : "are"} in the office's Closeout.</div>` : ""}
+      <div class="card pmb-card mb-5" id="pmBoard"></div>
       <div id="pmFormsQueue" class="mb-5"></div>
-      ${filterBar}
-      <div id="pmSections">
-      ${section(mineLabel, applyFilters(data.active, filters), data.scope === "all" ? "No active projects." : "No active projects assigned to you right now.")}
-      ${section(upLabel, applyFilters(data.upcoming, filters), data.scope === "all" ? "No upcoming projects." : "No upcoming projects assigned to you.")}
-      </div>
-
-      <div class="mb-5">
-        <div class="text-sm font-extrabold text-white mb-2">Procedures &amp; Resources</div>
-        <div class="card p-4">
-          <div class="flex gap-2 flex-wrap mb-2">
-            <span class="pm-pill pm-pill-muted">Procedures</span>
-            <span class="pm-pill pm-pill-muted">Resources</span>
-          </div>
-          <div class="text-xs text-black/45">Procedure documents land here — upload coming in Phase 2.</div>
-        </div>
-      </div>
+      <div id="pmMyWork" class="mb-5"></div>
     </div>`);
 
-  // Form-submissions review queue (crew field forms, Phase 2) — non-blocking.
-  // The same fetch feeds the per-card "N to review" hints (no extra calls).
-  mountFormsQueue(document.getElementById("pmFormsQueue"), data.scope === "all", (items) => {
-    const map = {};
-    for (const s of items || []) {
-      const k = String(s.project_qbo_id);
-      map[k] = map[k] || { n: 0, flags: 0 };
-      map[k].n += 1;
-      if (s.red_flag) map[k].flags += 1;
-    }
-    formCounts = map;
-    rerenderSections();
-  });
+  const render = () => {
+    const host = document.getElementById("pmBoard");
+    if (!host) return;
+    host.innerHTML = boardRowsHtml(visible(), { scope: data.scope, today: data.today, deadline: data.deadline_hour, holdPill, statusBadge });
+    document.querySelectorAll("[data-focus]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-focus") === focus));
+    const fe = document.getElementById("pmFocus");
+    if (fe) fe.innerHTML = focus ? `<span class="text-xs text-white/70">Showing jobs with: <b class="text-white">${escapeHtml(document.querySelector(`[data-focus="${focus}"] .pmb-tile-l`)?.textContent || focus)}</b></span> <button type="button" id="pmFocusClear" class="pd-btn ml-2">Show all</button>` : "";
+    document.getElementById("pmFocusClear")?.addEventListener("click", () => { focus = null; render(); });
+  };
+  render();
 
+  mountFormsQueue(document.getElementById("pmFormsQueue"), data.scope === "all", () => {});
   mountMyWork(document.getElementById("pmMyWork"), data.pm && data.pm.name);
 
+  document.getElementById("pmToday")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-focus]");
+    if (!b) return;
+    const k = b.getAttribute("data-focus");
+    focus = focus === k ? null : k; render();
+  });
+  document.getElementById("pmStageTabs")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-stage]");
+    if (!b) return;
+    stage = b.getAttribute("data-stage");
+    try { sessionStorage.setItem(STAGE_KEY, stage); } catch (_) {}
+    document.getElementById("pmStageTabs").innerHTML = stageTabs(); render();
+  });
   document.getElementById("pmAllToggle")?.addEventListener("click", () => {
     try { sessionStorage.setItem(ALL_KEY, data.scope === "all" ? "0" : "1"); } catch (_) {}
     pmHome(routeFn);
   });
-
-  // Filters: re-render only the section lists so the search box keeps focus.
-  const rerenderSections = () => {
-    const f = loadFilters();
-    const host = document.getElementById("pmSections");
-    if (!host) return;
-    host.innerHTML =
-      section(mineLabel, applyFilters(data.active, f), data.scope === "all" ? "No active projects." : "No active projects assigned to you right now.") +
-      section(upLabel, applyFilters(data.upcoming, f), data.scope === "all" ? "No upcoming projects." : "No upcoming projects assigned to you.");
-  };
   let _ft;
   document.getElementById("pmSearch")?.addEventListener("input", (e) => {
     clearTimeout(_ft);
-    _ft = setTimeout(() => { saveFilters({ ...loadFilters(), q: e.target.value.trim() }); rerenderSections(); }, 200);
-  });
-  document.getElementById("pmStatusFilter")?.addEventListener("change", (e) => {
-    saveFilters({ ...loadFilters(), status: e.target.value }); rerenderSections();
+    _ft = setTimeout(() => { saveFilters({ ...loadFilters(), q: e.target.value.trim() }); render(); }, 200);
   });
   document.getElementById("pmPmFilter")?.addEventListener("change", (e) => {
-    saveFilters({ ...loadFilters(), pm: e.target.value }); rerenderSections();
+    saveFilters({ ...loadFilters(), pm: e.target.value }); render();
   });
 }
 
@@ -250,7 +200,8 @@ async function pmProjectDetail(routeFn, qboId) {
     try { await loadList(true); proj = findProject(qboId); } catch (_) {}
   }
 
-  let activeTab = "overview";
+  let activeTab = "lifecycle";
+  let openForm = null;   // the Lifecycle tab can open a kickoff checklist directly
 
   mount(routeFn, `
     <div class="w-full max-w-4xl">
@@ -293,7 +244,7 @@ async function pmProjectDetail(routeFn, qboId) {
     const formsLabel = toReview
       ? `<span class="pm-tab-alert">Forms <span class="pm-tab-count" title="${toReview} submission${toReview === 1 ? "" : "s"} to review">${toReview}</span></span>`
       : "Forms";
-    bar.innerHTML = btn("overview", "Overview") + btn("kickoff", "Kickoff &amp; Process") + btn("forms", formsLabel) + btn("documents", "Documents") + btn("contacts", "Contacts") + btn("financials", "Financials") + btn("receipts", "Receipts") + btn("crew", "Crew");
+    bar.innerHTML = btn("lifecycle", "Lifecycle") + btn("schedule", "Work days") + btn("checklists", "Checklists") + btn("forms", formsLabel) + btn("money", "Money") + btn("documents", "Documents") + btn("contacts", "Contacts") + btn("crew", "Crew");
     bar.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
       const t = b.getAttribute("data-tab");
       if (t === activeTab) return;
@@ -301,7 +252,16 @@ async function pmProjectDetail(routeFn, qboId) {
     }));
   }
 
-  const switchTab = (t) => { activeTab = t; renderTabs(); showTab(); };
+  // Old tab names still arrive from links and buttons: Overview folded into
+  // Lifecycle, Kickoff & Process became Checklists, Financials + Receipts are
+  // the two halves of Money (11/25 cleanup).
+  let moneyView = "billing";
+  const ALIAS = { overview: ["lifecycle"], kickoff: ["checklists"], financials: ["money", "billing"], receipts: ["money", "receipts"] };
+  const switchTab = (t, form = null) => {
+    const [tab, sub] = ALIAS[t] || [t];
+    if (sub) moneyView = sub;
+    activeTab = tab; openForm = form; renderTabs(); showTab();
+  };
 
   function showTab() {
     const old = body();
@@ -310,12 +270,12 @@ async function pmProjectDetail(routeFn, qboId) {
     // reused host would keep the previous tab's handlers firing.
     const el = old.cloneNode(false);
     old.replaceWith(el);
-    if (activeTab === "overview") mountPmOverview(el, qboId, switchTab);
-    else if (activeTab === "kickoff") mountKickoffPanel(el, qboId);
-    else if (activeTab === "daily") mountDailyPanel(el, qboId);
+    const form = openForm; openForm = null;
+    if (activeTab === "lifecycle") mountPmLifecycle(el, qboId, switchTab);
+    else if (activeTab === "schedule") mountPmSchedule(el, qboId, switchTab);
+    else if (activeTab === "checklists") mountKickoffPanel(el, qboId, form ? { openForm: form } : {});
     else if (activeTab === "forms") mountPmFormsTab(el, qboId);
-    else if (activeTab === "financials") mountPmFinancialsTab(el, qboId, switchTab);
-    else if (activeTab === "receipts") mountPmReceiptsTab(el, qboId);
+    else if (activeTab === "money") mountPmMoney(el, qboId, switchTab, moneyView, (v) => { moneyView = v; });
     else if (activeTab === "crew") mountPmCrewTab(el, qboId);
     else if (activeTab === "contacts") mountPmContacts(el, qboId);
     else mountPmDocuments(el, qboId);
@@ -325,17 +285,13 @@ async function pmProjectDetail(routeFn, qboId) {
   showTab();
 }
 
-// ── Overview tab (Design v3 Milestone B): assignment facts + financial
-// burndowns (same numbers as the office Billing & Schedule tab) + a two-lane
-// tracking list. Read & track only — settings live in the Forms tab.
+// ── shared money helpers (Money tab) ──
 const fmtMoney = (v) => {
   const n = Number(v || 0);
   return "$" + Math.round(n).toLocaleString("en-US");
 };
 
-// Section anchor a Financials-tab open should scroll to (set by the Overview's
-// clickable financial rows, consumed once by mountPmFinancialsTab).
-let _pmFinAnchor = null;
+// Section id per expense category on Money › Billing & spend.
 const finAnchorFor = (cat) => `pmfin-exp-${String(cat || "other").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 
 // Signed over/under line after a burndown bar — TEXT always, color is
@@ -348,235 +304,27 @@ function overUnderHtml(ou, scheduled) {
   return "";
 }
 
-// 2026-11-22 (Leo): the job's day count next to its dates: calendar days start
-// to end (both counted), and which day today is while it's running.
-function dayCount(start, end) {
-  const d = (v) => { if (!v) return null; const [y, m, dd] = String(v).slice(0, 10).split("-").map(Number); return new Date(y, m - 1, dd); };
-  const s = d(start), e = d(end);
-  if (!s || !e || e < s) return "";
-  const n = Math.round((e - s) / 86400000) + 1;
-  const t = new Date(); const today = new Date(t.getFullYear(), t.getMonth(), t.getDate());
-  const k = Math.round((today - s) / 86400000) + 1;
-  const now = k >= 1 && k <= n ? ` · today is day ${k}` : k > n ? " · finished" : ` · starts in ${1 - k} day${1 - k === 1 ? "" : "s"}`;
-  return ` <span class="text-black/50 text-xs">(${n} day${n === 1 ? "" : "s"}${now})</span>`;
-}
-
-async function mountPmOverview(container, qboId, switchTab) {
-  container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading overview…</div>`;
-  let d, rc = null, cl = null;
-  try {
-    // Receipts feed the SOFT overlay on the expense burndown (pending = not
-    // yet allocated in QBO). Best-effort: the overview renders without it.
-    [d, rc, cl] = await Promise.all([
-      api(`/pm/project/${encodeURIComponent(qboId)}/overview`),
-      api(`/receipts?project_qbo_id=${encodeURIComponent(qboId)}`).catch(() => null),
-      // Lead-TBD prompt (best-effort): crew lines starting soon with no lead.
-      api(`/pm/project/${encodeURIComponent(qboId)}/crew-leads`).catch(() => null),
-    ]);
-  } catch (e) {
-    container.innerHTML = `<div class="p-4 text-sm text-red-700">Failed to load overview: ${escapeHtml(e?.message || String(e))}</div>`;
-    return;
-  }
-
-  const a = d.assignment || {};
-  const fin = d.financials || {};
-  const trk = d.tracking || {};
-
-  // ── assignment block ────────────────────────────────────────────────────
-  const person = (p) => `<div>${escapeHtml(p.name || "—")}${p.is_primary ? ` <span class="text-[10px] font-bold text-blue-700">primary</span>` : ""}${p.assigned_at ? ` <span class="text-black/40">· assigned ${escapeHtml(fmtDate(p.assigned_at))}</span>` : ""}</div>`;
-  // Crew Model v2 (CR3): "Company · Boss · Lead" ("… · lead TBD" lead-less).
-  const crewLabel = (c) => {
-    const co = c.company || {};
-    const bits = [co.name || c.name || "—"];
-    if (co.boss_name) bits.push(co.boss_name);
-    bits.push(c.lead_name || (co.id != null && String(co.id) === String(c.id) ? null : c.name) || "lead TBD");
-    return bits.join(" · ");
-  };
-  const crewPerson = (c) => `<div>${escapeHtml(crewLabel(c))}${c.slot_code ? ` <span class="text-[10px] font-bold text-black/45">${escapeHtml(c.slot_code)}</span>` : ""}${c.is_primary ? ` <span class="text-[10px] font-bold text-blue-700">primary</span>` : ""}${c.assigned_at ? ` <span class="text-black/40">· assigned ${escapeHtml(fmtDate(c.assigned_at))}</span>` : ""}</div>`;
-  const ovRow = (label, valueHtml) => `
-    <div class="pm-ov-row">
-      <div class="pm-ov-label">${label}</div>
-      <div class="pm-ov-value">${valueHtml}</div>
-    </div>`;
-  const dash = `<span class="text-black/35">—</span>`;
-  const assignmentHtml = `
-    <div class="pm-ov-grid">
-      ${ovRow("Project manager", (a.pms || []).length ? a.pms.map(person).join("") : dash)}
-      ${ovRow("Work crew", (a.crews || []).length ? a.crews.map(crewPerson).join("") : dash)}
-      ${ovRow("Schedule", (a.start_date || a.end_date)
-        ? `<span class="tabular-nums">${escapeHtml(fmtDate(a.start_date) || "—")} → ${escapeHtml(fmtDate(a.end_date) || "—")}</span>${dayCount(a.start_date, a.end_date)}` : "Dates TBD")}
-      ${ovRow("Wire guidance", a.wire_guidance ? `<span class="font-bold">Yes</span>` : "No")}
-      ${ovRow("Travel days", a.travel_days ? `${a.travel_days} days` : "None")}
-      ${ovRow("Overage days", a.overage_days ? `${a.overage_days} days` : "None")}
-      ${ovRow("Equipment", a.equipment ? escapeHtml(a.equipment) : dash)}
-      ${ovRow("Notes", a.notes ? `<span class="whitespace-pre-wrap">${escapeHtml(a.notes)}</span>` : dash)}
-    </div>`;
-
-  // ── financial burndown bars ─────────────────────────────────────────────
-  // Soft receipts overlay: per expense category, the $ of receipts still
-  // PENDING (uploaded/reconciled — not yet allocated in QBO). Clearly
-  // unofficial; clicking jumps to the Receipts tab.
-  const rcPendingByExp = {};
-  let rcPendingTotal = 0;
-  for (const c of (rc && rc.totals && rc.totals.by_category) || []) {
-    const p = Number(c.pending || 0);
-    if (p <= 0.5) continue;
-    const exp = RECEIPT_TO_EXPENSE_CAT[c.category] || "Other";
-    rcPendingByExp[exp] = (rcPendingByExp[exp] || 0) + p;
-    rcPendingTotal += p;
-  }
-  const softNote = (amt) => `
-    <button type="button" class="pm-softnote" data-goto="receipts"
-            title="Unofficial early signal from field receipts — not yet allocated in QBO. Opens the Receipts tab.">
-      + ${fmtMoney(amt)} in receipts pending · unofficial ›
-    </button>`;
-
-  // Each financial row is CLICKABLE → the Financials tab, scrolled to its
-  // section. Not a <button> (the soft receipts note nests its own button).
-  const bar = (label, actual, scheduled, verb, overUnder, anchor, extraHtml) => {
-    const act = Number(actual || 0), sch = Number(scheduled || 0);
-    const pct = sch > 0 ? Math.min(100, (act / sch) * 100) : (act > 0 ? 100 : 0);
-    const right = sch > 0
-      ? `<span class="tabular-nums">${fmtMoney(act)}</span> <span class="text-black/45">${verb} of</span> <span class="tabular-nums">${fmtMoney(sch)}</span>`
-      : `<span class="tabular-nums">${fmtMoney(act)}</span> <span class="text-black/45">${verb} · nothing scheduled</span>`;
-    return `
-      <div class="pm-finlink mb-2" data-finjump="${escapeHtml(anchor)}" role="link" tabindex="0"
-           title="Open the ${escapeHtml(label)} deep dive in the Financials tab">
-        <div class="flex items-baseline justify-between gap-3 mb-1">
-          <div class="text-xs font-bold text-ink-900 truncate">${escapeHtml(label)} <span class="text-black/30 font-semibold">›</span></div>
-          <div class="text-[11px] text-ink-900 shrink-0">${right}</div>
-        </div>
-        <div class="pm-bar"><div class="${pct >= 100 ? "full" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
-        ${overUnderHtml(overUnder, sch)}
-        ${extraHtml || ""}
-      </div>`;
-  };
-  const crewFin = fin.crew || {};
-  const expRows = (fin.expenses || []);
-  // Pending-receipt categories with no expense bar of their own still surface.
-  const barCats = new Set(expRows.map((c) => c.category || "Other"));
-  const rcLeftover = Object.entries(rcPendingByExp).filter(([cat]) => !barCats.has(cat));
-  const profitChip = fin.est_profit != null ? `
-      <div>
-        <div class="text-[10px] font-bold uppercase tracking-wide text-black/40">Estimated profit</div>
-        <div class="text-sm font-extrabold tabular-nums" style="color:${Number(fin.est_profit) >= 0 ? "#047857" : "#b91c1c"}">
-          ${fmtMoney(fin.est_profit)}${fin.est_margin_pct != null ? ` <span class="text-[11px] font-bold">· ${escapeHtml(String(fin.est_margin_pct))}% margin</span>` : ""}
-        </div>
-      </div>` : "";
-  const financialHtml = `
-    <div class="pm-finlink mb-3" data-finjump="pmfin-invoices" role="link" tabindex="0"
-         title="Open the invoices &amp; billing deep dive in the Financials tab">
-      <div class="flex items-baseline gap-4 flex-wrap">
-        <div>
-          <div class="text-[10px] font-bold uppercase tracking-wide text-black/40">Project value (contract) <span class="text-black/30">›</span></div>
-          <div class="text-2xl font-extrabold text-ink-900 tabular-nums">${fmtMoney(fin.project_value)}</div>
-        </div>
-        ${profitChip}
-        ${fin.books_closed ? `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800">Books closed</span>` : ""}
-      </div>
-      ${fin.value_source === "billing_schedule" ? `<div class="text-[11px] text-black/45 mt-0.5">From the billing schedule — no QBO estimate rollup for this project yet.</div>` : `<div class="text-[11px] text-black/45 mt-0.5">Same contract value as the All Projects page (QBO accepted estimates incl. change orders).</div>`}
-    </div>
-    ${bar("Crew payments", crewFin.paid_total, crewFin.scheduled_total, "paid", crewFin.over_under, "pmfin-crew")}
-    ${expRows.length
-      ? expRows.map((c) => {
-          const cat = c.category || "Other";
-          const soft = rcPendingByExp[cat];
-          return bar(cat, c.actual_total, c.scheduled_total, "spent", c.over_under, finAnchorFor(cat), soft ? softNote(soft) : "");
-        }).join("")
-      : `<div class="text-[11px] text-black/40 mb-2">No expense schedule yet.</div>`}
-    ${rcLeftover.map(([cat, amt]) => `
-      <div class="mb-2"><span class="text-xs font-bold text-ink-900">${escapeHtml(cat)}</span> ${softNote(amt)}</div>`).join("")}
-    ${rcPendingTotal > 0.5 ? `<div class="text-[11px] text-black/45 mt-1">Receipt overlays are a soft, unofficial signal from field receipts awaiting reconciliation/QBO — actuals above come from QBO only.</div>` : ""}
-    <div class="text-[11px] text-black/45 mt-2">Schedules &amp; actuals mirror the office Billing &amp; Schedule tab — tap any row for the deep dive in the <span class="font-bold">Financials</span> tab.</div>`;
-
-  // ── tracking list (PM lane + Crew lane) ─────────────────────────────────
-  const lane = (kind) => kind === "pm"
-    ? `<span class="pm-chip pm-chip-lane-pm">PM</span>`
-    : `<span class="pm-chip pm-chip-lane-crew">Crew</span>`;
-  const trackRow = ({ laneKind, title, sub, chips, goto }) => `
-    <div role="button" tabindex="0" class="pm-track-row" data-goto="${goto}">
-      ${lane(laneKind)}
-      <div class="min-w-0 flex-1">
-        <div class="text-xs font-bold text-ink-900 truncate">${escapeHtml(title)}</div>
-        ${sub ? `<div class="text-[11px] text-black/50 truncate">${sub}</div>` : ""}
-      </div>
-      <div class="pm-track-chips flex items-center gap-1 shrink-0 flex-wrap justify-end">${chips || ""}</div>
-      <span class="text-black/25 text-lg shrink-0">›</span>
-    </div>`;
-
-  const kick = trk.kickoff || {};
-  const kickChip = kick.status === "complete"
-    ? `<span class="pm-chip pm-chip-ok">Complete</span>`
-    : kick.status === "in_progress"
-      ? `<span class="pm-chip pm-chip-lane-pm">In progress</span>`
-      : `<span class="pm-chip pm-chip-muted">Not started</span>`;
-  const daily = trk.daily_log || {};
-  const dailyChip = daily.logged_today
-    ? `<span class="pm-chip pm-chip-ok">Logged today</span>`
-    : daily.last_date
-      ? `<span class="pm-chip pm-chip-review">Not logged today</span>`
-      : `<span class="pm-chip pm-chip-muted">No logs yet</span>`;
-
-  const rows = [
-    trackRow({
-      laneKind: "pm", title: "Kickoff & Process", goto: "kickoff",
-      sub: `${kick.items_done ?? 0}/${kick.items_total ?? 0} checklist items done`,
-      chips: kickChip,
-    }),
-    ...(trk.crew_forms || []).map((f) => trackRow({
-      laneKind: "crew", title: f.title || f.form_code, goto: "forms",
-      sub: f.cadence === "as_needed"
-        ? `As needed · ${f.submissions_count} submitted${f.last_submitted_at ? ` · last ${escapeHtml(fmtDate(f.last_submitted_at))}` : ""}`
-        : `${escapeHtml(CADENCE_LABEL[f.cadence] || "")}${f.submissions_count
-            ? ` · ${f.submissions_count} submission${f.submissions_count === 1 ? "" : "s"} · last ${escapeHtml(fmtDate(f.last_submitted_at))}`
-            : " · no submissions yet"}`,
-      chips: `${f.red_flags ? `<span class="pm-chip pm-chip-flag">⚑ ${f.red_flags}</span>` : ""}
-              ${f.submissions_count ? `<button type="button" class="pm-review-btn${f.needs_review_count ? " due" : ""}" data-reviewform="${escapeHtml(f.form_code)}" data-reviewtitle="${escapeHtml(f.title || f.form_code)}">${f.needs_review_count ? `Review ${f.needs_review_count}` : "View submissions"}</button>` : ""}
-              ${formProgressHtml(f)}
-              ${formStatusChip(f)}`,
-    })),
-  ];
-
-  container.innerHTML = `
-    <div class="p-4 sm:p-5">
-      ${cl && cl.leads_due ? `
-      <button type="button" class="pm-lead-due mb-4" data-goto="crew">
-        <span class="pm-chip pm-chip-flag">Pick crew lead</span>
-        <span class="min-w-0 flex-1 text-left">${cl.leads_due} crew line${cl.leads_due === 1 ? " has" : "s have"} no lead yet — in progress or starting within ${cl.due_days} days.</span>
-        <span class="shrink-0">Set lead ›</span>
-      </button>` : ""}
-      <div class="text-sm font-extrabold text-ink-900 mb-2">Assignment</div>
-      ${assignmentHtml}
-
-      <div class="text-sm font-extrabold text-ink-900 mt-5 mb-2">Financial summary</div>
-      ${financialHtml}
-
-      <div class="text-sm font-extrabold text-ink-900 mt-5 mb-2">Tracking</div>
-      <div class="grid grid-cols-1 gap-2">${rows.join("")}</div>
-    </div>`;
-
-  container.querySelectorAll("[data-reviewform]").forEach((b) =>
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openFormReviewList(qboId, b.getAttribute("data-reviewform"), b.getAttribute("data-reviewtitle"),
-                         () => mountPmOverview(container, qboId, switchTab));
+// ── Money tab (11/25 cleanup): the old Financials and Receipts tabs as the two
+// halves of one tab. The Lifecycle Money card opens it.
+function mountPmMoney(container, qboId, switchTab, view, setView) {
+  const views = [["billing", "Billing & spend"], ["receipts", "Receipts"]];
+  const draw = () => {
+    container.innerHTML = `<div class="px-4 sm:px-5 pt-3">${tabs(views, view, "data-money")}</div><div data-money-host></div>`;
+    container.querySelectorAll("[data-money]").forEach((b) => b.addEventListener("click", () => {
+      const v = b.getAttribute("data-money");
+      if (v === view) return;
+      view = v; setView(v); draw();
     }));
-  container.querySelectorAll("[data-goto]").forEach((b) => {
-    b.addEventListener("click", (e) => { e.stopPropagation(); switchTab(b.getAttribute("data-goto")); });
-    if (b.getAttribute("role") === "button") b.addEventListener("keydown", (e) => {
-      if (e.target === b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); switchTab(b.getAttribute("data-goto")); }
-    });
-  });
-  // Financial rows → Financials tab, scrolled to that row's section. The soft
-  // receipts note nested inside a row keeps its own [data-goto] behavior.
-  container.querySelectorAll("[data-finjump]").forEach((el) => {
-    const jump = () => { _pmFinAnchor = el.getAttribute("data-finjump"); switchTab("financials"); };
-    el.addEventListener("click", (e) => { if (e.target.closest("[data-goto]")) return; jump(); });
-    el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); jump(); } });
-  });
+    const old = container.querySelector("[data-money-host]");
+    const host = old.cloneNode(false);
+    old.replaceWith(host);
+    if (view === "receipts") mountPmReceiptsTab(host, qboId);
+    else mountPmFinancialsTab(host, qboId, switchTab);
+  };
+  draw();
 }
 
-// ── Financials tab (Design v3 item 4 — UNPARKED 2026-09-22) ─────────────────
+// ── Financials (Money › Billing & spend; Design v3 item 4) ─────────────────
 // Read-only deep dive mirroring the office Billing & Schedule content for THIS
 // project, from GET /api/pm/project/{id}/financials (the same billing
 // composers the office tab uses — no math re-implemented client-side).
@@ -715,7 +463,7 @@ async function mountPmFinancialsTab(container, qboId, switchTab) {
         </div>
         ${burn(c.actual, c.estimated)}
         ${overUnderHtml(Number(c.actual || 0) - Number(c.estimated || 0), c.estimated)}
-        ${soft ? `<button type="button" class="pm-softnote" data-goto="receipts" title="Unofficial early signal from field receipts — not yet allocated in QBO. Opens the Receipts tab.">+ ${fmtMoney(soft)} in receipts pending · unofficial ›</button>` : ""}
+        ${soft ? `<button type="button" class="pm-softnote" data-goto="receipts" title="Unofficial early signal from field receipts — not yet allocated in QBO. Opens Money › Receipts.">+ ${fmtMoney(soft)} in receipts pending · unofficial ›</button>` : ""}
         ${weekly ? `<div class="mt-1.5">${weekly}</div>` : `<div class="text-[11px] text-black/40 mt-1">No weekly schedule for this category.</div>`}
         ${actsHtml}
       </div>`;
@@ -758,17 +506,6 @@ async function mountPmFinancialsTab(container, qboId, switchTab) {
 
   container.querySelectorAll("[data-goto]").forEach((b) =>
     b.addEventListener("click", () => switchTab && switchTab(b.getAttribute("data-goto"))));
-
-  // Arriving from an Overview row: scroll to (and briefly highlight) its section.
-  if (_pmFinAnchor) {
-    const el = container.querySelector(`#${CSS.escape(_pmFinAnchor)}`);
-    _pmFinAnchor = null;
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.add("pm-fin-hilite");
-      setTimeout(() => el.classList.remove("pm-fin-hilite"), 1800);
-    }
-  }
 }
 
 // ── documents tab (same /api/documents tree as the office workspace) ─────────
@@ -1104,49 +841,6 @@ async function mountFormsQueue(host, showAll, onItems) {
 
 // Detail modal: answers grouped by the template's sections, media as open-able
 // document links, "Mark reviewed" for unreviewed submissions.
-// One form's submissions for one project (Overview › Tracking "Review"):
-// needs-review first, each opening the same review modal as Form Submissions.
-async function openFormReviewList(qboId, formCode, title, onChange) {
-  const overlay = document.createElement("div");
-  overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4";
-  overlay.innerHTML = `<div class="pm-modal-card"><div class="pm-modal-body"><div class="text-sm text-black/40 py-4">Loading submissions…</div></div></div>`;
-  document.body.appendChild(overlay);
-  let changed = false;
-  const close = () => { overlay.remove(); if (changed && onChange) onChange(); };
-  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
-  const render = async () => {
-    let subs = [];
-    try {
-      const r = await api(`/forms/submissions?project_qbo_id=${encodeURIComponent(qboId)}&form_code=${encodeURIComponent(formCode)}`);
-      subs = r.submissions || [];
-    } catch (e) {
-      overlay.querySelector(".pm-modal-card").innerHTML = `<div class="pm-modal-body"><div class="text-sm text-red-700 py-4">Failed to load: ${escapeHtml(e?.message || String(e))}</div></div>`;
-      return;
-    }
-    const todo = subs.filter((x) => x.status !== "reviewed");
-    const done = subs.filter((x) => x.status === "reviewed");
-    overlay.querySelector(".pm-modal-card").innerHTML = `
-      <div class="shrink-0 px-5 pt-4 pb-3 border-b border-black/10 flex items-start gap-3">
-        <div class="min-w-0 flex-1">
-          <div class="text-base font-extrabold text-ink-900">${escapeHtml(title || formCode)}</div>
-          <div class="text-[11px] text-black/45 mt-0.5">${todo.length} to review · ${done.length} reviewed</div>
-        </div>
-        <button type="button" data-rl-close class="rounded-xl border border-black/15 px-3 py-1.5 text-sm font-semibold text-ink-800 hover:bg-black/5 shrink-0">Close</button>
-      </div>
-      <div class="pm-modal-body">
-        ${todo.length ? `<div class="text-[10px] font-bold uppercase tracking-wide text-black/40 mb-1.5">Needs review</div>
-          <div class="grid grid-cols-1 gap-2 mb-4">${todo.map((x) => submissionRowHtml(x, { showStatus: true })).join("")}</div>` : ""}
-        ${done.length ? `<div class="text-[10px] font-bold uppercase tracking-wide text-black/40 mb-1.5">Reviewed</div>
-          <div class="grid grid-cols-1 gap-2">${done.map((x) => submissionRowHtml(x, { showStatus: true })).join("")}</div>` : ""}
-        ${subs.length ? "" : `<div class="text-sm text-black/45 py-4">No submissions yet.</div>`}
-      </div>`;
-    overlay.querySelector("[data-rl-close]").addEventListener("click", close);
-    overlay.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () =>
-      openSubmissionModal(b.getAttribute("data-sub"), () => { changed = true; render(); })));
-  };
-  render();
-}
-
 async function openSubmissionModal(subId, onChange) {
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4";
@@ -1972,7 +1666,7 @@ async function mountPmCrewTab(container, qboId) {
   let ov = null, pcs = null, pcErr = null, cl = null;
   try {
     [ov, pcs, cl] = await Promise.all([
-      api(`/pm/project/${encodeURIComponent(qboId)}/overview`),
+      api(`/pm/project/${encodeURIComponent(qboId)}/job`),
       api(`/crew-auth/passcodes`).catch((e) => { pcErr = e; return null; }),
       api(`/pm/project/${encodeURIComponent(qboId)}/crew-leads`).catch(() => null),
     ]);
@@ -2483,7 +2177,7 @@ function openPmReceiptModal(qboId, onSaved) {
 function mount(routeFn, bodyHtml) {
   setShell({
     title: "PM Portal",
-    subtitle: "Your projects: kickoff, forms, documents and contacts",
+    subtitle: "Your jobs: what's due, today's updates, emails, crews and money",
     bodyHtml,
     showLogout: true,
     routeFn,

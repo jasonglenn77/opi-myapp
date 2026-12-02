@@ -224,13 +224,13 @@ def refresh_snapshot():
 
 
 # ── row composition ─────────────────────────────────────────────────────────
-def _row(eid, proj, sched, pms, est_dates, comp, today):
-    status = (sched["status"] if sched else None) or "needs_attention"
+def _row(eid, proj, sched, pms, est_dates, comp, today, life=None, dc=None):
+    # 2026-11-30: the job's derived status (projects/lifecycle.py), the same one
+    # Setup, Closeout and the PM Portal show. A job waiting on Closeout is
+    # "closing" and stays in the default view; only closed / canceled are past.
+    status = (life or {}).get("status") or "setup"
     start = _d(sched["start_date"]) if sched else None
     end = _d(sched["true_end"] or sched["end_date"]) if sched else None
-    days = None
-    if start and end:
-        days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
 
     estimates, milestones = [], []
     for a in comp.get("accepted", []):
@@ -308,15 +308,21 @@ def _row(eid, proj, sched, pms, est_dates, comp, today):
     unbilled = sorted((m for m in milestones if m["tier"] in ("scheduled", "partial") and m.get("invoice_date")),
                       key=lambda m: m["invoice_date"])
     nxt = unbilled[0] if unbilled else None
-    past = status in PAST_STATUSES
+    # Invoicing desk: a job that has ended (closing / closed) or was canceled
+    # stays in the default view only while there's still something to bill or
+    # collect. Before 11/30 the stored line status hid closing jobs outright.
+    past = status in ("closing", "closed", "canceled")
     relevant = (not past) or open_ar > 0.5 or bool(
         {"overdue_send", "send_soon", "payment_late", "unbilled_balance"} & set(flags))
     name = proj["display_name"] or ""
     num = name.split(" - ")[0].strip() if " - " in name else ""
     return {
         "entity_id": eid, "qc_id": proj.get("qc_id"), "name": name, "number": num, "customer": proj.get("customer"),
-        "status": status, "past": past, "relevant": relevant,
-        "pms": pms, "start": start, "end": end, "days": days,
+        "status": status, "status_why": (life or {}).get("why") or "", "past": past, "relevant": relevant,
+        # Days = crew-days from the PM's work-day calendar (pm/workdays.py
+        # day_counts, 2026-11-30), the same count as the PM Portal and Running Jobs.
+        "pms": pms, "start": start, "end": end,
+        "days": (dc or {}).get("planned") or None, "days_used": (dc or {}).get("used") or 0,
         "contract": contract, "invoiced": invoiced, "collected": collected, "open_ar": open_ar,
         "remaining": remaining, "pct_invoiced": round(invoiced / contract * 100, 1) if contract else None,
         "retainage_held": retainage, "unbilled": ub_row,
@@ -346,10 +352,14 @@ def _build(only=None):
         pms = _pms(conn, only)
         est_dates = _estimate_dates(conn, only)
         sigs = _signatures(conn, only)
+        from app.projects.lifecycle import statuses as _life
+        life = _life(conn, [only] if only else None)
+        from app.pm.workdays import day_counts
+        dcs = day_counts(conn, list(projs), today)
         rows = []
         for eid, proj in projs.items():
             comp = _billing(conn, eid, sigs.get(eid, ()))
-            rows.append(_row(eid, proj, sched.get(eid), pms.get(eid, []), est_dates, comp, today))
+            rows.append(_row(eid, proj, sched.get(eid), pms.get(eid, []), est_dates, comp, today, life.get(eid), dcs.get(eid)))
     return rows
 
 

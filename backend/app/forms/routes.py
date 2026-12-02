@@ -280,6 +280,13 @@ def _project_non_working(conn, project_qbo_id):
             continue
         weekends_off = weekends_off or bool(nw.get("weekends_off"))
         dates.update(nw.get("dates") or [])
+    # 2026-11-25: days the PM marked as no crew working (weather, crew pulled...)
+    # aren't form days either (pm/workdays.py).
+    try:
+        from app.pm.workdays import off_dates
+        dates.update(off_dates(conn, project_qbo_id))
+    except Exception:
+        pass
     return weekends_off, dates
 
 

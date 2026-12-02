@@ -42,6 +42,10 @@ router = APIRouter(prefix="/api/customer-portal", tags=["customer-portal"])
 STAFF = "page.customers"
 SESSION_DAYS = 30
 DOC_FOLDERS = {"5_purchase_orders": "Purchase orders", "4_quotes": "Quotes & estimates",
+               # 2026-11-25: the PM's emails link here for photos instead of Drive
+               "6_project_management/2_construction/1_before_pictures": "Before photos",
+               "6_project_management/2_construction/2_active_pictures": "Progress photos",
+               "6_project_management/2_construction/4_drawing_updates": "Progress drawings",
                "6_project_management/2_construction/6_project_completion": "Completion"}
 STATUS = {"not_started": "Scheduled", "in_progress": "In progress", "completed": "Complete", "on_hold": "On hold",
           "pending": "Being scheduled", "needs_attention": "Being scheduled", "canceled": "Canceled"}
