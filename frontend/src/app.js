@@ -42,6 +42,8 @@ import { clientPage } from "./pages/client.js";
 import { customerPortalAdminPage } from "./pages/customer-portal-admin.js";
 import { marginsPage } from "./pages/margins.js";
 import { finTab, cashPlanTab } from "./utils/fin-tabs.js";
+import { sandboxPage } from "./pages/sandbox.js";
+import { initSandbox } from "./utils/sandbox.js";
 // Base Quoting Metrics is embedded inside the Estimate page now; the standalone
 // route is intentionally retired. The mountable function is still exported from
 // base-quoting-metrics.js and is consumed by estimate.js.
@@ -305,6 +307,7 @@ async function routePage() {
   if (hash === "#/customer-portal") return customerPortalAdminPage(route);
   if (hash === "#/margins") { location.replace("#/financials?tab=margins"); return; }
   if (hash === "#/help-mine") return helpMinePage(route);
+  if (hash === "#/sandbox") return sandboxPage(route);       // Practice QuickBooks (sandbox copy only)
   if (hash === "#/help-admin") return helpAdminPage(route);
   if (hash === "#/crew-ops") { location.replace("#/crew-payments"); return; }   // Crew Operations retired 11/25
   if (hash === "#/tracker") return trackerPage(route);
@@ -329,4 +332,5 @@ async function routePage() {
 }
 
 window.addEventListener("hashchange", route);
+initSandbox();   // amber banner + Practice QuickBooks on the sandbox copy; no-op on the real app
 route();

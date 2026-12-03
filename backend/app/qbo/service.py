@@ -93,6 +93,8 @@ def _parse_qbo_dt(s: Any) -> Optional[datetime]:
 
 
 def _qbo_query(realm_id: str, access_token: str, query: str) -> dict:
+    from app.sandbox import block
+    block("QuickBooks")
     """
     Execute a QBO SELECT query with robust retry.
 
@@ -392,6 +394,8 @@ def qbo_init_tables() -> None:
 
 
 def build_auth_url() -> str:
+    from app.sandbox import block
+    block("Connecting QuickBooks")
     if not all([QBO_CLIENT_ID, QBO_CLIENT_SECRET, QBO_REDIRECT_URI]):
         raise RuntimeError("Missing QBO env vars: QBO_CLIENT_ID, QBO_CLIENT_SECRET, QBO_REDIRECT_URI")
 
@@ -407,6 +411,8 @@ def build_auth_url() -> str:
 
 
 def exchange_code_for_tokens(code: str) -> dict:
+    from app.sandbox import block
+    block("Connecting QuickBooks")
     headers = {
         "Authorization": _basic_auth_header(),
         "Accept": "application/json",
@@ -424,6 +430,8 @@ def exchange_code_for_tokens(code: str) -> dict:
 
 
 def refresh_access_token(refresh_token: str) -> dict:
+    from app.sandbox import block
+    block("QuickBooks")
     headers = {
         "Authorization": _basic_auth_header(),
         "Accept": "application/json",
@@ -476,6 +484,8 @@ def get_connection() -> dict | None:
 
 
 def get_valid_access_token() -> tuple[str, str]:
+    from app.sandbox import block
+    block("QuickBooks sync")
     c = get_connection()
     if not c:
         raise RuntimeError("No QBO connection saved yet. Go through /api/qbo/start first.")

@@ -82,6 +82,7 @@ from app.cashplan.routes import router as cashplan_router
 from app.custportal.routes import router as custportal_router
 from app.margins.routes import router as margins_router
 from app.coregister.routes import router as coregister_router
+from app.sandbox.routes import router as sandbox_router
 
 app = FastAPI()
 
@@ -146,6 +147,7 @@ app.include_router(cashplan_router)
 app.include_router(custportal_router)
 app.include_router(margins_router)
 app.include_router(coregister_router)
+app.include_router(sandbox_router)
 
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
@@ -268,7 +270,9 @@ def validate_crew_capacity(v):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    # `sandbox` lets the page show its practice-copy banner before anyone signs in.
+    from app.sandbox import SANDBOX
+    return {"status": "ok", "sandbox": SANDBOX}
 
 
 @app.get("/api/db-check")

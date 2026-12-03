@@ -1,0 +1,20 @@
+# Sandbox (docs/sandbox.md). Same as the real app's Caddyfile, on the sandbox's
+# own address (SANDBOX_DOMAIN in .env.sandbox), and kept out of search engines.
+{$SANDBOX_DOMAIN} {
+    encode zstd gzip
+
+    header X-Robots-Tag "noindex, nofollow"
+
+    @api path /api/*
+    reverse_proxy @api backend:8000
+
+    request_body {
+        max_size 20MB
+    }
+
+    @assets path / /index.html *.js *.css *.svg *.json
+    header @assets Cache-Control "no-cache"
+
+    root * /usr/share/caddy
+    file_server
+}

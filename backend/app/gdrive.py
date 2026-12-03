@@ -40,6 +40,8 @@ class DriveNotConfigured(RuntimeError):
 
 
 def _creds():
+    from app.sandbox import block
+    block("Google Drive")
     raw = os.getenv("GOOGLE_SA_JSON_B64", "").strip()
     if not raw:
         raise DriveNotConfigured("GOOGLE_SA_JSON_B64 is not set")

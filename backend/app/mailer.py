@@ -24,8 +24,9 @@ def app_base_url() -> str:
 
 
 def is_configured() -> bool:
-    """True when SMTP is set up and the app will actually send email."""
-    return bool(os.getenv("SMTP_HOST", "").strip())
+    """True when SMTP is set up and the app will actually send email (never in the sandbox)."""
+    from app.sandbox import SANDBOX
+    return not SANDBOX and bool(os.getenv("SMTP_HOST", "").strip())
 
 
 def _cfg():
@@ -46,7 +47,8 @@ def send_email(to: str, subject: str, html: str, text: str | None = None) -> boo
     only logged (unconfigured) or delivery failed. Never raises — callers should
     not fail their request because email is down."""
     cfg = _cfg()
-    if not cfg["host"]:
+    from app.sandbox import SANDBOX
+    if not cfg["host"] or SANDBOX:
         log.warning("[mailer] SMTP not configured — email logged, not sent (to=%s)", to)
         print(
             "\n===== EMAIL (dev fallback — SMTP not configured, NOT sent) =====\n"

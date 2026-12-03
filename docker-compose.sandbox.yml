@@ -1,0 +1,66 @@
+# Sandbox: a practice copy of the app on its own server (docs/sandbox.md).
+# Its own MySQL holds `myapp` (what the app uses) and `myapp_pristine` (the copy
+# it was loaded with, for the Reset button). APP_MODE=sandbox cuts it off from
+# QuickBooks, Google Drive and email whatever the env file says.
+#
+#   docker compose -f docker-compose.sandbox.yml up -d --build
+name: opi-sandbox
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: sandbox-mysql
+    restart: unless-stopped
+    env_file: [.env.sandbox]
+    command: ["--innodb-buffer-pool-size=384M", "--max-connections=60"]
+    volumes:
+      - sandbox_mysql:/var/lib/mysql
+      - ./scripts/sandbox/mysql-init.sh:/docker-entrypoint-initdb.d/10-pristine.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    build:
+      context: ./backend
+    container_name: sandbox-backend
+    restart: unless-stopped
+    env_file: [.env.sandbox]
+    environment:
+      APP_MODE: sandbox
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: myapp            # the code names this schema in places; keep it "myapp"
+      S3_PREFIX: sandbox        # new uploads go under sandbox/, never prod's projects/
+      S3_SHARED_READONLY: "1"   # deleting a document never deletes the file prod uses
+    expose: ["8000"]
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health').read()\""]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  caddy:
+    image: caddy:2
+    container_name: sandbox-caddy
+    restart: unless-stopped
+    env_file: [.env.sandbox]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile.sandbox:/etc/caddy/Caddyfile:ro
+      - ./frontend/src:/usr/share/caddy:ro
+      - sandbox_caddy_data:/data
+      - sandbox_caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  sandbox_mysql:
+  sandbox_caddy_data:
+  sandbox_caddy_config:

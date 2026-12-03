@@ -30,6 +30,8 @@ services:
       # Dev shares the prod S3 bucket; write under a separate prefix so local
       # testing never pollutes prod's real document store (prod uses "projects").
       S3_PREFIX: dev
+      # Run dev as the sandbox to test it: APP_MODE=sandbox docker compose -f docker-compose.dev.yml up -d backend
+      APP_MODE: ${APP_MODE:-}
     depends_on:
       mysql:
         condition: service_healthy
