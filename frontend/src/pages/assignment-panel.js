@@ -148,6 +148,22 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   const field = (label, inner, cls = "") => `
     <div class="ap-f ${cls}"><span class="ap-l">${label}</span>${inner}</div>`;
 
+  // 2026-12-02: defined before the lines render (lineHtml → jsNote uses them);
+  // further down they threw "Cannot access JS_LABEL before initialization" on any
+  // job whose Job Schedule differs, and the Dates editor stuck on "Loading…".
+  // 2026-11-18: the Job Schedule sheet is reference-only: what it says differs
+  // from the app is shown here, with "Use these" to take the sheet's values.
+  const JS_LABEL = { start_date: "Start", end_date: "End", overage_days: "Overage days", travel_days: "Travel days",
+    wire_guidance: "Wire", equipment_type: "Equipment", crews: "Crews", pms: "PMs", non_working: "Days off", status: "Status" };
+  const jsVal = (k, v) => {
+    if (v == null || v === "") return "—";
+    if (k === "start_date" || k === "end_date") return fmtHd(v);
+    if (k === "pms") return (v || []).map((id) => { const x = pms.find((m) => String(m.id) === String(id)); return x ? pmName(x) : `#${id}`; }).join(", ") || "—";
+    if (k === "crews") return (v || []).join(", ") || "—";
+    if (k === "wire_guidance") return Number(v) ? "Yes" : "No";
+    if (k === "non_working") return v && typeof v === "object" ? `${(v.dates || []).length} day(s)${v.weekends_off ? ", weekends off" : ""}` : String(v);
+    return String(v);
+  };
   let visibleHasMain = true;
   const lineHtml = (it, i) => {
     const cachedH = cachedHistory(it.id);
@@ -220,19 +236,6 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   const money0 = (n) => `$${Math.round(Number(n) || 0).toLocaleString()}`;
   const chipH = (t, cls, title = "") => `<span class="ap-chip ${cls}"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(t)}</span>`;
   const estById = (q) => (pk?.estimates || []).find((e) => e.qbo_id === String(q));
-  // 2026-11-18: the Job Schedule sheet is reference-only: what it says differs
-  // from the app is shown here, with "Use these" to take the sheet's values.
-  const JS_LABEL = { start_date: "Start", end_date: "End", overage_days: "Overage days", travel_days: "Travel days",
-    wire_guidance: "Wire", equipment_type: "Equipment", crews: "Crews", pms: "PMs", non_working: "Days off", status: "Status" };
-  const jsVal = (k, v) => {
-    if (v == null || v === "") return "—";
-    if (k === "start_date" || k === "end_date") return fmtHd(v);
-    if (k === "pms") return (v || []).map((id) => { const x = pms.find((m) => String(m.id) === String(id)); return x ? pmName(x) : `#${id}`; }).join(", ") || "—";
-    if (k === "crews") return (v || []).join(", ") || "—";
-    if (k === "wire_guidance") return Number(v) ? "Yes" : "No";
-    if (k === "non_working") return v && typeof v === "object" ? `${(v.dates || []).length} day(s)${v.weekends_off ? ", weekends off" : ""}` : String(v);
-    return String(v);
-  };
   function jsNote(x) {
     if (!x) return "";
     const parts = Object.entries(x.changes || {}).filter(([k]) => k !== "status")

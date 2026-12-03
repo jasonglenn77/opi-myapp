@@ -225,7 +225,11 @@ export async function mountBillingPanel(container, entityId, opts = {}) {
 
 // 2026-11-18: sections someone opened stay open when the panel re-draws after a
 // save (adding / removing a row used to fold everything up).
-const _sumKey = (sm) => sm.textContent.replace(/\$[\d,.]+|\d[\d,.]*/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+// 2026-12-02 (feedback #10): a section with a fixed key (data-okey) is matched
+// by it. Its header text changes on an edit (the "Doesn't balance · short $X"
+// chip comes and goes), which made the crew estimate fold up after every save.
+const _sumKey = (sm) => sm.parentElement?.dataset.okey
+  || sm.textContent.replace(/\$[\d,.]+|\d[\d,.]*/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
 
 function render(container, entityId, d) {
   const _wasOpen = new Set([...container.querySelectorAll("details[open] > summary")].map(_sumKey));
@@ -569,7 +573,7 @@ function render(container, entityId, d) {
       ? `<div class="px-4 py-1 text-[11.5px] text-black/55 flex items-center gap-1.5 flex-wrap">First copied from the crew Payment Schedule in Google Drive${cs.source_modified ? ` (file updated ${escapeHtml(shortDate(cs.source_modified))})` : ""}. Edit it here: the sheet is read for reference only and never changes it (Data Review lists where they differ).
           ${cs.source_doc_id ? `<button type="button" data-srcdoc="${cs.source_doc_id}" data-srcname="${escapeHtml(cs.source_file_name || "Payment Schedule")}" class="src-doc-btn" title="Open the file this schedule was read from">${DOC_ICON} ${escapeHtml(cs.source_file_name || "Payment Schedule")}</button>` : ""}</div>`
       : cs.source ? `<div class="px-4 py-1 text-[11.5px] text-black/45">No crew payment schedule entered for this estimate: the estimate's labor split evenly across bi-weekly paydays.</div>` : "";
-    return `<details class="group/ce border-b border-black/[0.06]">
+    return `<details class="group/ce border-b border-black/[0.06]" data-okey="crew-est:${escapeHtml(String(a.qbo_id))}">
       <summary class="flex items-center gap-2 px-4 py-2 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-black/[0.015] flex-wrap">
         <svg class="w-3 h-3 text-black/30 transition-transform group-open/ce:rotate-90 shrink-0" viewBox="0 0 20 20" fill="currentColor"><path d="M7 5l6 5-6 5z"/></svg>
         <span class="text-[12.5px] font-semibold text-ink-900">Estimate #${escapeHtml(a.doc || "—")}</span>
@@ -677,7 +681,7 @@ function render(container, entityId, d) {
     const acts = c.actuals || [];
     const actuals = acts.length ? actualsBlock("Actual expenses in QuickBooks", acts.length,
       `<table class="w-full text-[12px]"><tbody>${acts.map((a) => `<tr class="border-b border-black/[0.04]"><td class="py-1 pr-3 font-semibold">${escapeHtml(a.vendor || "—")}</td><td class="py-1 pr-3 text-black/50">${escapeHtml(a.source_item || "")}</td><td class="py-1 pr-3 tabular-nums text-black/60">${shortDate(a.date)}</td><td class="py-1 text-right tabular-nums font-semibold">${money(a.amount)}</td></tr>`).join("")}</tbody></table>`) : "";
-    return `<details class="group/ec border-b border-black/[0.06]">
+    return `<details class="group/ec border-b border-black/[0.06]" data-okey="exp-cat:${escapeHtml(String(c.category))}">
       <summary class="flex items-center gap-2 px-4 py-2.5 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-black/[0.015] flex-wrap">
         <svg class="w-3 h-3 text-black/30 transition-transform group-open/ec:rotate-90 shrink-0" viewBox="0 0 20 20" fill="currentColor"><path d="M7 5l6 5-6 5z"/></svg>
         <span class="text-[13px] font-bold text-ink-900">${escapeHtml(c.category)}</span>

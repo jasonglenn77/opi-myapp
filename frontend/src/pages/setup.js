@@ -977,6 +977,11 @@ export async function setupPage(routeFn) {
     clearTimeout(st.assignTimer);
     st.assignTimer = setTimeout(async () => {
       const before = D?.j;
+      // 2026-12-02 (feedback #9): the "why did it move?" form shows straight
+      // away, right under the dates just edited. Loading it records the change
+      // on the server, so it goes first and the job row below already counts it.
+      const dc = document.querySelector('#suDetail .sc[data-sc="dates"] [data-dchanges]');
+      if (dc) await loadDateChanges(D?.j || j, dc);
       await reloadJob(j.key);
       const fresh = D?.j;
       // 2026-11-19 (owner): the PM and crew availability follow every change
@@ -988,8 +993,6 @@ export async function setupPage(routeFn) {
         const pm = document.querySelector('#suDetail .sc[data-sc="pm"] [data-pms]');
         if (pm) { st.cache.pms = null; mountAvail(fresh, pm.closest(".sc")); }
       }
-      const dc = document.querySelector('#suDetail .sc[data-sc="dates"] [data-dchanges]');
-      if (dc) setTimeout(() => loadDateChanges(D?.j || j, dc), 1500);
     }, 600);
   }
   // 2026-11-24 (owner): availability per date range. A long job with breaks is
@@ -1054,8 +1057,8 @@ export async function setupPage(routeFn) {
   }
   async function bodyDates(j, body) {
     body.innerHTML = `<div class="text-xs text-black/55">${j.target_start ? `The quote targeted ${day(j.target_start)} to ${day(j.target_end)}${j.labor_days ? ` (${j.labor_days} labor days${j.travel_days ? `, ${j.travel_days} travel` : ""})` : ""}. ` : ""}Quoted end = the end the price was built on (green on the Job Schedule). Overage days = calendar days worked past it (orange). Moving a date sends the job back here and asks why.</div>
-      <div data-dchanges class="mt-2"></div>
-      ${partSlot("Start, end and overage for each set of dates")}`;
+      ${partSlot("Start, end and overage for each set of dates")}
+      <div data-dchanges class="mt-2"></div>`;
     if (j.project_qbo_id) loadDateChanges(j, body.querySelector("[data-dchanges]"));
     mountPart(j, body.querySelector("[data-part]"), ["dates"], "Each package has its own dates; a change order with its own dates gets its own package. Overage days are only for running past the scheduled end without a change order. Changes save, with why they moved.");
   }
@@ -1087,10 +1090,14 @@ export async function setupPage(routeFn) {
     const reasons = d.reasons || [];
     const open = d.changes.filter((c) => !c.answered_at);
     const done = d.changes.filter((c) => c.answered_at);
+    const seen = new Set((el.dataset.open || "").split(",").filter(Boolean));
+    const fresh = el.dataset.loaded ? open.find((c) => !seen.has(String(c.id))) : null;
+    el.dataset.open = open.map((c) => c.id).join(",");
+    el.dataset.loaded = "1";
     const rlabel = Object.fromEntries(reasons);
     const coTxt = { yes: "change order needed", no: "no change order", sent: "change order already sent" };
     el.innerHTML = `
-      ${open.length ? `<div class="su-warn"><b>${open.length} date change${open.length === 1 ? "" : "s"} to answer.</b> Why did it move, and is a change order needed? Then press Reviewed on this step.</div>
+      ${open.length ? `<div class="su-warn"><b>${open.length} date change${open.length === 1 ? "" : "s"} to answer.</b> Why did it move, and is a change order needed? Saving the last answer clears this step.</div>
         <div class="grid gap-2 mt-2">${open.map((c) => `<form class="su-sub grid gap-2" data-answer="${c.id}">
           <div class="text-sm"><b>${escapeHtml(c.summary)}</b> <span class="text-black/50 text-xs">· ${escapeHtml(c.source === "job_schedule" ? "from the Job Schedule" : c.changed_by || "")} ${day(c.changed_at)}</span></div>
           <div class="flex flex-wrap gap-2 items-end">
@@ -1102,6 +1109,11 @@ export async function setupPage(routeFn) {
       ${done.length ? `<details class="mt-2"${open.length ? "" : " open"}><summary class="text-xs font-semibold text-black/60 cursor-pointer">Date history (${done.length})</summary>
         <div class="overflow-x-auto mt-1"><table class="w-full text-xs su-table"><thead><tr><th class="text-left">When</th><th class="text-left">Change</th><th class="text-left">Why</th><th class="text-left">By</th></tr></thead>
         <tbody>${done.map((c) => `<tr><td>${day(c.changed_at)}</td><td>${escapeHtml(c.summary)}</td><td>${escapeHtml([rlabel[c.reason_code] || c.reason_code, coTxt[c.co_needed], c.note].filter(Boolean).join(" · "))}</td><td class="text-black/55">${escapeHtml(c.source === "job_schedule" ? "Job Schedule" : c.changed_by || "")}</td></tr>`).join("")}</tbody></table></div></details>` : (open.length ? "" : `<div class="text-xs text-black/45">No date changes since setup.</div>`)}`;
+    if (fresh) {   // a change just made: bring its form into view and start on "why"
+      const f = el.querySelector(`[data-answer="${fresh.id}"]`);
+      f?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      f?.querySelector("select")?.focus({ preventScroll: true });
+    }
     el.querySelectorAll("[data-answer]").forEach((f) => f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const fd = new FormData(f);

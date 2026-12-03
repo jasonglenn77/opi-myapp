@@ -259,8 +259,15 @@ def _from_history(conn, start, live):
     return rows[-1]["id"], reasons
 
 
+APPROVED_ESTIMATE = ("Accepted", "Converted", "Closed")
+
+
 def _from_audit(conn, start, live_eids):
-    rows = conn.execute(text("""SELECT id, actor_email, action, target_label, detail FROM audit_log
+    """App change orders. 2026-12-02 (feedback #11): only an approved one sends
+    the job back (staff set it approved, or the customer approved it on the
+    portal). Drafts and ones sent and waiting on the customer stay on the
+    Change Orders register (Waiting on customer) and don't make a to-do."""
+    rows = conn.execute(text("""SELECT id, actor_email, action, target_type, target_id, target_label, detail FROM audit_log
         WHERE id > :w AND action LIKE 'change_order.%' ORDER BY id LIMIT 2000"""), {"w": start}).mappings().all()
     last = conn.execute(text("SELECT COALESCE(MAX(id), :w) FROM audit_log"), {"w": start}).scalar()
     reasons = defaultdict(list)
@@ -270,36 +277,46 @@ def _from_audit(conn, start, live_eids):
         except ValueError:
             d = {}
         e = str(d.get("entity_id") or d.get("project_qbo_id") or "")
-        if e not in live_eids or not r["action"].startswith(("change_order.create", "change_order.update")):
+        if e not in live_eids or not r["action"].startswith(("change_order.create", "change_order.update", "change_order.customer_approved")):
             continue
-        why = f"Change order {'added' if 'create' in r['action'] else 'updated'}: {r['target_label'] or ''} ({r['actor_email'] or 'the app'})".replace(":  (", " (")
+        st = conn.execute(text("SELECT status FROM project_change_orders WHERE id = :i"),
+                          {"i": int(r["target_id"])}).scalar() if r["target_type"] == "change_order" and str(r["target_id"] or "").isdigit() else None
+        if st != "approved":
+            continue
+        verb = "approved by the customer" if "customer_" in r["action"] else "approved"
+        why = f"Change order {verb}: {r['target_label'] or ''} ({r['actor_email'] or 'the app'})".replace(":  (", " (")
         add(conn, e, "change_order", why, by=r["actor_email"])
         reasons[e].append(why)
     return last, reasons
 
 
 def _newest_estimates(conn, eid, k):
-    """The k most recently created estimates on a project, as 'Estimate #7996
+    """The k most recently approved estimates on a project, as 'Estimate #7996
     ($7,640, Accepted)' — so the why-box names the change order."""
     rows = conn.execute(text("""
         SELECT doc_number, total_amt, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st
         FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id = :e
-        ORDER BY JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.MetaData.CreateTime')) DESC, id DESC LIMIT :k"""),
+          AND JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+        ORDER BY JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.MetaData.LastUpdatedTime')) DESC, id DESC LIMIT :k"""),
         {"e": str(eid), "k": int(max(1, min(k, 5)))}).mappings().all()
     return [f"Estimate #{r['doc_number'] or '?'} (${float(r['total_amt'] or 0):,.0f}, {r['st'] or 'status unknown'})" for r in rows]
 
 
 def _from_estimates(conn, live_eids):
-    """A new QuickBooks estimate on a live project = a change order; the same
-    count with a different total = the contract value changed."""
+    """A newly approved QuickBooks estimate on a live project = a change order;
+    the same count with a different total = the contract value changed.
+    2026-12-02 (feedback #11): only approved estimates (Accepted, Converted,
+    Closed) count, so a Pending change order doesn't send the job back; it does
+    the day it's accepted."""
     if not live_eids:
         return {}
     cur = {str(r[0]): (int(r[1]), float(r[2] or 0)) for r in conn.execute(_in("""
         WITH latest AS (
-          SELECT customer_qbo_id AS e, total_amt,
+          SELECT customer_qbo_id AS e, total_amt, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :e)
-        SELECT e, COUNT(*), SUM(total_amt) FROM latest WHERE rn = 1 GROUP BY e""", "e"), {"e": list(live_eids)}).all()}
+        SELECT e, COUNT(*), SUM(total_amt) FROM latest
+        WHERE rn = 1 AND st IN ('Accepted', 'Converted', 'Closed') GROUP BY e""", "e"), {"e": list(live_eids)}).all()}
     seen = {str(r[0]): (int(r[1]), float(r[2])) for r in conn.execute(_in(
         "SELECT entity_id, est_n, est_total FROM project_setup_watch WHERE entity_id IN :e", "e"), {"e": list(live_eids)}).all()}
     reasons = defaultdict(list)

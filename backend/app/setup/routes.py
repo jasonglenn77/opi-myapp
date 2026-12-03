@@ -800,8 +800,29 @@ def add_note(key: str, req: NoteIn, user=Depends(require_capability(CAP))):
     return row
 
 
+def _catch_up_changes(conn, eid):
+    """2026-12-02 (feedback #9): a date just moved shows its "why did it move?"
+    form straight away. The change watcher runs at most once a minute (from the
+    bell), so when this job has history it hasn't read yet, run it now."""
+    try:
+        mark = conn.execute(text("SELECT last_id FROM notification_watermark WHERE name = 'setup_history'")).scalar()
+        newest = conn.execute(text("""SELECT MAX(h.id) FROM project_schedule_item_history h
+            JOIN project_schedule_items s ON s.id = h.schedule_item_id JOIN projects p ON p.id = s.project_id
+            JOIN qbo_customers qc ON qc.id = p.qbo_customer_id WHERE qc.qbo_id = :e"""), {"e": eid}).scalar()
+        if mark is not None and newest and int(newest) > int(mark):
+            conn.rollback()
+            from app.help import watch
+            watch.run(force=True)
+    except Exception:
+        pass
+
+
 @router.get("/job/{key}/dates")
 def job_dates(key: str, user=Depends(require_capability(CAP))):
+    with engine.connect() as conn:
+        o, _ = _one(conn, key)
+        if o["project_qbo_id"]:
+            _catch_up_changes(conn, o["project_qbo_id"])
     with engine.connect() as conn:
         o, _ = _one(conn, key)
         if not o["project_qbo_id"]:
