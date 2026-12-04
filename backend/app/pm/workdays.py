@@ -575,8 +575,9 @@ def _closeout_dirty(eid):
 def _tell_office(eid, kind, title, body, user, link=None):
     """Bell (and email once the mail server is set up) to the office users."""
     try:
-        from app.help.notify import notify, users_with_capability
-        ids = [u for u in users_with_capability("page.assignment") if u != user.get("id")]
+        from app.help.notify import notify
+        from app.help.watch import office_users
+        ids = [u for u in office_users() if u != user.get("id")]
         if ids:
             notify(ids, kind, title, body=body, link=link or f"#/setup?job={eid}", subject=str(eid))
     except Exception:

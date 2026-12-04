@@ -2,6 +2,9 @@
 // (backend/app/issues/routes.py). Tabs by area (Invoices / Crew pay / Expenses
 // by category / Progress / Schedules / Data), filters by category, PM and
 // severity. Each issue links to the page that owns it; decisions are made there.
+// 2026-12-02 (page review step 3): the Data Review backlog (old estimates,
+// pipeline and document checks: ~2,900 rows) is hidden unless asked for, so the
+// real problems show. Data Review still lists all of it.
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
@@ -13,8 +16,10 @@ const PAGE = 150;
 export async function issuesPage(routeFn) {
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem("opi_issues") || "{}"); } catch (_) {}
-  const st = { data: null, area: saved.area || "invoices", cat: "", pm: "", sev: "", q: "", shown: PAGE };
-  const remember = () => { try { sessionStorage.setItem("opi_issues", JSON.stringify({ area: st.area })); } catch (_) {} };
+  const st = { data: null, area: saved.area || "invoices", cat: "", pm: "", sev: "", q: "", shown: PAGE, backlog: !!saved.backlog };
+  const remember = () => { try { sessionStorage.setItem("opi_issues", JSON.stringify({ area: st.area, backlog: st.backlog })); } catch (_) {} };
+  const BACKLOG = "Data Review";
+  const items = () => st.data.items.filter((i) => st.backlog || i.source !== BACKLOG);
 
   setShell({
     title: "Issues",
@@ -35,7 +40,7 @@ export async function issuesPage(routeFn) {
 
   function filtered() {
     const q = st.q.trim().toLowerCase();
-    return st.data.items.filter((i) => i.area === st.area
+    return items().filter((i) => i.area === st.area
       && (!st.cat || (i.category || "Other") === st.cat)
       && (!st.pm || (i.pm || "").split(", ").includes(st.pm))
       && (!st.sev || i.sev === st.sev)
@@ -45,15 +50,22 @@ export async function issuesPage(routeFn) {
   function render() {
     remember();
     const d = st.data;
-    const inArea = d.items.filter((i) => i.area === st.area);
+    const all = items();
+    const inArea = all.filter((i) => i.area === st.area);
     const pms = [...new Set(inArea.flatMap((i) => (i.pm || "").split(", ").filter(Boolean)))].sort();
-    const cats = d.categories[st.area] || [];
+    const catN = {};
+    inArea.forEach((i) => { const c = i.category || "Other"; catN[c] = (catN[c] || 0) + 1; });
+    const cats = Object.entries(catN).sort((a, b) => b[1] - a[1]);
+    const areaN = (k) => all.filter((i) => i.area === k).length;
+    const nBacklog = d.items.filter((i) => i.source === BACKLOG).length;
     const rows = filtered();
     const total = rows.reduce((a, i) => a + Math.abs(i.amount || 0), 0);
     root.innerHTML = `
       <div class="flex flex-wrap items-center gap-3 mb-3">
-        <div class="tabs" role="tablist">${d.areas.map((a) => `<button type="button" role="tab" class="tab" data-area="${a.key}" aria-selected="${st.area === a.key}">${esc(a.label)} <span class="tab-n">${a.count}</span></button>`).join("")}</div>
+        <div class="tabs" role="tablist">${d.areas.map((a) => `<button type="button" role="tab" class="tab" data-area="${a.key}" aria-selected="${st.area === a.key}">${esc(a.label)} <span class="tab-n">${areaN(a.key)}</span></button>`).join("")}</div>
         <button type="button" class="pd-btn" id="isRefresh">Refresh</button>
+        <label class="text-sm text-white/70 flex items-center gap-1.5" title="Old estimates, pipeline, document and sheet checks from Data Review. They're all on the Data Review page too.">
+          <input type="checkbox" id="isBacklog"${st.backlog ? " checked" : ""}> Include the Data Review backlog (${nBacklog.toLocaleString()})</label>
       </div>
       ${d.errors?.length ? `<div class="card p-3 mb-3 text-sm text-amber-800 bg-amber-50">Some sources couldn't be read: ${esc(d.errors.join("; "))}</div>` : ""}
       ${cats.length > 1 ? `<div class="flex flex-wrap gap-2 mb-3" id="isCats">
@@ -66,7 +78,7 @@ export async function issuesPage(routeFn) {
         <span class="text-sm text-white/60">${rows.length} issue${rows.length === 1 ? "" : "s"}${total ? ` · ${money0(total)}` : ""}</span>
       </div>
       <div class="card overflow-hidden" id="isList">${listHtml(rows)}</div>
-      <div class="text-xs text-white/45 mt-2">Built ${esc(d.built)}. Sources: Ashley's Tracker, Data Review, Contractor Payments, job costs vs estimates, QuickBooks bills, Progress Checks.</div>`;
+      <div class="text-xs text-white/45 mt-2">Built ${esc(d.built)}. Sources: Ashley's Tracker, Data Review, Contractor Payments, job costs vs estimates, QuickBooks bills, Running Jobs, Change Orders.</div>`;
     bind();
   }
 
@@ -92,6 +104,7 @@ export async function issuesPage(routeFn) {
     root.querySelectorAll("[data-cat]").forEach((b) => b.addEventListener("click", () => { st.cat = b.dataset.cat; st.shown = PAGE; render(); }));
     root.querySelector("#isRefresh").addEventListener("click", () => { root.querySelector("#isList").innerHTML = `<div class="p-6 text-sm text-black/45">Refreshing…</div>`; load(true); });
     root.querySelector("#isPm").addEventListener("change", (e) => { st.pm = e.target.value; render(); });
+    root.querySelector("#isBacklog").addEventListener("change", (e) => { st.backlog = e.target.checked; st.cat = ""; st.shown = PAGE; render(); });
     root.querySelector("#isSev").addEventListener("change", (e) => { st.sev = e.target.value; render(); });
     const q = root.querySelector("#isQ");
     q.addEventListener("input", () => { st.q = q.value; st.shown = PAGE; root.querySelector("#isList").innerHTML = listHtml(filtered()); bindMore(); });

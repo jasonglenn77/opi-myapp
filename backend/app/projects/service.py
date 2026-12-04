@@ -449,6 +449,17 @@ def save_schedule_item(req, actor_user_id: int) -> Dict[str, Any]:
     start_date = (req.start_date or "").strip() or None
     end_date = (req.end_date or "").strip() or None
 
+    # 2026-12-03 (feedback #16): a date box fires a save for each year typed
+    # (0002, 0020, 0202, 2026): half-typed years aren't dates, refuse them.
+    for _d in (start_date, end_date):
+        if _d:
+            try:
+                _y = datetime.strptime(_d, "%Y-%m-%d").year
+            except ValueError:
+                raise ValueError(f"Not a date: {_d}")
+            if _y < 2000 or _y > 2100:
+                raise ValueError(f"Check the year: {_d}")
+
     if start_date and end_date:
         sd = datetime.strptime(start_date, "%Y-%m-%d").date()
         ed = datetime.strptime(end_date, "%Y-%m-%d").date()

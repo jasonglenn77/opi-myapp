@@ -269,7 +269,7 @@ async function routePage() {
   if (hash === "#/revenue") { location.replace("#/cashflow-plan?tab=pnl"); return; }
   if (hash === "#/customers") return customersPage(route);
   if (hash === "#/contacts") return contactsPage(route);
-  if (hash === "#/pipeline") return pipelinePage(route);
+  if (hash.split("?")[0] === "#/pipeline") return pipelinePage(route);   // ?q= prefills the search (Customers links)
   if (hash.startsWith("#/entity/")) {
     const m = hash.match(/^#\/entity\/(estimate|job|project)\/([^?]+)(?:\?tab=([a-z]+))?$/);
     if (m) {

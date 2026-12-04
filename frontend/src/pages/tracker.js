@@ -8,8 +8,8 @@
 // rows, so both screens stay in sync; every change is audited) — plus the
 // project's change history. Default view hides past projects unless they still
 // have something to send, collect, or a payment that's late.
-//
-// PM Schedule view: per-PM timeline (overlaps + gaps) and table.
+// 2026-12-02 (page review step 3): the PM Schedule tab is gone (Schedules and
+// the PM Portal cover it); each estimate shows its own package dates and PM.
 import { api, getToken } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
@@ -45,23 +45,20 @@ const savePrefs = (p) => { try { localStorage.setItem(PREF, JSON.stringify(p)); 
 export async function trackerPage(routeFn) {
   const prefs = loadPrefs();
   const st = {
-    view: prefs.view || "invoicing",
+    view: "invoicing",
     scope: prefs.scope || "relevant",     // relevant | attention | all
     q: "", pm: prefs.pm || "", status: "",
     sort: prefs.sort || { key: "next", dir: 1 },
     expanded: new Set(), history: new Map(),
     rows: [], today: "", soonDays: 14,
     pm: prefs.pm || "",
-    pmView: prefs.pmView || "timeline", pmData: null,
     invView: prefs.invView || "tracker",   // tracker | sheet (Ashley's workbook layout)
     sheet: null,
-    pmStatuses: Array.isArray(prefs.pmStatuses) ? prefs.pmStatuses : [], pmQ: prefs.pmQ || "",
-    tlStart: null, tlMonths: 6,
   };
 
   setShell({
     title: "Ashley's Tracker",
-    subtitle: "Estimates & progress invoicing across every project, plus each PM's schedule.",
+    subtitle: "Estimates & progress invoicing across every project: each estimate's dates, PM and invoice schedule.",
     bodyHtml: `<div id="atRoot"><div class="card p-6 text-sm text-black/45">Loading every project's billing…</div></div>`,
     routeFn,
   });
@@ -82,8 +79,7 @@ export async function trackerPage(routeFn) {
     if (ss) { st.q = ss.q || ""; (ss.expanded || []).forEach((id) => st.expanded.add(id)); st.status = ss.status || ""; }
   } catch (_) {}
   const persist = () => {
-    savePrefs({ view: st.view, scope: st.scope, pm: st.pm, sort: st.sort, pmView: st.pmView,
-      invView: st.invView, pmStatuses: st.pmStatuses, pmQ: st.pmQ });
+    savePrefs({ scope: st.scope, pm: st.pm, sort: st.sort, invView: st.invView });
     try { sessionStorage.setItem(SESSION, JSON.stringify({ q: st.q, expanded: [...st.expanded], status: st.status })); } catch (_) {}
   };
 
@@ -120,13 +116,8 @@ export async function trackerPage(routeFn) {
 
   // ── rendering: shell (tabs) ────────────────────────────────────────────────
   function render() {
-    root.innerHTML = `
-      <div class="at-tabs" role="tablist">
-        <button type="button" class="at-tab ${st.view === "invoicing" ? "on" : ""}" data-view="invoicing">Invoicing</button>
-        <button type="button" class="at-tab ${st.view === "pm" ? "on" : ""}" data-view="pm">PM Schedule</button>
-      </div>
-      <div id="atBody"></div>`;
-    if (st.view === "invoicing") renderInvoicing(); else renderPm();
+    root.innerHTML = `<div id="atBody"></div>`;
+    renderInvoicing();
   }
 
   // ── Invoicing view ─────────────────────────────────────────────────────────
@@ -232,7 +223,8 @@ export async function trackerPage(routeFn) {
     return `
       <div class="at-est">
         <div class="at-est-h">
-          <div><b>Estimate #${escapeHtml(e.doc || "—")}</b> <span class="at-muted">· ${e.date ? fmtMDY(e.date) : "no date"}</span></div>
+          <div><b>Estimate #${escapeHtml(e.doc || "—")}</b> <span class="at-muted">· ${e.date ? fmtMDY(e.date) : "no date"}</span>
+            <div class="at-muted" title="This estimate's package in Project Setup">${e.start ? `Work ${fmtMD(e.start)}–${fmtMDY(e.end)}` : "No work dates yet"} · ${e.pm ? `PM ${escapeHtml(e.pm.name)}` : "No PM yet"}</div></div>
           <div class="at-est-nums">
             <span>Value <b>${money2(e.value)}</b></span>
             <span title="Actual QuickBooks invoices">Invoiced <b>${money2(e.invoiced)}</b></span>
@@ -476,148 +468,6 @@ export async function trackerPage(routeFn) {
     btn.disabled = false; btn.textContent = orig;
   }
 
-  // ── PM Schedule view ───────────────────────────────────────────────────────
-  async function renderPm() {
-    const body = document.getElementById("atBody");
-    if (!st.pmData) {
-      body.innerHTML = `<div class="at-card at-pad at-muted">Loading PM schedules…</div>`;
-      try { st.pmData = await api("/tracker/pm-schedule"); }
-      catch (e) { body.innerHTML = `<div class="at-card at-pad" style="color:#b91c1c">Couldn't load: ${escapeHtml(e?.message || String(e))}</div>`; return; }
-    }
-    if (!st.tlStart) {
-      const t = new Date(st.pmData.today + "T00:00:00");
-      st.tlStart = new Date(t.getFullYear(), t.getMonth() - 1, 1);
-    }
-    body.innerHTML = `
-      <div class="at-filters">
-        <div class="at-seg" role="group">
-          <button type="button" class="${st.pmView === "timeline" ? "on" : ""}" data-pmview="timeline">Timeline</button>
-          <button type="button" class="${st.pmView === "table" ? "on" : ""}" data-pmview="table">Table</button>
-        </div>
-        <input type="search" class="at-search" placeholder="Search job #, project or customer…" value="${escapeHtml(st.pmQ)}" data-pmq>
-        <select class="at-select" data-pmsel><option value="">All PMs</option>${st.pmData.pms.map((p) => `<option value="${p.id}" ${st.pm === String(p.id) ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}</select>
-        ${st.pmView === "timeline" ? `
-          <div class="at-seg" role="group">
-            <button type="button" data-tlnav="-1">‹ Earlier</button>
-            <button type="button" data-tlnav="0">Today</button>
-            <button type="button" data-tlnav="1">Later ›</button>
-          </div>
-          <select class="at-select" data-tlmonths>${[3, 6, 12].map((n) => `<option value="${n}" ${st.tlMonths === n ? "selected" : ""}>${n} months</option>`).join("")}</select>` : ""}
-      </div>
-      <div class="pms-status" role="group" aria-label="Filter by status">
-        <span class="pms-status-l">Status</span>
-        <button type="button" class="pms-st ${st.pmStatuses.length ? "" : "on"}" data-pmst="">All</button>
-        ${Object.entries(STATUS).map(([k, [l, c]]) => `<button type="button" class="pms-st ${st.pmStatuses.includes(k) ? `on ${c}` : ""}" data-pmst="${k}">${l}</button>`).join("")}
-      </div>
-      ${st.pmView === "timeline" ? timelineHtml() : pmTableHtml()}`;
-  }
-
-  // PM filter + status chips + search apply to both the timeline and the table;
-  // with a status/search filter on, PMs left with nothing are hidden.
-  const pmList = () => {
-    const q = st.pmQ.trim().toLowerCase();
-    const sts = new Set(st.pmStatuses);
-    const filtered = !!(q || sts.size);
-    return st.pmData.pms.filter((p) => !st.pm || String(p.id) === st.pm)
-      .map((p) => ({ ...p, items: p.items.filter((i) => (!sts.size || sts.has(i.status))
-        && (!q || `${i.name} ${i.customer || ""}`.toLowerCase().includes(q))) }))
-      .filter((p) => !filtered || p.items.length);
-  };
-
-  function pmTableHtml() {
-    return pmList().map((p) => {
-      const items = [...p.items].sort((a, b) => String(a.start || "9999").localeCompare(String(b.start || "9999")));
-      return `
-        <div class="at-card at-pmcard">
-          <div class="at-pmhead"><span class="at-pm">${escapeHtml(p.initials)}</span><b>${escapeHtml(p.name)}</b><span class="at-muted">${items.length} assignment${items.length === 1 ? "" : "s"}</span></div>
-          <div class="at-tablewrap"><table class="at-table at-compact">
-            <thead><tr><th>Project</th><th>Status</th><th>Start</th><th>End</th><th class="at-num">Days</th></tr></thead>
-            <tbody>${items.map((i) => `
-              <tr class="at-row" data-goproj="${escapeHtml(i.entity_id)}">
-                <td>${escapeHtml(i.name)}</td><td>${statusPill(i.status)}</td>
-                <td>${fmtMDY(i.start)}</td><td>${fmtMDY(i.end)}</td><td class="at-num">${i.days ?? "—"}</td>
-              </tr>`).join("")}</tbody>
-          </table></div>
-        </div>`;
-    }).join("") || `<div class="at-card at-pad at-muted">No PM assignments${st.pmQ || st.pmStatuses.length ? " match these filters" : ""}.</div>`;
-  }
-
-  function timelineHtml() {
-    const DAY = 86400000;
-    const start = st.tlStart;
-    const end = new Date(start.getFullYear(), start.getMonth() + st.tlMonths, 1);
-    const span = (end - start) / DAY;
-    const pos = (iso) => (new Date(iso + "T00:00:00") - start) / DAY / span * 100;
-    const today = new Date(st.pmData.today + "T00:00:00");
-    const months = [];
-    for (let i = 0; i < st.tlMonths; i++) {
-      const m = new Date(start.getFullYear(), start.getMonth() + i, 1);
-      months.push(`<div class="at-tl-month" style="left:${(m - start) / DAY / span * 100}%;width:${(new Date(m.getFullYear(), m.getMonth() + 1, 1) - m) / DAY / span * 100}%">${m.toLocaleString("en-US", { month: "short" })}${m.getMonth() === 0 || i === 0 ? " " + m.getFullYear() : ""}</div>`);
-    }
-    const startIso = start.toISOString().slice(0, 10), endIso = new Date(end - DAY).toISOString().slice(0, 10);
-    const todayLeft = (today - start) / DAY / span * 100;
-
-    const lanes = pmList().map((p) => {
-      const items = p.items.filter((i) => i.start && i.end && i.end >= startIso && i.start <= endIso)
-        .sort((a, b) => a.start.localeCompare(b.start));
-      // stack overlapping bars into rows
-      const rowsEnd = [];
-      const placed = items.map((i) => {
-        let r = rowsEnd.findIndex((e) => e < i.start);
-        if (r < 0) { r = rowsEnd.length; rowsEnd.push(i.end); } else rowsEnd[r] = i.end;
-        return { ...i, row: r };
-      });
-      // overlap bands: days covered by 2+ active (non-canceled) assignments
-      const active = items.filter((i) => i.status !== "canceled");
-      const ev = [];
-      active.forEach((i) => { ev.push([i.start, 1]); const nx = new Date(new Date(i.end + "T00:00:00").getTime() + DAY).toISOString().slice(0, 10); ev.push([nx, -1]); });
-      ev.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
-      const bands = []; let n = 0, from = null;
-      for (const [d, k] of ev) {
-        const before = n; n += k;
-        if (before < 2 && n >= 2) from = d;
-        if (before >= 2 && n < 2 && from) { bands.push([from, d]); from = null; }
-      }
-      const overlapDays = bands.reduce((s, [a, b]) => s + (new Date(b) - new Date(a)) / DAY, 0);
-      const rowsN = Math.max(1, rowsEnd.length);
-      const clamp = (v) => Math.max(0, Math.min(100, v));
-      return `
-        <div class="at-lane">
-          <div class="at-lane-h">
-            <span class="at-pm">${escapeHtml(p.initials)}</span>
-            <div><b>${escapeHtml(p.name)}</b><div class="at-sub">${items.length} in view${overlapDays ? ` · <span class="at-ovl">${Math.round(overlapDays)} overlap day${Math.round(overlapDays) === 1 ? "" : "s"}</span>` : ""}</div></div>
-          </div>
-          <div class="at-lane-track" style="height:${rowsN * 30 + 8}px">
-            ${bands.map(([a, b]) => `<div class="at-tl-band" style="left:${clamp(pos(a))}%;width:${clamp(pos(b)) - clamp(pos(a))}%" title="Overlap ${fmtMDY(a)} – ${fmtMDY(new Date(new Date(b) - DAY).toISOString().slice(0, 10))}"></div>`).join("")}
-            ${placed.map((i) => {
-              const l = clamp(pos(i.start)), r = clamp(pos(new Date(new Date(i.end + "T00:00:00").getTime() + DAY).toISOString().slice(0, 10)));
-              return `<button type="button" class="at-bar-item at-b-${escapeHtml(i.status)}" data-goproj="${escapeHtml(i.entity_id)}" style="left:${l}%;width:${Math.max(0.6, r - l)}%;top:${i.row * 30 + 4}px" title="${escapeHtml(`${i.name}\n${fmtMDY(i.start)} – ${fmtMDY(i.end)} · ${i.days} days · ${(STATUS[i.status] || [i.status])[0]}`)}"><span>${escapeHtml(i.name.split(" - ").slice(0, 2).join(" - "))}</span></button>`;
-            }).join("")}
-            ${items.length ? "" : `<div class="at-tl-free">No assignments in this window</div>`}
-          </div>
-        </div>`;
-    }).join("");
-
-    return `
-      <div class="at-card at-tl">
-        <div class="at-tl-scroll">
-          <div class="at-tl-inner">
-            <div class="at-tl-head"><div class="at-lane-h at-tl-corner"></div><div class="at-tl-axis">${months.join("")}</div></div>
-            <div class="at-tl-lanes">
-              ${todayLeft >= 0 && todayLeft <= 100 ? `<div class="at-tl-today" style="left:calc(var(--lbl) + (100% - var(--lbl)) * ${todayLeft / 100})"><span>Today</span></div>` : ""}
-              ${lanes || `<div class="at-pad at-muted">No PM assignments${st.pmQ || st.pmStatuses.length ? " match these filters" : ""}.</div>`}
-            </div>
-          </div>
-        </div>
-        <div class="at-legend at-pad">
-          <span class="at-bar-key at-b-in_progress">In progress</span><span class="at-bar-key at-b-not_started">Not started</span>
-          <span class="at-bar-key at-b-pending">Pending</span><span class="at-bar-key at-b-on_hold">On hold</span><span class="at-bar-key at-b-completed">Completed</span>
-          <span class="at-tl-band-key">Overlap (2+ projects at once)</span>
-          <span class="at-muted">· gaps are open days · click a bar to see the project's invoicing</span>
-        </div>
-      </div>`;
-  }
-
   // ── data refresh after edits ───────────────────────────────────────────────
   async function refreshRow(id) {
     try {
@@ -681,7 +531,6 @@ export async function trackerPage(routeFn) {
     document.body.style.overflow = "hidden";
     const close = async () => {
       overlay.remove(); document.body.style.overflow = prevOverflow;
-      st.pmData = null;   // PM schedule reloads with any date/PM changes
       holdsByEntity = (await loadHolds(true)).byEntity;   // 0078
       await refreshRow(id);
     };
@@ -693,8 +542,6 @@ export async function trackerPage(routeFn) {
   // ── events ─────────────────────────────────────────────────────────────────
   root.addEventListener("click", async (e) => {
     const t = e.target;
-    const tab = t.closest("[data-view]");
-    if (tab) { st.view = tab.getAttribute("data-view"); persist(); render(); return; }
     const kpi = t.closest("[data-kpi]");
     if (kpi) { st.scope = kpi.getAttribute("data-kpi"); persist(); renderInvoicing(); return; }
     const sc = t.closest("[data-scope]");
@@ -735,25 +582,10 @@ export async function trackerPage(routeFn) {
       if (!st.history.has(id)) loadHistory(id);
       return;
     }
-    const pmv = t.closest("[data-pmview]");
-    if (pmv) { st.pmView = pmv.getAttribute("data-pmview"); persist(); renderPm(); return; }
-    const pst = t.closest("[data-pmst]");
-    if (pst) {
-      const k = pst.getAttribute("data-pmst");
-      st.pmStatuses = !k ? [] : st.pmStatuses.includes(k) ? st.pmStatuses.filter((x) => x !== k) : [...st.pmStatuses, k];
-      persist(); renderPm(); return;
-    }
     const iv = t.closest("[data-invview]");
     if (iv) { st.invView = iv.getAttribute("data-invview"); persist(); renderInvoicing(); return; }
     const ex = t.closest("[data-export]");
     if (ex) { exportSheet(ex); return; }
-    const nav = t.closest("[data-tlnav]");
-    if (nav) {
-      const k = Number(nav.getAttribute("data-tlnav"));
-      if (k === 0) { const td = new Date(st.pmData.today + "T00:00:00"); st.tlStart = new Date(td.getFullYear(), td.getMonth() - 1, 1); }
-      else st.tlStart = new Date(st.tlStart.getFullYear(), st.tlStart.getMonth() + k * Math.max(1, Math.floor(st.tlMonths / 2)), 1);
-      renderPm(); return;
-    }
     const go = t.closest("[data-goproj]");
     if (go) {
       const id = go.getAttribute("data-goproj");
@@ -783,15 +615,6 @@ export async function trackerPage(routeFn) {
       }, 200);
       return;
     }
-    if (e.target.matches("[data-pmq]")) {
-      st.pmQ = e.target.value; persist();
-      clearTimeout(root._qT);
-      root._qT = setTimeout(() => {
-        const pos = e.target.selectionStart; renderPm();
-        const q = root.querySelector("[data-pmq]"); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
-      }, 200);
-      return;
-    }
     // live % <-> $ (saved on change)
     const el = e.target;
     if (el.matches('[data-f="pct"], [data-f="amount"]')) {
@@ -806,8 +629,6 @@ export async function trackerPage(routeFn) {
     const t = e.target;
     if (t.matches("[data-pm]")) { st.pm = t.value; persist(); renderInvoicing(); return; }
     if (t.matches("[data-status]")) { st.status = t.value; persist(); renderInvoicing(); return; }
-    if (t.matches("[data-pmsel]")) { st.pm = t.value; persist(); renderPm(); return; }
-    if (t.matches("[data-tlmonths]")) { st.tlMonths = Number(t.value); renderPm(); return; }
     if (t.matches("[data-ms]")) saveMilestone(t);
     if (t.matches("[data-qinv]")) {
       t.disabled = true;

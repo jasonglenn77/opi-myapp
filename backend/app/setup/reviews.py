@@ -162,6 +162,29 @@ def answer_change(conn, change_id, reason_code, co_needed, note, by):
     return eid
 
 
+def answer_changes(conn, eid, ids, reason_code, co_needed, note, by):
+    """2026-12-03 (feedback #16): one answer for several of a project's open date
+    changes. One change-order to-do for the batch. Returns the ids answered."""
+    eid = str(eid)
+    rows = conn.execute(_in("""SELECT * FROM schedule_date_changes WHERE entity_id = :e AND answered_at IS NULL
+                               AND id IN :ids ORDER BY changed_at, id""", "ids"),
+                        {"e": eid, "ids": [int(i) for i in ids]}).mappings().all()
+    if not rows:
+        return []
+    done = [int(r["id"]) for r in rows]
+    conn.execute(_in("""UPDATE schedule_date_changes SET reason_code = :rc, co_needed = :co, note = :n,
+                        answered_by = :b, answered_at = NOW() WHERE id IN :ids""", "ids"),
+                 {"rc": reason_code, "co": co_needed, "n": (note or None), "b": by, "ids": done})
+    if co_needed == "yes":
+        add(conn, eid, "change_order", "Change order needed: " + "; ".join(describe(r) for r in rows), by=by,
+            steps=["qbo_estimate"])
+    left = conn.execute(text("SELECT COUNT(*) FROM schedule_date_changes WHERE entity_id = :e AND answered_at IS NULL"),
+                        {"e": eid}).scalar()
+    if not left:
+        resolve(conn, eid, "dates", by, "Every date change answered")
+    return done
+
+
 # ── detecting changes ────────────────────────────────────────────────────────
 def _live(conn, cids=None, eids=None):
     """{internal customer id: qbo_id} of projects still live: not canceled, last
@@ -194,6 +217,56 @@ def _who(conn, uid):
     return r[0] if r else "the app"
 
 
+MERGE_MINUTES = 10
+
+
+def _why(desc, by, at):
+    return f"{desc} ({by}, {at:%m/%d})"
+
+
+def _swap_reason(conn, eid, old_piece, new_piece, by):
+    """Swap one change's text in the project's open reviews (None = remove it).
+    A dates review left with no reason at all is resolved."""
+    for rid, step, kind, reason in conn.execute(text("""SELECT id, step_key, trigger_kind, reason FROM project_setup_reviews
+                                                       WHERE entity_id = :e AND resolved_at IS NULL"""), {"e": str(eid)}).all():
+        pieces = [p.strip() for p in str(reason or "").split(" · ") if p.strip()]
+        if old_piece not in pieces:
+            continue
+        pieces = [new_piece if p == old_piece else p for p in pieces if new_piece or p != old_piece]
+        pieces = list(dict.fromkeys(pieces))
+        if pieces:
+            conn.execute(text("UPDATE project_setup_reviews SET reason = :r WHERE id = :i"), {"r": " · ".join(pieces)[:1000], "i": rid})
+        elif kind == "dates":
+            conn.execute(text("""UPDATE project_setup_reviews SET resolved_at = NOW(), resolved_by = :b,
+                                 resolution_note = 'Dates put back where they were' WHERE id = :i"""), {"b": by, "i": rid})
+
+
+def _merge_change(conn, eid, row):
+    """Fold a person's date edit into their unanswered change on the same line
+    made within MERGE_MINUTES. Returns None (nothing to fold into), "merged", or
+    "dropped" (the line is back where it started)."""
+    x = conn.execute(text("""
+        SELECT * FROM schedule_date_changes
+        WHERE entity_id = :e AND schedule_item_id = :s AND action = 'updated' AND source = 'app'
+          AND changed_by = :b AND answered_at IS NULL AND changed_at >= :since
+        ORDER BY id DESC LIMIT 1"""), {"e": str(eid), "s": row["sid"], "b": row["by"],
+                                      "since": row["at"] - timedelta(minutes=MERGE_MINUTES)}).mappings().first()
+    if not x:
+        return None
+    old_piece = _why(describe(x), row["by"], x["changed_at"])
+    back = (_d(x["old_start"]) == _d(row["ns"]) and _d(x["old_end"]) == _d(row["ne"])
+            and int(x["old_overage"] or 0) == int(row["no"] or 0))
+    if back:
+        conn.execute(text("DELETE FROM schedule_date_changes WHERE id = :i"), {"i": x["id"]})
+        _swap_reason(conn, eid, old_piece, None, row["by"])
+        return "dropped"
+    conn.execute(text("""UPDATE schedule_date_changes SET new_start = :ns, new_end = :ne, new_overage = :no, changed_at = :at
+                         WHERE id = :i"""), {"ns": row["ns"], "ne": row["ne"], "no": row["no"], "at": row["at"], "i": x["id"]})
+    merged = {**dict(x), "new_start": row["ns"], "new_end": row["ne"], "new_overage": row["no"]}
+    _swap_reason(conn, eid, old_piece, _why(describe(merged), row["by"], row["at"]), row["by"])
+    return "merged"
+
+
 def _from_history(conn, start, live):
     """schedule_date_changes rows + reviews from history rows after `start`."""
     rows = conn.execute(text("""
@@ -221,7 +294,7 @@ def _from_history(conn, start, live):
         pair = lambda f: ch.get(f) if isinstance(ch.get(f), list) and len(ch.get(f)) == 2 else [None, None]  # noqa: E731
         by = _who(conn, r["uid"])
         src = "job_schedule" if r["uid"] is None else "app"
-        date_moved = False
+        date_moved, merged = False, None
         if r["action"] == "updated":
             date_moved = any((int(pair(f)[0] or 0) != int(pair(f)[1] or 0)) if f == "overage_days" else pair(f)[0] is not None
                              for f in DATE_FIELDS if f in ch)
@@ -240,6 +313,14 @@ def _from_history(conn, start, live):
                     if f not in ch:
                         row[o] = row[n] = cur.get(f)
             on_hold = (pair("status")[1] == "on_hold") or (pair("status")[0] == "on_hold")
+            # 2026-12-03 (feedback #16): one edit is one change. A person's next
+            # change to the same line within MERGE_MINUTES (a year typed digit
+            # by digit, a date fixed straight after) folds into their unanswered
+            # one; if the line ends up where it started, that change goes away.
+            merged = _merge_change(conn, e, row) if (r["action"] == "updated" and src == "app" and not on_hold) else None
+            if merged:
+                reasons[e].append(f"Dates {'put back' if merged == 'dropped' else 'changed again'} ({by})")
+        if date_moved and not merged:
             conn.execute(text("""INSERT IGNORE INTO schedule_date_changes
                 (entity_id, schedule_item_id, history_id, action, source, old_start, new_start, old_end, new_end,
                  old_overage, new_overage, changed_by, changed_at, reason_code, answered_by, answered_at)

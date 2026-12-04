@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends
 from sqlalchemy import text
 
 from app.db import engine
@@ -38,11 +38,16 @@ def sync_customers(_admin=Depends(require_admin)):
 
 
 @router.post("/sync/transactions")
-def sync_transactions(_admin=Depends(require_admin)):
+def sync_transactions(background: BackgroundTasks, _admin=Depends(require_admin)):
+    """Returns once QuickBooks data is in; the 30-45s of summary refreshes that
+    follow run in the background (serialized, see service.run_post_sync_steps).
+    The nightly cron calls the service directly and still runs them inline."""
     try:
-        return service.run_transactions_sync(triggered_by="manual")
+        result = service.run_transactions_sync(triggered_by="manual", post_steps="defer")
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+    background.add_task(service.run_post_sync_steps)
+    return result
 
 
 @router.post("/sync/accounts")

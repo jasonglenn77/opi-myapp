@@ -668,6 +668,13 @@ export async function pipelinePage(routeFn) {
       // First load of this page instance: restore the saved view + pre-load the
       // revisions of any rows that were left expanded so they render populated.
       restoreView();
+      // 2026-12-02: #/pipeline?q=<customer> (from Customers) opens that customer's
+      // quotes, every status; the address goes back to #/pipeline.
+      const linkQ = new URLSearchParams(location.hash.split("?")[1] || "").get("q");
+      if (linkQ) {
+        searchQ = linkQ; statusFilter = ""; stageFilter = ""; page = 0;
+        history.replaceState(null, "", location.pathname + "#/pipeline");
+      }
       await Promise.all([...expanded].map(id => revCache.has(id) ? null : loadRevs(id)));
     } else {
       expanded.clear(); revCache.clear();   // stale after a reload

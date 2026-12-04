@@ -60,7 +60,8 @@ def refresh_b151(who="manual", dry_run=False, actor=None):
         with engine.begin() as conn:
             p = b151.plan(conn, rows, qm_links)
             if dry_run:
-                return {"rows": len(rows), **b151.summarize(p), "sample": p["updates"][:15], "new": p["creates"][:15]}
+                return {"rows": len(rows), **b151.summarize(p), "sample": p["updates"][:15], "new": p["creates"][:15],
+                        "retire": p["retire"][:50]}
             sheets.store_b151(conn, rows)
             b151.apply(conn, p)
         summary = {"rows": len(rows), "via": via, **b151.summarize(p)}
@@ -71,14 +72,16 @@ def refresh_b151(who="manual", dry_run=False, actor=None):
             summary["qbo_links"] = qbo_link(do_apply=True, link_only=True)[0]["linked_project"]
         except Exception as e:  # linking is best-effort
             summary["qbo_links_error"] = str(e)
-        if p["updates"] or p["creates"]:
+        if p["updates"] or p["creates"] or p.get("retire"):
             record_audit(actor or {"email": f"gsync:{who}"}, "opportunity.b151_mirror", "opportunity", None,
                          "Pipeline updated from the B151", {
                              "summary": summary,
                              "status_changes": [{"id": u["id"], "quote": u["quote"],
                                                  "from": u["old"].get("pipeline_status"), "to": u["new"]["pipeline_status"]}
                                                 for u in p["updates"] if "pipeline_status" in u["new"]][:500],
-                             "created_quotes": [c["quote_number"] for c in p["creates"]][:500]})
+                             "created_quotes": [c["quote_number"] for c in p["creates"]][:500],
+                             # left the sheet: archived (Pipeline → Show inactive → Reactivate undoes it)
+                             "retired": p.get("retire", [])[:200]})
         _finish(run_id, True, summary, modified=meta.get("modifiedTime"))
         return summary
     except Exception as e:

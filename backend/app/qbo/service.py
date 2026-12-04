@@ -1474,7 +1474,63 @@ def refetch_payment_touched(realm_id: str, access_token: str) -> int:
                     total += len(rows)
     return total
 
-def run_transactions_sync(triggered_by: str = "manual") -> dict:
+# Post-sync refreshes (overhead run-rate, financial summary, invoice-schedule
+# alignment, chart of accounts) take 30-45s on prod. They're serialized with a
+# MySQL named lock so two syncs (button + cron, or two workers) never run them
+# at the same time.
+_POST_SYNC_LOCK = "qbo_post_sync_steps"
+
+
+def run_post_sync_steps() -> dict:
+    """Everything that follows a successful transactions sync. Best-effort: no
+    step can fail the sync. Waits (up to 15 min) for any run already in
+    progress, so the steps never overlap."""
+    out = {"ran": False}
+    with engine.connect() as lk:
+        got = lk.execute(text("SELECT GET_LOCK(:n, 900)"), {"n": _POST_SYNC_LOCK}).scalar()
+        if not got:
+            out["skipped"] = "another refresh is still running"
+            return out
+        try:
+            # Keep the auto-generated recurring-overhead schedule live off the fresh
+            # trailing average (manual overrides + deleted items untouched).
+            try:
+                from app.cashflow import overhead as OV
+                OV.refresh_auto_from_runrate()
+            except Exception:
+                pass
+            # Rebuild the pre-computed Financials page aggregates since transactions changed.
+            try:
+                from app.projects.service import refresh_project_financial_summary
+                refresh_project_financial_summary()
+            except Exception:
+                pass
+            # Align per-estimate invoice schedules to the fresh QBO invoices (sent /
+            # paid dates + status, restructure when billing deviated from the plan).
+            # run_after_sync never raises.
+            try:
+                from app.billing.align import run_after_sync
+                run_after_sync()
+            except Exception:
+                pass
+            # Refresh the chart of accounts too, so cash-flow opening balances stay current.
+            try:
+                run_accounts_sync(triggered_by="auto-with-transactions")
+            except Exception:
+                pass
+            out["ran"] = True
+        finally:
+            try:
+                lk.execute(text("SELECT RELEASE_LOCK(:n)"), {"n": _POST_SYNC_LOCK})
+            except Exception:
+                pass
+    return out
+
+
+def run_transactions_sync(triggered_by: str = "manual", post_steps: str = "inline") -> dict:
+    """post_steps: "inline" runs the post-sync refreshes before returning (cron,
+    scripts); "defer" leaves them to the caller (the manual button runs them in
+    the background so the button frees as soon as QuickBooks data is in)."""
     run_id = log_sync_start("transactions", triggered_by)
     try:
         realm_id, access_token = get_valid_access_token()
@@ -1528,35 +1584,10 @@ def run_transactions_sync(triggered_by: str = "manual") -> dict:
                 pass
 
         log_sync_finish(run_id, True, fetched=fetched_total, upserted=upserted_txns_total)
-        # Keep the auto-generated recurring-overhead schedule live off the fresh
-        # trailing average (manual overrides + deleted items untouched). Best-effort.
-        try:
-            from app.cashflow import overhead as OV
-            OV.refresh_auto_from_runrate()
-        except Exception:
-            pass
-        # Rebuild the pre-computed Financials page aggregates since transactions changed.
-        try:
-            from app.projects.service import refresh_project_financial_summary
-            refresh_project_financial_summary()
-        except Exception:
-            # Never let the summary refresh fail a successful sync.
-            pass
-        # Align per-estimate invoice schedules to the fresh QBO invoices (sent /
-        # paid dates + status, restructure when billing deviated from the plan).
-        # Best-effort; run_after_sync never raises.
-        try:
-            from app.billing.align import run_after_sync
-            run_after_sync()
-        except Exception:
-            pass
-        # Refresh the chart of accounts too, so cash-flow opening balances stay
-        # current. Best-effort: never let it fail an otherwise-successful sync.
-        try:
-            run_accounts_sync(triggered_by="auto-with-transactions")
-        except Exception:
-            pass
+        if post_steps == "inline":
+            run_post_sync_steps()
         return {
+            "post_steps": "background" if post_steps != "inline" else "done",
             "realm_id": realm_id,
             "entities": TRANSACTION_ENTITIES,
             "since": since.isoformat() if since else None,

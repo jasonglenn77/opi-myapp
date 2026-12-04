@@ -13,6 +13,7 @@ PM schedule view: every active PM assignment with its schedule window, for the
 per-PM table and timeline.
 """
 import json
+import re
 import threading
 from datetime import date, timedelta
 
@@ -22,11 +23,7 @@ from sqlalchemy import bindparam, text
 from app.db import engine
 from app.auth import get_current_user
 from app.permissions import has_capability, PAGE_CUSTOMERS
-from app.billing.routes import (
-    _compose_estimates, _ensure_estimate_billing, _apply_assignment_default_crew,
-    _ensure_invoice_schedules, _default_crew_for_project, _project_meta,
-)
-from app.invoices.routes import _project_ctx
+from app.billing.routes import _compose_estimates
 from app.billing.align import _unbilled_balance
 
 router = APIRouter(prefix="/api/tracker", tags=["tracker"])
@@ -103,6 +100,18 @@ def _pms(conn, only=None):
     return out
 
 
+def _estimate_pms(conn, only=None):
+    """(project, estimate) -> its package's PM (2026-12-02: dates and PM belong to
+    each estimate since the 11/19 packages)."""
+    rows = conn.execute(text(f"""
+        SELECT ep.entity_id, ep.estimate_qbo_id, m.id, m.first_name, m.last_name
+        FROM project_estimate_phase ep JOIN project_managers m ON m.id = ep.pm_id
+        {"WHERE ep.entity_id = :only" if only else ""}
+    """), {"only": only} if only else {}).all()
+    return {(str(r[0]), str(r[1])): {"id": r[2], "name": f"{r[3] or ''} {r[4] or ''}".strip(),
+                                     "initials": _initials(r[3], r[4])} for r in rows}
+
+
 def _estimate_dates(conn, only=None):
     where = "AND customer_qbo_id = :only" if only else ""
     rows = conn.execute(text(f"""
@@ -152,35 +161,6 @@ def _signatures(conn, only=None):
     return {k: tuple(sorted(v)) for k, v in sig.items()}
 
 
-def _needs_setup(conn, only=None):
-    """Active/upcoming projects with an accepted estimate that has no invoice
-    schedule yet — the same gap Billing & Schedule fills when it's opened."""
-    rows = conn.execute(text(f"""
-        SELECT DISTINCT t.customer_qbo_id
-        FROM qbo_transactions t
-        JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id AND qc.is_project = 1
-        WHERE t.entity_type = 'Estimate' AND t.total_amt > 0
-          AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted')
-          AND NOT EXISTS (SELECT 1 FROM project_invoice_schedules s
-                          WHERE s.entity_id = t.customer_qbo_id AND s.estimate_qbo_id = t.qbo_id)
-          {"AND t.customer_qbo_id = :only" if only else ""}
-    """), {"only": only} if only else {}).all()
-    return [str(r[0]) for r in rows]
-
-
-def _setup(entity_id):
-    """Run Billing & Schedule's create-if-missing steps (billing headers + one
-    invoice schedule per accepted estimate) so both screens show the same plan."""
-    with engine.begin() as conn:
-        ctx = _project_ctx(conn, entity_id)
-        if not ctx:
-            return
-        meta = _project_meta(conn, entity_id) or {}
-        _ensure_estimate_billing(conn, entity_id, _default_crew_for_project(conn, entity_id, meta))
-        _apply_assignment_default_crew(conn, entity_id)
-        _ensure_invoice_schedules(conn, entity_id, ctx)
-
-
 _preloaded = {"done": False}
 
 
@@ -224,7 +204,7 @@ def refresh_snapshot():
 
 
 # ── row composition ─────────────────────────────────────────────────────────
-def _row(eid, proj, sched, pms, est_dates, comp, today, life=None, dc=None):
+def _row(eid, proj, sched, pms, est_dates, comp, today, life=None, dc=None, pkg=None, est_pm=None):
     # 2026-11-30: the job's derived status (projects/lifecycle.py), the same one
     # Setup, Closeout and the PM Portal show. A job waiting on Closeout is
     # "closing" and stays in the default view; only closed / canceled are past.
@@ -264,8 +244,13 @@ def _row(eid, proj, sched, pms, est_dates, comp, today, life=None, dc=None):
         # partly billed with the rest due / undated / on a completed job (same
         # rule as Data Review's 'unbilled_balance')
         ub = _unbilled_balance(a.get("milestones") or [], acts, status, today)
+        pk = (pkg or {}).get((eid, str(a["qbo_id"]))) or {}
+        epm = (est_pm or {}).get((eid, str(a["qbo_id"])))
         estimates.append({
             "qbo_id": a["qbo_id"], "doc": a.get("doc"), "date": _d(est_dates.get(str(a["qbo_id"]))),
+            # this estimate's package: its dates (finish includes the project's overage
+            # when the package holds the last line) and PM
+            "start": pk.get("start"), "end": pk.get("finish") or pk.get("end"), "pm": epm,
             "value": a.get("value") or 0, "schedule_id": a.get("schedule_id"),
             "scheduled": a.get("invoice_subtotal") or 0,
             "invoiced": e_inv, "paid": round(e_inv - e_open, 2), "open_ar": e_open,
@@ -334,19 +319,17 @@ def _row(eid, proj, sched, pms, est_dates, comp, today, life=None, dc=None):
 
 
 def _build(only=None):
+    """Read-only (2026-12-02, page review step 3): opening the Tracker used to
+    create missing billing headers and invoice schedules (_setup). The cash
+    forecast, the after-sync alignment, Billing and Setup already create them,
+    so a page view no longer writes; an estimate without a schedule yet shows
+    as such until one of those runs."""
     today = date.today()
     with engine.connect() as conn:
         projs = _projects(conn, only)
         if only and not projs:
             return None
         sched = _schedule(conn, only)
-        todo = [e for e in _needs_setup(conn, only)
-                if e in projs and ((sched.get(e) or {}).get("status") or "needs_attention") not in PAST_STATUSES]
-    for e in todo:
-        try:
-            _setup(e)
-        except Exception:
-            pass   # the row still renders from whatever exists
     _preload()
     with engine.connect() as conn:
         pms = _pms(conn, only)
@@ -356,10 +339,14 @@ def _build(only=None):
         life = _life(conn, [only] if only else None)
         from app.pm.workdays import day_counts
         dcs = day_counts(conn, list(projs), today)
+        from app.packages.service import dates_by_estimate
+        pkg = dates_by_estimate(conn, list(projs))
+        est_pm = _estimate_pms(conn, only)
         rows = []
         for eid, proj in projs.items():
             comp = _billing(conn, eid, sigs.get(eid, ()))
-            rows.append(_row(eid, proj, sched.get(eid), pms.get(eid, []), est_dates, comp, today, life.get(eid), dcs.get(eid)))
+            rows.append(_row(eid, proj, sched.get(eid), pms.get(eid, []), est_dates, comp, today, life.get(eid),
+                             dcs.get(eid), pkg, est_pm))
     return rows
 
 
@@ -459,9 +446,9 @@ def pm_schedule(user=Depends(get_current_user)):
 # A–I mirror QuickBooks' "Estimates & Progress Invoicing Summary by Customer"
 # report (open = TxnStatus 'Accepted' estimates, grouped by the project's fully
 # qualified customer name, with a "Total for …" row per group). J–O are the
-# columns Ashley types in from the Job Schedule; here they come from the app's
-# assignment data (schedule items + PMs), the synced Job Schedule (job name)
-# and the pipeline (labor days).
+# columns Ashley types in from the Job Schedule; here they come from the app:
+# each estimate's package (PM + dates), the project name (job name) and the
+# pipeline (labor days).
 SHEET_HEAD = ["", "Date", "Num", "Status", "Customer", "Amount", "Invoiced amount", "% invoiced",
               "Remaining amount", "Job Name", "PM", "Invoice Dates", "Start Date", "End Date", "Job Days"]
 
@@ -493,23 +480,6 @@ def _open_estimates(conn):
     return [{**dict(e), "invoiced": inv.get(str(e["qbo_id"]), 0.0)} for e in ests]
 
 
-def _job_names(conn):
-    """Project # -> the Job Schedule's short job name ("Exxon - Baytown"), from
-    the synced Job Schedule's most common description for that job."""
-    try:
-        rows = conn.execute(text("""
-            SELECT job, descr, COUNT(*) AS n FROM gsync_schedule_days
-            WHERE job IS NOT NULL AND descr IS NOT NULL GROUP BY job, descr
-        """)).all()
-    except Exception:
-        return {}
-    best = {}
-    for job, descr, n in rows:
-        if n > best.get(job, ("", 0))[1]:
-            best[job] = (descr, n)
-    return {j: " - ".join(p.strip() for p in d.split(" - ")[:2]) for j, (d, _) in best.items()}
-
-
 def _labor_days(conn):
     """Quote # -> labor days from the pipeline (B151) — the Job Schedule's 'Job Days'."""
     rows = conn.execute(text("""
@@ -519,13 +489,23 @@ def _labor_days(conn):
     return {str(r[0]).strip(): float(r[1]) for r in rows if r[1] is not None}
 
 
-def _fallback_job_name(name):
-    """'5082 - Exxon - Baytown, TX' -> 'Exxon - TX' when the Job Schedule has no entry."""
+_ST = re.compile(r",\s*([A-Z]{2})\b")
+
+
+def _job_name(name):
+    """Column J from the app's project name, in the Job Schedule's style
+    (2026-12-02: the sheet is reference-only now, so it no longer supplies names):
+    '5082 - Exxon - Baytown, TX' -> 'Exxon - Baytown' (Texas jobs by city),
+    '7020 - Boot Barn - Fontana, CA' -> 'Boot Barn - CA' (out of state by state)."""
     parts = [p.strip() for p in (name or "").split(" - ")]
-    if len(parts) >= 3:
-        st = parts[-1].rsplit(",", 1)
-        return f"{parts[1]} - {st[1].strip() if len(st) == 2 else parts[-1]}"
-    return parts[-1] if parts else ""
+    if len(parts) < 2:
+        return parts[-1] if parts else ""
+    where = next((p for p in parts[2:] if _ST.search(p)), None)
+    if not where:
+        return " - ".join(parts[1:3])
+    st = _ST.search(where).group(1)
+    city = where.rsplit(",", 1)[0].strip()
+    return f"{parts[1]} - {city if st == 'TX' and city else st}"
 
 
 def _num_val(v):
@@ -536,7 +516,6 @@ def _sheet(q="", pm="", status=""):
     rows = {r["entity_id"]: r for r in (_build() or [])}
     with engine.connect() as conn:
         ests = _open_estimates(conn)
-        jobs = _job_names(conn)
         labor = _labor_days(conn)
     q = (q or "").strip().lower()
     groups = {}
@@ -550,7 +529,7 @@ def _sheet(q="", pm="", status=""):
         name = e["display_name"] or ""
         number = name.split(" - ")[0].strip() if " - " in name else ""
         doc = (e["doc_number"] or "").strip()
-        job = jobs.get(number) or _fallback_job_name(name)
+        job = _job_name(name)
         if q and q not in f"{e['fqn']} {name} {doc} {job}".lower():
             continue
         # L: this estimate's invoice dates still to send (Billing & Schedule plan)
@@ -564,7 +543,7 @@ def _sheet(q="", pm="", status=""):
             days = "N/A" if doc and base != number else (labor.get(number) or "?")
         amt = round(float(e["total_amt"] or 0), 2)
         invd = round(e["invoiced"], 2)
-        pms = r.get("pms", [])
+        pms = [est["pm"]] if est and est.get("pm") else r.get("pms", [])
         groups.setdefault(e["fqn"], []).append({
             "entity_id": eid, "estimate_qbo_id": str(e["qbo_id"]),
             "date": e["txn_date"].strftime("%m/%d/%Y") if e["txn_date"] else "",
@@ -574,7 +553,8 @@ def _sheet(q="", pm="", status=""):
             "pct": round(invd / amt, 4) if amt else 0, "remaining": round(amt - invd, 2),
             "job_name": job,
             "pm": "/".join(p["initials"] for p in pms) or "?", "pm_ids": [str(p["id"]) for p in pms],
-            "invoice_dates": inv_dates, "start": r.get("start"), "end": r.get("end"),
+            "invoice_dates": inv_dates,
+            "start": (est or {}).get("start") or r.get("start"), "end": (est or {}).get("end") or r.get("end"),
             "job_days": _num_val(days) if not isinstance(days, str) else days,
             "sched_status": r.get("status") or "needs_attention",
         })

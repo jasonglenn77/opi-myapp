@@ -116,13 +116,14 @@ export async function changeOrdersRegisterPage(routeFn) {
               <td class="whitespace-nowrap">${day(r.date)}</td>
               <td class="r tabular-nums">${money0(r.amount)}</td>
               <td>${x.cust}</td><td>${x.qbo}</td><td>${x.inv}</td><td>${x.sch}</td><td>${x.crew}</td>
-              <td class="cor-next">${chip(r.stage === "done" ? "Done" : r.stage === "declined" ? "Closed" : r.stage === "waiting" ? "Waiting" : "To do", TONE[r.tone])} <span class="text-xs text-black/70">${esc(r.next_step)}</span></td>
+              <td class="cor-next">${chip(r.stage === "done" ? "Done" : r.stage === "declined" ? "Closed" : r.stage === "waiting" ? "Waiting" : "To do", TONE[r.tone])} <span class="text-xs text-black/70">${esc(r.next_step)}</span>
+                ${r.accepted && (r.billing_confirmed === false || r.crew_reoffer === "to_offer") ? `<a class="text-xs font-semibold underline whitespace-nowrap" href="#/setup?job=${encodeURIComponent(r.entity_id)}">Open in Setup</a>` : ""}</td>
             </tr>`;
           }).join("") || `<tr><td colspan="10" class="px-4 py-10 text-center text-sm text-black/50">No change orders here.</td></tr>`}</tbody>
         </table></div>
         ${rows.length > st.shown ? `<div class="px-4 py-3 border-t border-black/5"><button type="button" class="pd-btn" id="corMore">Show ${Math.min(PAGE, rows.length - st.shown)} more of ${rows.length - st.shown}</button></div>` : ""}
       </section>
-      <div class="text-xs text-white/50 mt-3">The first estimate on a project is its contract; every estimate after it counts as a change order. Crew re-offers are only asked for on jobs that use crew offers in the app, or change orders from the last 45 days.</div>`;
+      <div class="text-xs text-white/50 mt-3">The first estimate on a project is its contract and every later one a change order, unless the office marked it otherwise on the project's Change Orders tab (the same rule as Project Setup). Invoiced = a QuickBooks invoice was made from it. Schedules and crew offers are done in Project Setup; crew re-offers are only asked for on jobs that use crew offers in the app, or change orders from the last 45 days.</div>`;
   }
 
   function csv() {

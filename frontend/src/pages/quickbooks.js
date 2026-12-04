@@ -229,10 +229,13 @@ export async function quickBooksPage(routeFn) {
     try {
       const result = await api("/qbo/sync/transactions", { method: "POST" });
       msg.className = "text-sm text-green-700 min-h-[1.25rem] mt-3";
-      msg.textContent = `Sync complete. Fetched ${result.fetched_total}, upserted ${result.transactions_upserted}, lines ${result.lines_upserted}.`;
+      const done = `Sync complete; refreshing project summaries in the background. Fetched ${result.fetched_total}, upserted ${result.transactions_upserted}, lines ${result.lines_upserted}.`;
 
       location.hash = "#/quickbooks";
-      routeFn();
+      await routeFn();
+      // The page re-rendered: show the result on the fresh card.
+      const m2 = document.getElementById("qboTxSyncMsg");
+      if (m2) { m2.className = "text-sm text-green-700 min-h-[1.25rem] mt-3"; m2.textContent = done; }
     } catch (e) {
       msg.className = "text-sm text-red-700 min-h-[1.25rem] mt-3";
       msg.textContent = "Transactions sync failed. Check backend logs or status error details.";

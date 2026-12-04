@@ -1123,6 +1123,10 @@ option {
   margin: 0.5rem;
 }
 
+.m-3 {
+  margin: 0.75rem;
+}
+
 .m-7 {
   margin: 1.75rem;
 }
@@ -1190,6 +1194,10 @@ option {
 
 .-mt-2 {
   margin-top: -0.5rem;
+}
+
+.mb-0 {
+  margin-bottom: 0px;
 }
 
 .mb-0\.5 {
@@ -3269,6 +3277,10 @@ option {
   padding-left: 1.5rem;
 }
 
+.pl-9 {
+  padding-left: 2.25rem;
+}
+
 .pr-1 {
   padding-right: 0.25rem;
 }
@@ -3800,11 +3812,6 @@ option {
 .text-rose-800 {
   --tw-text-opacity: 1;
   color: rgb(159 18 57 / var(--tw-text-opacity, 1));
-}
-
-.text-sky-300 {
-  --tw-text-opacity: 1;
-  color: rgb(125 211 252 / var(--tw-text-opacity, 1));
 }
 
 .text-sky-700 {
@@ -11323,6 +11330,35 @@ details[open] > summary > .cfx-chev {
   color:rgba(0,0,0,.45);
 }
 
+.hp-n {
+  cursor:pointer;
+}
+
+.hp-n-tags {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+  margin:1px 0 2px;
+}
+
+.hp-n-tag {
+  font-size:10.5px;
+  font-weight:700;
+  letter-spacing:.02em;
+  padding:1px 7px;
+  border-radius:999px;
+  background:rgba(79,127,97,.12);
+  color:#2f5a40;
+}
+
+.hp-n-more {
+  justify-self:start;
+  font-size:12px;
+  font-weight:600;
+  color:#2f5a40;
+  text-decoration:underline;
+}
+
 .hp-modal {
   position:fixed;
   inset:0;
@@ -11360,6 +11396,137 @@ details[open] > summary > .cfx-chev {
   border-radius:12px;
   padding:12px 14px;
   background:#f8fafc;
+}
+
+/* Feedback screenshots (2026-12-04) */
+
+.hp-drop {
+  margin-top:8px;
+  border:1.5px dashed rgba(0,0,0,.18);
+  border-radius:12px;
+  padding:10px 12px;
+  font-size:12px;
+  color:rgba(0,0,0,.6);
+}
+
+.hp-drop.hp-drop-on {
+  border-color:#2563eb;
+  background:#eff6ff;
+}
+
+.hp-linkbtn {
+  font-weight:700;
+  color:#1d4ed8;
+}
+
+.hp-linkbtn:hover {
+  text-decoration:underline;
+}
+
+.hp-linkbtn:disabled {
+  opacity:.5;
+}
+
+.hp-shots {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+}
+
+.hp-shots:not(:empty) {
+  margin-bottom:8px;
+}
+
+.hp-shot {
+  position:relative;
+  width:96px;
+  height:64px;
+  padding:0;
+  border-radius:8px;
+  overflow:hidden;
+  border:1px solid rgba(0,0,0,.12);
+  background:#f4f5f7;
+}
+
+.hp-shot img {
+  width:100%;
+  height:100%;
+  -o-object-fit:cover;
+     object-fit:cover;
+  display:block;
+  cursor:zoom-in;
+}
+
+.hp-shot-x {
+  position:absolute;
+  top:2px;
+  right:2px;
+  width:20px;
+  height:20px;
+  border-radius:999px;
+  background:rgba(0,0,0,.65);
+  color:#fff;
+  font-size:14px;
+  line-height:20px;
+  text-align:center;
+}
+
+.hp-modal-card.hp-shot-card {
+  max-width:min(1100px, calc(100vw - 32px));
+}
+
+.hp-shot-full {
+  display:block;
+  max-width:100%;
+  max-height:calc(100vh - 140px);
+  margin:0 auto;
+  border-radius:8px;
+}
+
+/* Feedback list on #/help-admin: compact rows, chevron opens the card */
+
+.fbk-head {
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  cursor:pointer;
+}
+
+.fbk-chev {
+  flex-shrink:0;
+  width:28px;
+  height:28px;
+  border-radius:8px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  color:rgba(0,0,0,.5);
+  transition:transform .15s ease;
+}
+
+.fbk-chev:hover {
+  background:rgba(0,0,0,.05);
+  color:rgba(0,0,0,.8);
+}
+
+.fbk-open .fbk-chev {
+  transform:rotate(90deg);
+}
+
+.fbk-clamp {
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+
+.fbk-prev {
+  font-size:12px;
+  color:rgba(0,0,0,.55);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  margin-top:2px;
 }
 
 .hp-toast {
@@ -14094,6 +14261,17 @@ a.pmb-row:hover {
 
 .is-sandbox #authRoot a.fixed.top-4 {
   top:2.75rem;
+}
+
+/* All Projects → Assignment tab is read-only (2026-12-02): controls stay visible, look inactive. */
+
+.ap-readonly input, .ap-readonly select, .ap-readonly textarea {
+  background:#f8fafc;
+  color:rgba(15,23,42,.8);
+}
+
+.ap-readonly button {
+  opacity:.55;
 }
 
 .after\:absolute::after {

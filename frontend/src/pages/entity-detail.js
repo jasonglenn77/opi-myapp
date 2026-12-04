@@ -393,15 +393,17 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
         body.innerHTML = `<div class="p-4 text-sm text-black/50">This project isn't linked to an assignable record yet.</div>`;
         return;
       }
-      body.innerHTML = "";
-      // On any assignment change, invalidate the overview cache so its
-      // operational status / PM / crew refresh when revisited.
-      mountAssignmentPanel(body, proj.qbo_customer_id, (ev) => {
-        _ovProj = null; _ovBundle = null;
-        // 0078: a hold moved dates — refresh the pill and drop the warmed
-        // Billing bundle so the Billing tab re-reads the shifted schedule.
-        if (ev && ev.hold) { refreshHoldPill(true); dropBillingPrefetch(entityId); }
-      });
+      // 2026-12-02 (page review step 3): read-only here. Project Setup is where
+      // dates, PMs and crews are edited (same editor), so All Projects doesn't
+      // become a second place to change them. `inert` keeps every control
+      // visible but not clickable or focusable.
+      body.innerHTML = `
+        <div class="m-3 mb-0 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm text-sky-900 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>Read-only here. Dates, PMs, crews, holds and cancelling are edited in Project Setup.</span>
+          <a class="font-semibold underline" href="#/setup?job=${encodeURIComponent(entityId)}">Edit in Project Setup</a>
+        </div>
+        <div class="ap-readonly" inert></div>`;
+      mountAssignmentPanel(body.querySelector(".ap-readonly"), proj.qbo_customer_id, () => {});
     } catch (e) {
       body.innerHTML = `<div class="p-4 text-sm text-red-600">Failed to load assignment: ${escapeHtml(e?.message || String(e))}</div>`;
     }

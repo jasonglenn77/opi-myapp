@@ -122,7 +122,7 @@ export const TOURS = {
   "#/running": {
     title: "Running Jobs",
     steps: [
-      { title: "Running Jobs: how every job is going", body: "Every job under way, and the ones about to start, in one place: how far along it is against its days, costs against plan, checkpoints and sign-offs (this page takes over Progress Checks), invoices and crew pay, the job's problems, and the customer and crew updates the PM owes.\nThe numbers come from QuickBooks, the schedules and the app." },
+      { title: "Running Jobs: how every job is going", body: "Every job under way, and the ones about to start, in one place: how far along it is against its days, costs against plan, checkpoints and sign-offs (this page took over Progress Checks), invoices and crew pay, the job's problems, and the customer and crew updates the PM owes.\nThe numbers come from QuickBooks, the schedules and the app." },
       { el: "#rjRoot .su-kpis", title: "What needs attention", body: "Jobs running now and starting soon, jobs with costs off plan, sign-offs due, jobs with problems, and customer or crew updates due. Click a tile to show only those jobs." },
       { el: "#rjRoot .su-bar-row .tabs", title: "Views", body: "Running now, starting soon, past their end date, or all. Search and the PM filter sit beside them." },
       { el: "#rjList", title: "The jobs", body: "Pick a job. Its line shows the PM, how far along it is, and chips for what's off." },
@@ -163,20 +163,16 @@ export const TOURS = {
     title: "Ashley's Tracker",
     steps: [
       { title: "Ashley's invoicing tracker", body: "Ashley's invoicing sheet, rebuilt from QuickBooks and the billing schedules: what to invoice next, what's past its send date, what's late to be paid, and retainage held. Accounting uses it every day." },
-      { el: "#atRoot", title: "Tracker or PM schedule", body: "Invoicing is the tracker itself; PM Schedule shows each PM's jobs by week." },
-      { el: "#atBody", title: "Totals and the list", body: "The tiles count projects, what's left to bill, invoices due in 14 days, past their send date, and payments past due; click one to filter. Each row is a project with its next action. Click a project to open its billing." },
+            { el: "#atBody", title: "Totals and the list", body: "The tiles count projects, what's left to bill, invoices due in 14 days, past their send date, and payments past due; click one to filter. Each row is a project with its next action. Click a project to open its billing." },
       { title: "Next", body: "• Every invoice date across jobs, editable → Invoice & Pay Dates\n• Billing problems in one list → Issues (Invoices tab)" },
     ],
   },
   "#/progress": {
-    title: "Progress Checks",
+    title: "Job costs to tag",
     steps: [
-      { title: "Progress Checks", body: "At 25, 50, 75 and 100% of a job's days: are billing, crew pay and costs keeping pace with the work? Each cost type is compared to the job's own plan, not a straight line.\nRunning Jobs now shows all of this per job; this page stays as the full list." },
-      { el: "#prRoot .tabs", title: "Jobs or costs not in QuickBooks yet", body: "Jobs is the checks. The second tab lists receipts and typed costs the app knows about before QuickBooks does." },
-      { el: "#prQ, #prState", title: "Filters", body: "Search, job state (running, upcoming, finished), PM, and only jobs with a sign-off due or off plan." },
-      { el: "#prRoot table", title: "Each job", body: "Time used against invoiced, labor paid and cost spent. Click a job for its cost types and checkpoints." },
-      { title: "Sign-offs", body: "Jobs of $500,000 or more (or switched on) need a sign-off at each checkpoint: Sign off or Hold, with a note. Owners only." },
-      { el: "#prExport", title: "Export", body: "Download the list to Excel." },
+      { title: "Job costs to tag", body: "Costs the app knows about before QuickBooks does, and charges QuickBooks has with no job. Anything here counts toward the job right away and clears by itself when QuickBooks has it, so nothing is counted twice.\nThe 25 / 50 / 75 / 100% progress checks are on Running Jobs." },
+      { el: "#prAdd", title: "Add a cost", body: "A lift booked, a hotel block, a material order: pick the job, the type and the amount. Crews and PMs add receipts with a photo from their portals." },
+      { title: "Charges with no job", body: "Bills and card charges from the last 90 days that look like job costs but have no job in QuickBooks. Pick the job and it counts right away. QuickBooks isn't changed; tag it there too." },
     ],
   },
   "#/issues": {
@@ -198,7 +194,7 @@ export const TOURS = {
       { el: "#coList", title: "The queue", body: "Pick a job. The bar shows its steps done; chips say what's open." },
       { el: "#coDetail [data-fc], #coDetail", title: "Cash forecast", body: "Whether the job's plans still count in the cash forecast. A job that ended on or after Oct 1 counts until it's closed out (a final invoice still to send, crew still to pay). An older one counts only if you include it here, with a note saying why; take it out again any time. Open QuickBooks invoices and bills count either way." },
       { el: "#coDetail", title: "Step cards", body: "The job's money at the top, then its steps by Job, Money in, Money out and Review. Click a step to open what's behind it: the invoices, crew payments, unpaid bills, completion paperwork or cost by category. The next step to do opens by itself." },
-      { title: "Closing out", body: "Most steps tick themselves from QuickBooks and the app. Mark the rest Not needed (with why). Owners sign off the 100% review here (or on Progress Checks). Close out on the margin step closes the job; any step still open is marked Reviewed with your note." },
+      { title: "Closing out", body: "Most steps tick themselves from QuickBooks and the app. Mark the rest Not needed (with why). Owners sign off the 100% review here. Close out on the margin step closes the job; any step still open is marked Reviewed with your note." },
       { el: "#coBulk", title: "Close out many at once", body: "Owners can close out every job in the list shown (for example the older paperwork-only ones) with one note. Each job keeps the note in its history, and Closed → Undo reopens one.", optional: true },
     ],
   },

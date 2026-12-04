@@ -122,12 +122,13 @@ export async function setupPage(routeFn) {
     paintB151();
   }
 
+  // 2026-12-03 (feedback #14): one load (All active, which holds every To do
+  // job; each row says in_todo) serves all four tabs, so every count shows.
   async function load(keepDetail = false) {
     try {
-      const scope = st.view === "all" ? "all" : "todo";
-      const d = await api(`/setup/queue?scope=${scope}`);
-      st.jobs = d.jobs; st.scope = scope; st.meta = d;
-      if (want && !st.jobs.some((j) => j.key === want) && scope === "todo") { st.view = "all"; return load(keepDetail); }
+      const d = await api(`/setup/queue?scope=all`);
+      st.jobs = d.jobs; st.scope = "all"; st.meta = d;
+      if (want && st.view === "todo" && !st.jobs.some((j) => j.key === want && j.in_todo)) st.view = "all";
       const before = st.sel;
       fitSel();
       render(keepDetail && st.sel === before);
@@ -140,12 +141,15 @@ export async function setupPage(routeFn) {
   // a job shows under every stage that still has an open step (not just its first one)
   const openIn = (j, stage) => j.steps.some((x) => x.stage === stage && (x.state === "todo" || x.state === "waiting"));
   const needsAction = (j) => j.flags.some((f) => f.tone === "bad" || f.tone === "warn");
-  function visible() {
+  // To do, Back for re-review and Urgent are To do jobs (in_todo); All active is
+  // every row. Tab counts use the tab, PM and search filters, not the tile.
+  function visible(view = st.view, useKpi = true) {
     const q = st.q.trim().toLowerCase();
     return st.jobs.filter((j) => {
-      if (st.kpi && KPI[st.kpi] && !KPI[st.kpi][1](j)) return false;
-      if (st.view === "action" && !needsAction(j)) return false;
-      if (st.view === "review" && !KPI.review[1](j)) return false;
+      if (useKpi && st.kpi && KPI[st.kpi] && !KPI[st.kpi][1](j)) return false;
+      if (view !== "all" && j.in_todo === false) return false;
+      if (view === "action" && !needsAction(j)) return false;
+      if (view === "review" && !KPI.review[1](j)) return false;
       if (st.pm && !(j.pms || []).includes(st.pm)) return false;
       if (q && !`${j.project_name || ""} ${j.title || ""} ${j.quote_number || ""} ${j.dealer || ""} ${j.customer || ""}`.toLowerCase().includes(q)) return false;
       return true;
@@ -202,8 +206,7 @@ export async function setupPage(routeFn) {
 
   function render(keepDetail) {
     const pms = [...new Set(st.jobs.flatMap((j) => j.pms || []))].sort();
-    const counts = Object.fromEntries(VIEWS.map(([k]) => [k, null]));
-    const prev = st.view; for (const [k] of VIEWS) { st.view = k; counts[k] = (k === "all") === (st.scope === "all") ? visible().length : ""; } st.view = prev;
+    const counts = Object.fromEntries(VIEWS.map(([k]) => [k, visible(k, false).length]));
     const detailEl = keepDetail ? document.getElementById("suDetail") : null;
     root.classList.toggle("su-open", st.open);
     root.innerHTML = `
@@ -226,6 +229,11 @@ export async function setupPage(routeFn) {
   function refreshList() {
     const el = document.getElementById("suList");
     if (el) el.innerHTML = listHtml();
+    // the tab counts follow the search, the PM and any job that just changed
+    root.querySelectorAll(".su-bar-row [data-view]").forEach((b) => {
+      const n = b.querySelector(".tab-n");
+      if (n) n.textContent = visible(b.dataset.view, false).length;
+    });
   }
 
   // ── Detail ───────────────────────────────────────────────────────────────
@@ -887,14 +895,31 @@ export async function setupPage(routeFn) {
             ${dateIn("invoice_date", p.invoice_date, "Send date")}${dateIn("due_date", p.due_date, "Due date")}${dateIn("expected_paid_date", p.expected_paid_date, "Expected paid", "Blank = the due date")}
             <button type="submit" class="pd-btn">Save dates</button></form>` : ""}</td></tr>`;
     }).join("");
-    body.innerHTML = ests.length ? `
+    // 2026-12-03 (feedback #8): QuickBooks is read nightly; say when, and pull
+    // an invoice sent since then on demand
+    const qs = fi.qbo_synced || {};
+    const isAdmin = (getMe()?.user?.role || getMe()?.role) === "admin";
+    const syncLine = `<div class="flex flex-wrap items-center gap-2 mb-2 text-[11px] text-black/55">
+        <span>QuickBooks last read ${qs.at ? `<b class="text-ink-900">${escapeHtml(ago(qs.at))}</b>` : "<b>never</b>"}${qs.last_failed ? ` <span class="text-rose-700">(the last try failed)</span>` : ""}. An invoice sent since then shows after the next read.</span>
+        ${isAdmin ? `<button type="button" class="pd-btn" data-fisync title="Read the latest estimates and invoices from QuickBooks now">Sync now</button>` : `<span>The nightly read runs at 3 AM.</span>`}</div>`;
+    body.innerHTML = syncLine + (ests.length ? `
       <div class="overflow-x-auto"><table class="w-full text-xs su-table">
         <thead><tr><th class="text-left">Estimate</th><th class="text-left">Invoice</th><th class="text-right">Amount</th><th class="text-left">Sent</th><th class="text-left">Due</th><th class="text-left">Expected paid</th><th class="text-left">Terms</th><th class="text-left">Status</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
       <div class="text-[11px] text-black/45 mt-1">Each accepted estimate's first invoice in QuickBooks. Change orders and small estimates are billed once, at completion, so they need no first invoice unless you say so. For one that does, its Send, Due and Expected paid dates here are the first row of its invoice schedule. Expected paid dates feed Billing &amp; Schedule and Cash Flow.</div>
       ${noteForm(j, "first_invoice", "First invoice not sent yet?")}`
-      : `<div class="text-sm text-black/55">No accepted estimate on the project yet.</div>${noteForm(j, "first_invoice", "First invoice not sent yet?")}`;
+      : `<div class="text-sm text-black/55">No accepted estimate on the project yet.</div>${noteForm(j, "first_invoice", "First invoice not sent yet?")}`);
     wireNoteForm(j, body);
+    body.querySelector("[data-fisync]")?.addEventListener("click", async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = "Reading QuickBooks…";
+      try {
+        await api("/qbo/sync/transactions", { method: "POST" });
+        delete st.cache[`draft:${j.key}`];
+        await reloadJob(j.key);
+        toast("QuickBooks read.");
+        bodyFirstInvoice(D?.j || j, body);
+      } catch (er) { b.disabled = false; b.textContent = "Sync now"; toast(`Couldn't sync: ${er?.message || er}`); }
+    });
     const after = async (msg) => { toast(msg); await reloadJob(j.key); };
     body.querySelectorAll("[data-invexp]").forEach((inp) => inp.addEventListener("change", async () => {
       try {
@@ -971,12 +996,15 @@ export async function setupPage(routeFn) {
     if (!slot) return;
     if (!j.project_internal_id) { slot.innerHTML = `<div class="text-xs text-black/50">Opens once the project is in QuickBooks.</div>`; return; }
     slot.classList.add("su-embed");
-    mountAssignmentPanel(slot, j.project_internal_id, () => onAssignChange(j), { show, intro });
+    slot._apPart = { show, intro };     // so another card's change can remount it (#18)
+    mountAssignmentPanel(slot, j.project_internal_id, () => onAssignChange(j, show), { show, intro });
   }
-  function onAssignChange(j) {
+  function onAssignChange(j, from = []) {
     clearTimeout(st.assignTimer);
+    st.assignFrom = new Set([...(st.assignFrom || []), ...from]);
     st.assignTimer = setTimeout(async () => {
       const before = D?.j;
+      const changed = st.assignFrom; st.assignFrom = null;
       // 2026-12-02 (feedback #9): the "why did it move?" form shows straight
       // away, right under the dates just edited. Loading it records the change
       // on the server, so it goes first and the job row below already counts it.
@@ -992,6 +1020,24 @@ export async function setupPage(routeFn) {
         if (av && fresh.start) mountAvail(fresh, av.closest(".sc"));
         const pm = document.querySelector('#suDetail .sc[data-sc="pm"] [data-pms]');
         if (pm) { st.cache.pms = null; mountAvail(fresh, pm.closest(".sc")); }
+        // 2026-12-03 (feedback #18): the other cards' editors (dates, PM, crew,
+        // details) are separate copies: redraw them so a package or date range
+        // added in one shows in the rest. The card that changed redraws itself.
+        document.querySelectorAll("#suDetail .sc [data-part].su-embed").forEach((slot) => {
+          const p = slot._apPart;
+          if (!p || p.show.some((k) => changed.has(k))) return;
+          mountPart(fresh, slot, p.show, p.intro);
+        });
+        // Schedules are built from the packages' dates: rebuild the open ones
+        // after a dates / package change, or once the job first has dates.
+        const datesMoved = changed.has("dates") || (!!fresh.start !== !!before?.start)
+          || fresh.start !== before?.start || fresh.end !== before?.end;
+        if (datesMoved) {
+          for (const key of SCHED_STEPS) {
+            const body = document.querySelector(`#suDetail .sc[data-sc="${key}"] > .sc-body`);
+            if (body && body.querySelector("[data-billing-slot]")) bodySchedule(fresh, body, key);
+          }
+        }
       }
     }, 600);
   }
@@ -1096,24 +1142,49 @@ export async function setupPage(routeFn) {
     el.dataset.loaded = "1";
     const rlabel = Object.fromEntries(reasons);
     const coTxt = { yes: "change order needed", no: "no change order", sent: "change order already sent" };
-    el.innerHTML = `
-      ${open.length ? `<div class="su-warn"><b>${open.length} date change${open.length === 1 ? "" : "s"} to answer.</b> Why did it move, and is a change order needed? Saving the last answer clears this step.</div>
-        <div class="grid gap-2 mt-2">${open.map((c) => `<form class="su-sub grid gap-2" data-answer="${c.id}">
-          <div class="text-sm"><b>${escapeHtml(c.summary)}</b> <span class="text-black/50 text-xs">· ${escapeHtml(c.source === "job_schedule" ? "from the Job Schedule" : c.changed_by || "")} ${day(c.changed_at)}</span></div>
-          <div class="flex flex-wrap gap-2 items-end">
+    const who = (c) => escapeHtml(c.source === "job_schedule" ? "from the Job Schedule" : shortWho(c.changed_by || ""));
+    const fields = (btn) => `<div class="flex flex-wrap gap-2 items-end">
             <label class="text-xs grid gap-1"><span class="text-black/55">Why did it move?</span><select name="reason" class="input text-sm" required><option value="">Pick one…</option>${reasons.filter(([k]) => k !== "on_hold").map(([k, l]) => `<option value="${k}">${escapeHtml(l)}</option>`).join("")}</select></label>
             <label class="text-xs grid gap-1"><span class="text-black/55">Change order needed?</span><select name="co" class="input text-sm" required><option value="">Pick one…</option><option value="no">No</option><option value="yes">Yes (opens a to-do)</option><option value="sent">Already sent</option></select></label>
             <label class="text-xs grid gap-1" style="flex:1;min-width:180px"><span class="text-black/55">Note</span><input name="note" class="input text-sm" placeholder="What happened"></label>
-            <button class="btn-primary text-sm" type="submit">Save</button>
-          </div></form>`).join("")}</div>` : ""}
+            <button class="btn-primary text-sm" type="submit">${btn}</button>
+          </div>`;
+    // 2026-12-03 (feedback #16): two or more open: answer them all at once (the
+    // ticked ones), or still one at a time below
+    const many = open.length >= 2;
+    el.innerHTML = `
+      ${open.length ? `<div class="su-warn"><b>${open.length} date change${open.length === 1 ? "" : "s"} to answer.</b> Why did it move, and is a change order needed? Saving the last answer clears this step.</div>
+        ${many ? `<form class="su-sub grid gap-2 mt-2" data-answerall>
+          <h4 class="font-bold text-sm">Answer all ${open.length} the same way</h4>
+          <div class="grid gap-1">${open.map((c) => `<label class="inline-flex items-start gap-2 text-sm"><input type="checkbox" class="mt-1" data-pick value="${c.id}" checked>
+            <span><b>${escapeHtml(c.summary)}</b> <span class="text-black/50 text-xs">· ${who(c)} ${day(c.changed_at)}</span></span></label>`).join("")}</div>
+          ${fields("Save for the ticked ones")}</form>` : ""}
+        ${many ? `<details class="mt-2"><summary class="text-xs font-semibold text-black/60 cursor-pointer">Or answer them one at a time</summary>` : ""}
+        <div class="grid gap-2 mt-2">${open.map((c) => `<form class="su-sub grid gap-2" data-answer="${c.id}">
+          <div class="text-sm"><b>${escapeHtml(c.summary)}</b> <span class="text-black/50 text-xs">· ${who(c)} ${day(c.changed_at)}</span></div>
+          ${fields("Save")}</form>`).join("")}</div>${many ? "</details>" : ""}` : ""}
       ${done.length ? `<details class="mt-2"${open.length ? "" : " open"}><summary class="text-xs font-semibold text-black/60 cursor-pointer">Date history (${done.length})</summary>
         <div class="overflow-x-auto mt-1"><table class="w-full text-xs su-table"><thead><tr><th class="text-left">When</th><th class="text-left">Change</th><th class="text-left">Why</th><th class="text-left">By</th></tr></thead>
         <tbody>${done.map((c) => `<tr><td>${day(c.changed_at)}</td><td>${escapeHtml(c.summary)}</td><td>${escapeHtml([rlabel[c.reason_code] || c.reason_code, coTxt[c.co_needed], c.note].filter(Boolean).join(" · "))}</td><td class="text-black/55">${escapeHtml(c.source === "job_schedule" ? "Job Schedule" : c.changed_by || "")}</td></tr>`).join("")}</tbody></table></div></details>` : (open.length ? "" : `<div class="text-xs text-black/45">No date changes since setup.</div>`)}`;
     if (fresh) {   // a change just made: bring its form into view and start on "why"
-      const f = el.querySelector(`[data-answer="${fresh.id}"]`);
+      const f = el.querySelector("[data-answerall]") || el.querySelector(`[data-answer="${fresh.id}"]`);
       f?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       f?.querySelector("select")?.focus({ preventScroll: true });
     }
+    el.querySelector("[data-answerall]")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const f = ev.currentTarget, fd = new FormData(f);
+      const ids = [...f.querySelectorAll("[data-pick]:checked")].map((x) => Number(x.value));
+      if (!ids.length) { toast("Tick at least one date change."); return; }
+      const btn = f.querySelector("button[type=submit]");
+      btn.disabled = true;
+      try {
+        await api(`/setup/job/${encodeURIComponent(j.key)}/date-changes/answer`, { method: "POST",
+          body: JSON.stringify({ ids, reason_code: fd.get("reason"), co_needed: fd.get("co"), note: fd.get("note") || null }) });
+        await reloadJob(j.key);
+        loadDateChanges(D?.j || j, el);
+      } catch (e) { btn.disabled = false; toast(`Couldn't save: ${e?.message || e}`); }
+    });
     el.querySelectorAll("[data-answer]").forEach((f) => f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const fd = new FormData(f);
@@ -1374,7 +1445,7 @@ export async function setupPage(routeFn) {
     const v = e.target.closest("[data-view]");
     if (v && root.contains(v) && !v.closest("#suDetail")) {
       st.view = v.dataset.view; st.kpi = null; st.open = false; remember();
-      if ((st.view === "all") !== (st.scope === "all")) { root.querySelector("#suList").innerHTML = `<div class="p-4 text-sm text-black/45">Loading…</div>`; load(); } else { fitSel(); render(); }
+      fitSel(); render();
       return;
     }
     const job = e.target.closest(".su-job");

@@ -69,7 +69,10 @@ def ensure_all(conn, eids=None, backfill=False):
         INSERT INTO project_estimate_phase (entity_id, estimate_qbo_id, phase_id, confirmed)
         SELECT t.customer_qbo_id, t.qbo_id,
                (SELECT ph.id FROM project_phases ph WHERE ph.entity_id = t.customer_qbo_id ORDER BY ph.seq DESC, ph.id DESC LIMIT 1),
-               :cf
+               -- 2026-12-03 (feedback #34/#35): a project's first estimates are its
+               -- setup, not a new arrival: placed (confirmed) straight away
+               CASE WHEN :cf = 1 OR NOT EXISTS (SELECT 1 FROM project_estimate_phase x
+                                                WHERE x.entity_id = t.customer_qbo_id) THEN 1 ELSE 0 END
         FROM (SELECT DISTINCT customer_qbo_id, qbo_id FROM qbo_transactions
               WHERE entity_type = 'Estimate' AND customer_qbo_id IS NOT NULL {_flt('customer_qbo_id', eids)}) t
         WHERE EXISTS (SELECT 1 FROM project_phases ph WHERE ph.entity_id = t.customer_qbo_id)
@@ -93,6 +96,31 @@ def ensure_all(conn, eids=None, backfill=False):
         WHERE ep.pm_id IS NULL {_flt('ep.entity_id', eids)}""", *names), p)
     if backfill:
         conn.execute(_x(f"UPDATE project_estimate_phase SET confirmed = 1 WHERE confirmed = 0 {_flt('entity_id', eids)}", *names), p)
+
+
+def ensure_lines(conn, eids):
+    """2026-12-03 (feedback #30): a QuickBooks project linked to a won job gets its
+    projects row and one undated line as soon as Project Setup sees it, so it has
+    package 1 and the PM can be picked per estimate before there are dates.
+    Only the given projects (Setup's), only those with no line at all. Idempotent.
+    Returns the qbo_ids it set up."""
+    eids = [str(e) for e in eids if e]
+    if not eids:
+        return []
+    from app.projects.service import ensure_project_row_for_qbo_customer
+    bare = conn.execute(_x("""
+        SELECT qc.id, qc.qbo_id FROM qbo_customers qc
+        WHERE qc.is_project = 1 AND qc.qbo_id IN :eids
+          AND NOT EXISTS (SELECT 1 FROM projects pr JOIN project_schedule_items s ON s.project_id = pr.id
+                          WHERE pr.qbo_customer_id = qc.id)""", "eids"), {"eids": eids}).all()
+    for cid, qid in bare:
+        pid = ensure_project_row_for_qbo_customer(conn, int(cid))
+        conn.execute(text("""INSERT INTO project_schedule_items (project_id, status, is_extra_row, sort_order)
+                             SELECT :p, 'not_started', 0, 1 FROM DUAL
+                             WHERE NOT EXISTS (SELECT 1 FROM project_schedule_items WHERE project_id = :p)"""), {"p": pid})
+    if bare:
+        ensure_all(conn, [q for _c, q in bare])
+    return [str(q) for _c, q in bare]
 
 
 def _missing(conn, eids, names, p):
@@ -237,9 +265,12 @@ def bundle(conn, eid):
     props = []
     try:     # the Job Schedule sheet's would-be changes (reference only, 0110)
         import json
-        for r in conn.execute(text("""SELECT g.id, g.schedule_item_id, g.job, g.visit_first, g.visit_last, g.changes
-                                       FROM gsync_schedule_proposals g JOIN qbo_customers qc ON qc.id = g.qbo_customer_id
-                                       WHERE qc.qbo_id = :e ORDER BY g.visit_first"""), {"e": eid}).mappings().all():
+        from app.gsync.schedule_import import live_proposals
+        rows = [dict(r) for r in conn.execute(text("""
+            SELECT g.id, g.qbo_customer_id, g.schedule_item_id, g.job, g.visit_first, g.visit_last, g.changes
+            FROM gsync_schedule_proposals g JOIN qbo_customers qc ON qc.id = g.qbo_customer_id
+            WHERE qc.qbo_id = :e ORDER BY g.visit_first"""), {"e": eid}).mappings().all()]
+        for r in live_proposals(conn, rows):     # 2026-12-03: not the ones the app already matches
             ch = r["changes"]
             props.append({"id": r["id"], "schedule_item_id": r["schedule_item_id"], "job": r["job"],
                           "visit": [_iso(r["visit_first"]), _iso(r["visit_last"])],

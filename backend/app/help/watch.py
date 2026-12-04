@@ -8,10 +8,16 @@ about into notifications (notify.py), once each:
   audit_log                       invoice schedule edits, crew-pay edits, change
                                   orders, closeout and crew-pay decisions
 
-Who hears (2026-11-12): the project's PMs (users linked to a PM) and every
-office user (page.assignment) by default; anyone can switch a kind off in their
-notification settings, or "Change alerts for every project" off to hear only
-about their own projects. Never the person who made the change.
+Who hears (2026-12-03): the project's PMs (users linked to a PM), plus anyone
+who switched on "Alerts for every project" in their notification settings
+(opt-in: it was on for every office user, and with everyone an admin that was
+13 people per edit, ~4,000 alerts on 12/3). Never the person who made the change.
+
+What isn't announced: a value set for the first time (none → something: that's
+setting the job up, not a change) goes to the job's PMs only, so a PM hears
+they've been put on a job, but the every-project watchers don't. Invoice and
+crew-pay schedule edits go to the watchers only (office work, not the PM's).
+The bell groups whatever arrives by project (help/routes.py).
 
 Each run also (setup/reviews.py) turns the same changes into re-review items on
 Project Setup, alerts everyone when a project goes back to setup (setup.review),
@@ -32,7 +38,7 @@ from sqlalchemy import bindparam, text
 from app.db import engine
 from .notify import notify
 
-WATCH_ALL = "watch.all_projects"   # notification_prefs kind: on by default for office users; in_app=0 = only my projects
+WATCH_ALL = "watch.all_projects"   # notification_prefs kind: opt-in (in_app=1 = alerts for every project)
 _last = {"at": 0.0}
 MIN_GAP = 60
 
@@ -109,12 +115,14 @@ def _schedule_history(conn, owners, start):
             old, new = pair
             if f == "status" and new not in ("completed", "on_hold", "canceled"):
                 continue   # not_started -> in_progress happens every day; not news
-            g = groups.setdefault((e, kind), {"name": name, "lines": [], "ids": [], "by": set()})
+            g = groups.setdefault((e, kind), {"name": name, "lines": [], "ids": [], "by": set(), "change": False})
             line = f"{FIELD_LABEL.get(f, f)}: {_fmt(old)} → {_fmt(new)}"
             if line not in g["lines"]:
                 g["lines"].append(line)
             g["ids"].append(r["id"])
             g["by"].add(r["by_uid"])
+            if _fmt(old) != "none":
+                g["change"] = True     # something that was set moved (not first-time setup)
     sent = 0
     for (e, kind), g in groups.items():
         pm_ids = people.get(e, (g["name"], []))[1]
@@ -122,7 +130,7 @@ def _schedule_history(conn, owners, start):
         if any(l.startswith("Status: ") and l.endswith("completed") for l in g["lines"]):
             label = "Job marked complete"
         who = "the Job Schedule (nightly import)" if g["by"] == {None} else "the app"
-        rcpt = [u for u in set(pm_ids) | set(owners) if u not in g["by"]]
+        rcpt = [u for u in set(pm_ids) | (set(owners) if g["change"] else set()) if u not in g["by"]]
         sent += notify(rcpt, kind, f"{label}: {g['name']}", body="\n".join(g["lines"][:12]) + f"\nChanged in {who}.",
                        link=f"#/entity/project/{e}", subject=e, dedupe_key=f"{kind}:h{g['ids'][0]}-{g['ids'][-1]}")
     return rows[-1]["id"], sent
@@ -164,9 +172,13 @@ def _audit(conn, owners, start):
             what = "Change order " + ("added" if "create" in r["action"] else "updated")
             if d.get("amount") is not None:
                 lines.append(f"Amount: ${float(d['amount']):,.0f}")
+        if kind == "change.billing" and r["action"] in ("crew_payment.update", "billing.milestone_update") \
+                and ch and all(_fmt(v[0]) == "none" for v in ch.values() if isinstance(v, list) and len(v) == 2):
+            continue   # dates filled in for the first time: setting the schedule up, not a change
         if r["target_label"]:
             lines.insert(0, str(r["target_label"]))
-        rcpt = [u for u in set(pm_ids) | set(owners) if u != r["actor_user_id"]]
+        pool = set(owners) if kind == "change.billing" else set(pm_ids) | set(owners)
+        rcpt = [u for u in pool if u != r["actor_user_id"]]
         tab = "changeorders" if kind == "change.order" else "billing"
         sent += notify(rcpt, kind, f"{what}: {name}", body="\n".join(lines) + f"\nBy {r['actor_email'] or 'the app'}.",
                        link=f"#/entity/project/{e}?tab={tab}", subject=e, dedupe_key=f"{kind}:a{r['id']}")
@@ -174,13 +186,13 @@ def _audit(conn, owners, start):
 
 
 def office_users():
-    """Every active office user (page.assignment), minus those who switched
-    "Change alerts for every project" off."""
+    """Office users (page.assignment) who switched on "Alerts for every project"
+    (opt-in since 2026-12-03)."""
     from .notify import users_with_capability
     with engine.connect() as conn:
-        off = {r[0] for r in conn.execute(text(
-            "SELECT user_id FROM notification_prefs WHERE kind = :k AND in_app = 0"), {"k": WATCH_ALL}).all()}
-    return [u for u in users_with_capability("page.assignment") if u not in off]
+        on = {r[0] for r in conn.execute(text(
+            "SELECT user_id FROM notification_prefs WHERE kind = :k AND in_app = 1"), {"k": WATCH_ALL}).all()}
+    return [u for u in users_with_capability("page.assignment") if u in on]
 
 
 def _setup_reviews(office):
@@ -234,6 +246,11 @@ def run(force=False):
                 conn.execute(text("UPDATE notification_watermark SET last_id = :v WHERE name = 'schedule_history'"), {"v": h_last})
                 conn.execute(text("UPDATE notification_watermark SET last_id = :v WHERE name = 'audit_log'"), {"v": a_last})
             sent = n1 + n2 + _setup_reviews(owners)
+            try:   # crew Daily Update deadline reminders (pm/reminders.py), at most every 5 minutes
+                from app.pm import reminders
+                sent += reminders.run()
+            except Exception:
+                pass
         finally:
             lockc.execute(text("SELECT RELEASE_LOCK('opi_change_watch')"))
     return sent

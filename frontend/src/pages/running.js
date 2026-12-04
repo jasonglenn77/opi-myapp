@@ -8,9 +8,9 @@
 //           progress bars), then step cards that open in place:
 //             Progress & costs   costs vs plan, checkpoints & sign-offs, schedules
 //             Problems           the job's open items from Issues, by area
-//             Customer & crew updates   Leo's Project Lifecycle emails, filled in
-//                                       from the job; "Open in email" hands them to
-//                                       the PM's email app, "Mark sent" records them
+//             Customer & crew updates   where Leo's Project Lifecycle emails stand
+//                                       (read-only: the PM writes and records them on
+//                                       the PM Portal's Lifecycle tab, 2026-12-03)
 //
 // Backend: backend/app/running/routes.py (+ app/progress for the numbers).
 import { api } from "../api.js";
@@ -125,7 +125,7 @@ export async function runningPage(routeFn) {
         <div class="card su-list" id="rjList">${listHtml()}</div>
         <div id="rjDetail" class="q-detail"></div>
       </div>
-      <div class="text-xs text-white/50 mt-3">Bars: Time = share of the job's days gone; Billed = invoiced ÷ contract; Cost = known cost ÷ cost budget. The thin line marks where time is: a bar well past it (cost) or well short of it (billing) is worth a look. The old Progress Checks page is still under <a class="underline" href="#/progress">Progress Checks</a>.</div>`;
+      <div class="text-xs text-white/50 mt-3">Bars: Time = share of the job's days gone; Billed = invoiced ÷ contract; Cost = known cost ÷ cost budget. The thin line marks where time is: a bar well past it (cost) or well short of it (billing) is worth a look. Costs not in QuickBooks yet, and charges with no job, are on <a class="underline" href="#/progress">Job costs to tag</a>.</div>`;
     bind();
     renderDetail();
   }
@@ -225,7 +225,7 @@ export async function runningPage(routeFn) {
         <div class="text-xs text-black/55 mt-1">This job's open items from Issues. Fix each one on the page it comes from (the link on each item).</div>
         <div class="grid gap-2 mt-2">${probCards.map(stepCardHtml).join("") || `<div class="text-sm text-black/55">Nothing open.</div>`}</div></section>
       <section class="card p-4 su-sec"><div class="su-h">Customer &amp; crew updates</div>
-        <div class="text-xs text-black/55 mt-1">The PM's emails from kickoff to completion, filled in from the job. "Open in email" starts it in your email app (attach files there); "Mark sent" records it here. The app can't send email or texts itself yet.</div>
+        <div class="text-xs text-black/55 mt-1">Where the PM's emails stand, from kickoff to completion. The PM writes and records them on the job's Lifecycle tab in the PM Portal.</div>
         <div class="grid gap-2 mt-2">${updCards.map(stepCardHtml).join("")}</div></section>`;
 
     box.querySelector("[data-back]").addEventListener("click", () => { st.open = false; root.classList.remove("su-open"); });
@@ -256,7 +256,7 @@ export async function runningPage(routeFn) {
     if (key === "checkpoints") return checkpointsBody(j, d, body);
     if (key === "billing") { body.innerHTML = `<div class="text-xs text-black/55 mb-2">The same panel as the project's Billing tab: change a date or amount here and every page follows.</div><div class="su-embed"></div>`; mountBillingPanel(body.lastElementChild, j.id); return; }
     if (key.startsWith("p:")) return problemsBody(d.problems.filter((i) => i.area === key.slice(2)), body);
-    if (key.startsWith("u:")) return updateBody(key.slice(2), d, body, row);
+    if (key.startsWith("u:")) return updateBody(key.slice(2), d, body);
     body.innerHTML = "";
   }
 
@@ -310,66 +310,13 @@ export async function runningPage(routeFn) {
         ${i.link ? `<a class="pd-btn" href="${esc(i.link)}">${esc(i.source || "Open")}</a>` : ""}</div></div>`).join("")}</div>`;
   }
 
-  function updateBody(kind, d, body, row) {
+  function updateBody(kind, d, body) {
     const u = d.updates.find((x) => x.key === kind);
-    const t = d.templates[kind];
     const hist = d.history.filter((h) => h.kind === kind);
-    const isText = kind === "client_thread" || kind === "crew_thread";
-    const histHtml = hist.length ? `<details class="mt-2"${kind === "daily" ? "" : ""}><summary class="text-xs font-semibold text-black/60 cursor-pointer">${hist.length} recorded</summary>
-      <div class="grid gap-1 mt-1">${hist.map((h) => `<div class="text-xs text-black/60 flex flex-wrap gap-2 items-center"><span>${h.status === "sent" ? "Sent" : "Not needed"} ${esc(h.at.slice(0, 16))} by ${esc(h.by_email || "")}${h.subject ? ` · ${esc(h.subject)}` : ""}${h.note ? ` · ${esc(h.note)}` : ""}</span><button class="su-linkbtn" data-undo="${h.id}">Undo</button></div>`).join("")}</div></details>` : "";
-    if (isText) {
-      body.innerHTML = `<div class="text-xs text-black/55">Group texts with the ${kind === "client_thread" ? "customer" : "crew"} aren't in the app yet (that needs a texting service OPI hasn't picked). Start the group text on your phone, then record it here.</div>
-        <div class="flex flex-wrap gap-2 mt-2"><button class="btn-primary text-sm" data-rec="sent">Mark started</button><button class="pd-btn" data-rec="not_needed">Not needed</button></div>${histHtml}`;
-    } else {
-      body.innerHTML = `
-        ${kind === "daily" && t.from_last ? `<div class="text-xs text-sky-800 mb-1">Started from your last update: change what's new and send.</div>` : ""}
-        <div class="grid gap-2">
-          <label class="text-xs grid gap-1"><span class="text-black/55">To</span><input class="input text-sm" data-f="to" value="${esc(t.to || "")}" placeholder="${kind === "crew_kickoff" ? "Crew boss email" : "Customer email (no contact email on the pipeline row)"}"></label>
-          <label class="text-xs grid gap-1"><span class="text-black/55">Subject</span><input class="input text-sm" data-f="subject" value="${esc(t.subject)}"></label>
-          <label class="text-xs grid gap-1"><span class="text-black/55">Email</span><textarea class="input text-sm rj-mail" rows="${kind === "daily" ? 16 : 11}" data-f="body">${esc(t.body)}</textarea></label>
-          ${t.attach ? `<div class="text-xs text-amber-800">Attach in your email app: ${esc(t.attach)}${d.folders.kickoff ? ` (<a class="underline" href="${esc(d.folders.kickoff)}" target="_blank" rel="noopener">Kickoff folder</a>)` : ""}.</div>` : ""}
-          <div class="flex flex-wrap gap-2 items-center">
-            <button class="pd-btn" data-mailto>Open in email</button><button class="pd-btn" data-copy>Copy email</button>
-            <button class="btn-primary text-sm" data-rec="sent">Mark sent</button>${kind === "daily" ? "" : `<button class="pd-btn" data-rec="not_needed">Not needed</button>`}
-            <span class="text-xs text-black/45">${esc(u?.detail || "")}</span>
-          </div>
-        </div>${histHtml}`;
-    }
-    const val = (f) => body.querySelector(`[data-f="${f}"]`)?.value || "";
-    body.querySelector("[data-mailto]")?.addEventListener("click", () => {
-      location.href = `mailto:${encodeURIComponent(val("to")).replace(/%40/g, "@").replace(/%2C/g, ",")}?subject=${encodeURIComponent(val("subject"))}&body=${encodeURIComponent(val("body"))}`;
-    });
-    body.querySelector("[data-copy]")?.addEventListener("click", async (e) => {
-      const txt = `Subject: ${val("subject")}\n\n${val("body")}`;
-      try { await navigator.clipboard.writeText(txt); e.target.textContent = "Copied"; setTimeout(() => { e.target.textContent = "Copy email"; }, 1200); } catch (_) { alert(txt); }
-    });
-    body.querySelectorAll("[data-rec]").forEach((b) => b.addEventListener("click", async () => {
-      let note = null;
-      if (b.dataset.rec === "not_needed") { note = prompt("Why isn't it needed? (kept with the job)"); if (note === null) return; }
-      b.disabled = true;
-      try {
-        await api(`/running/job/${encodeURIComponent(d.job.id)}/comms`, { method: "POST", body: JSON.stringify({ kind, status: b.dataset.rec, to: val("to"), subject: val("subject"), body: val("body"), note }) });
-        await reloadOne(row.id);
-      } catch (er) { b.disabled = false; alert(`Couldn't save: ${er?.message || er}`); }
-    }));
-    body.querySelectorAll("[data-undo]").forEach((b) => b.addEventListener("click", async () => {
-      if (!confirm("Remove this record?")) return;
-      try { await api(`/running/comms/${b.dataset.undo}`, { method: "DELETE" }); await reloadOne(row.id); }
-      catch (er) { alert(`Couldn't undo: ${er?.message || er}`); }
-    }));
-  }
-
-  // after recording an update: refresh the list row and the job, keep the place
-  async function reloadOne(id) {
-    const y = window.scrollY;
-    try {
-      const d = await api("/running");
-      st.jobs = d.jobs; st.meta = d;
-      root.querySelector("#rjList").innerHTML = listHtml(); bindList();
-      root.querySelector("[data-kpi]") && root.querySelectorAll(".su-kpis")[0].replaceWith(Object.assign(document.createElement("div"), { innerHTML: kpis() }).firstElementChild);
-      root.querySelectorAll("[data-kpi]").forEach((b) => b.addEventListener("click", () => { st.kpi = st.kpi === b.dataset.kpi ? null : b.dataset.kpi; render(); }));
-    } catch (_) { /* list catches up on next load */ }
-    if (st.sel === id) { await renderDetail(); window.scrollTo(0, y); }
+    body.innerHTML = `
+      <div class="text-sm">${esc(u?.detail || "")}</div>
+      ${hist.length ? `<div class="grid gap-1 mt-2">${hist.map((h) => `<div class="text-xs text-black/60">${h.status === "sent" ? "Sent" : "Not needed"} ${esc(h.at.slice(0, 16))} by ${esc(h.by_email || "")}${h.subject ? ` · ${esc(h.subject)}` : ""}${h.note ? ` · ${esc(h.note)}` : ""}</div>`).join("")}</div>` : `<div class="text-xs text-black/50 mt-1">Nothing recorded yet.</div>`}
+      <div class="mt-2"><a class="pd-btn" href="#/pm/project/${encodeURIComponent(d.job.id)}">Open the job's Lifecycle in the PM Portal</a></div>`;
   }
 
   load();

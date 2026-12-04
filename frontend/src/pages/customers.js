@@ -16,7 +16,6 @@ const FUNNEL = (a) => `<svg class="size-3.5 ${a ? "text-blue-600" : "text-black/
 const CHEV = `<svg class="size-4 transition-transform" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 6l6 6-6 6"/></svg>`;
 const CO_STATUS = { approved: "bg-emerald-100 text-emerald-700", pending: "bg-amber-100 text-amber-800", rejected: "bg-red-100 text-red-700", open: "bg-sky-100 text-sky-700" };
 const AVENUES = [
-  { key: "pipeline", label: "Pipeline", hint: "open & declined bids (not yet won)" },
   { key: "project",  label: "Projects", hint: "won → PO" },
   { key: "job",      label: "Jobs",     hint: "legacy" },
 ];
@@ -117,7 +116,7 @@ export async function customersPage(routeFn) {
   ];
   const dispVal = (r, key) => key === "type" ? r.type : key === "status" ? (r.status || "—") : (r[key] || "");
   const multiOptions = (key) => {
-    if (key === "type") return ["pipeline", "project", "job"];
+    if (key === "type") return ["project", "job"];
     const set = new Set(); entities.forEach(r => { const v = dispVal(r, key); if (v) set.add(v); });
     return [...set].sort();
   };
@@ -252,11 +251,16 @@ export async function customersPage(routeFn) {
           <div class="flex items-center justify-between gap-2"><div class="font-extrabold text-ink-900 truncate">${escapeHtml(c.name)}</div>
             <span class="inline-flex text-black/35 shrink-0 ${open ? "rotate-90" : ""}" style="transition:transform .12s">${CHEV}</span></div>
           <div class="text-[11px] text-black/50 mt-0.5 tabular-nums">${money(c.invoiced)} invoiced${c.pipeline_value > 0 ? ` · ${money(c.pipeline_value)} pipeline` : ""}${c.open_ar > 0 ? ` · <span class="text-amber-700 font-semibold">${money(c.open_ar)} AR</span>` : ""}</div>
-          <div class="mt-2 space-y-1">${avRow("pipeline", "Pipeline")}${avRow("project", "Projects")}${avRow("job", "Jobs")}</div></div>
+          <div class="mt-2 space-y-1">${avRow("project", "Projects")}${avRow("job", "Jobs")}
+            ${c.pipeline_count ? `<a class="flex items-center gap-2 text-[11px] hover:underline" href="#/pipeline?q=${encodeURIComponent(c.name)}" data-pipelink>
+              <span class="inline-block w-2 h-2 rounded-full ${AV_DOT.pipeline}"></span><span class="font-semibold text-ink-900 w-14 shrink-0">Pipeline</span>
+              <span class="font-bold tabular-nums text-ink-900 w-7 shrink-0">${c.pipeline_count}</span>
+              <span class="text-blue-700 font-semibold">open quote${c.pipeline_count === 1 ? "" : "s"} · ${money(c.pipeline_value)} →</span></a>` : ""}</div></div>
         ${detail}</div>`;
     }).join("");
     el.innerHTML = order.length ? `<div class="grid gap-3 items-start" style="grid-template-columns:repeat(auto-fill,minmax(370px,1fr))">${cards}</div>`
       : `<div class="py-10 text-center text-black/40 text-sm">No customers match.</div>`;
+    el.querySelectorAll("[data-pipelink]").forEach(a => a.addEventListener("click", (e) => e.stopPropagation()));
     el.querySelectorAll("[data-cust]").forEach(d => d.addEventListener("click", () => {
       const id = d.dataset.cust; expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderRows();
     }));
@@ -281,7 +285,7 @@ export async function customersPage(routeFn) {
       const on = key === "" ? sel.length === 0 : sel.includes(key);
       return `<button data-avchip="${key}" class="rounded-full px-2.5 py-1 text-[11px] font-semibold border ${on ? "bg-ink-900 text-white border-ink-900" : "border-black/15 text-black/60 hover:bg-black/5"}">${label}</button>`;
     };
-    el.innerHTML = chip("", "All") + chip("pipeline", "Pipeline") + chip("project", "Projects") + chip("job", "Jobs");
+    el.innerHTML = chip("", "All") + chip("project", "Projects") + chip("job", "Jobs");
     el.querySelectorAll("[data-avchip]").forEach(b => b.addEventListener("click", () => {
       const k = b.getAttribute("data-avchip");
       filters.type = k ? [k] : [];

@@ -56,12 +56,18 @@ def _val(v):
 
 
 def _quote(v):
+    """A Quote # cell -> the quote number, or None. Quote numbers start with a
+    digit (8219, 4456.1): anything else is the header ("Quote #") or a note, e.g.
+    the header shifting down when a row is inserted above it (2026-12-03 the
+    mirror turned the header into a "Quote #" opportunity)."""
     if v is None:
         return None
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
     s = str(v).strip()
-    return s or None
+    if not s or not s[0].isdigit():
+        return None
+    return s
 
 
 # ── B151 ─────────────────────────────────────────────────────────────────────

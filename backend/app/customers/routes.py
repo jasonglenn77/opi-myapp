@@ -21,6 +21,12 @@ Accuracy notes (this page's whole point is trustworthy numbers):
     here — they are vendor money-out and live in Cash Flow / Crew Portal.
 
 Read-only; gated by page.customers.
+
+2026-12-02 (page review step 3): quotes are no longer copied in as rows (Pipeline
+owns them; each customer carries its open-quote count and value and the page
+links to Pipeline). Change orders per project follow Project Setup's rule: the
+latest version of each estimate, the first is the contract unless the office set
+its kind on the Change Orders tab, and rejected ones aren't counted.
 """
 from collections import defaultdict
 
@@ -108,16 +114,18 @@ def customers_entities(user=Depends(require_capability(PAGE_CUSTOMERS))):
         # Change orders / pending estimates per project = every QBO Estimate tagged
         # to the project (via line-level project tag), beyond the original contract.
         co_rows = conn.execute(text("""
-            SELECT project_qbo_id, doc_number, txn_date, total_amt AS amount,
-                   JSON_UNQUOTE(JSON_EXTRACT(raw_json,'$.TxnStatus')) AS txn_status
+            SELECT e.project_qbo_id, t.qbo_id, t.doc_number, t.txn_date, t.total_amt AS amount,
+                   JSON_UNQUOTE(JSON_EXTRACT(t.raw_json,'$.TxnStatus')) AS txn_status
             FROM (
-              SELECT DISTINCT sl.project_customer_qbo_id AS project_qbo_id,
-                     t.qbo_id, t.doc_number, t.txn_date, t.total_amt, t.raw_json
+              SELECT sl.project_customer_qbo_id AS project_qbo_id, t.qbo_id, MAX(t.id) AS last_id
               FROM qbo_transactions t
               JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = t.id
               WHERE t.entity_type = 'Estimate' AND sl.project_customer_qbo_id IS NOT NULL
-            ) e
+              GROUP BY sl.project_customer_qbo_id, t.qbo_id
+            ) e JOIN qbo_transactions t ON t.id = e.last_id
         """)).mappings().all()
+        kinds = {str(q): k for q, k in conn.execute(text(
+            "SELECT qbo_estimate_id, kind FROM project_change_orders WHERE qbo_estimate_id IS NOT NULL")).all()}
 
     by_qbo = {c["qbo_id"]: c for c in custs}
     parent_of = {c["qbo_id"]: (c["parent_qbo_id"] or None) for c in custs}
@@ -165,13 +173,15 @@ def customers_entities(user=Depends(require_capability(PAGE_CUSTOMERS))):
         co_by_proj[str(r["project_qbo_id"])].append(r)
     co_summary = {}
     for pq, ests in co_by_proj.items():
-        ests.sort(key=lambda e: str(e["txn_date"] or ""))
-        cos = ests[1:]  # everything beyond the original contract
+        ests.sort(key=lambda e: (str(e["txn_date"] or ""), str(e["doc_number"] or "")))
+        cos = [e for i, e in enumerate(ests)
+               if kinds.get(str(e["qbo_id"]), "original" if i == 0 else "change_order") == "change_order"]
         items = [{"doc": e["doc_number"], "amount": round(float(e["amount"] or 0), 2),
                   "status": _co_status(e["txn_status"]),
                   "date": str(e["txn_date"]) if e["txn_date"] else None} for e in cos]
-        if items:
-            co_summary[pq] = {"items": items, "count": len(items),
+        counted = [i for i in items if i["status"] != "rejected"]
+        if counted:
+            co_summary[pq] = {"items": items, "count": len(counted),
                               "pending": sum(1 for i in items if i["status"] == "pending")}
 
     entities = []
@@ -199,17 +209,6 @@ def customers_entities(user=Depends(require_capability(PAGE_CUSTOMERS))):
                 ent["co_pending"] = co["pending"]
                 ent["change_orders"] = co["items"]
         entities.append(ent)
-    for o in opp_rows:
-        root = root_of(o["customer_qbo_id"])
-        nm = (f"#{o['quote_number']} {o['title'] or ''}").strip() if o["quote_number"] else (o["title"] or "(opportunity)")
-        entities.append({
-            "customer_qbo_id": root, "customer_name": name_of.get(root) or "(unknown)",
-            "avenue": "pipeline", "type": "pipeline", "entity_id": o["opp_id"], "name": nm,
-            "status": o["pipeline_status"] or o["status"] or "open",
-            "value": float(o["value"] or 0), "open_ar": 0.0, "collected": 0.0,
-            "contact_name": o["contact_name"],
-            "last_activity": str(o["last_contact_date"] or o["rfq_received_date"] or o["created_at"] or "") or None,
-        })
 
     # Per-customer rollups for the group-by-customer view. Revenue (invoiced) comes
     # from projects/jobs only — pipeline face value is a separate figure.
@@ -226,6 +225,16 @@ def customers_entities(user=Depends(require_capability(PAGE_CUSTOMERS))):
             r["invoiced"] += e["value"]; r["open_ar"] += e["open_ar"]; r["collected"] += e["collected"]
         if e["last_activity"] and (not r["last_activity"] or e["last_activity"] > r["last_activity"]):
             r["last_activity"] = e["last_activity"]
+    # open quotes per customer (not won, not lost/inactive): a count + value that
+    # links to Pipeline, instead of copying each quote in as a row
+    for o in opp_rows:
+        ps = (o["pipeline_status"] or "").lower()
+        if (o["status"] or "") in ("lost", "declined") or "lost" in ps or "inactive" in ps:
+            continue
+        r = roll[root_of(o["customer_qbo_id"])]
+        r["name"] = r["name"] or name_of.get(root_of(o["customer_qbo_id"])) or "(unknown)"
+        r["pipeline_count"] += 1
+        r["pipeline_value"] += float(o["value"] or 0)
     customers = [{"customer_qbo_id": k, **{kk: (round(vv, 2) if isinstance(vv, float) else vv) for kk, vv in v.items()}}
                  for k, v in roll.items()]
     customers.sort(key=lambda c: c["invoiced"], reverse=True)

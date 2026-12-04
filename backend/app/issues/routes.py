@@ -15,7 +15,7 @@ sign-offs) carry over. One place to see what's wrong; the fix stays where it was
   crew        Contractor Payments open issues                #/crew-payments
   expenses    Job cost over the estimate, by category        #/overview
               + unpaid bills past due (QuickBooks)
-  progress    Progress Checks: money and work not moving     #/progress
+  progress    Running Jobs checks: money and work not moving  #/running
               together, sign-offs due
   schedules   Data Review schedule items (dates vs status)   #/review
   data        Data Review: pipeline, sheets, documents,      #/review
@@ -56,6 +56,16 @@ def _proj(e, tab=None):
     return f"#/entity/project/{e}" + (f"?tab={tab}" if tab else "")
 
 
+def _setup(e):
+    """Change-order follow-ups (schedules to confirm, crew to offer) are done in
+    Project Setup since 11/19 (2026-12-02, page review step 3)."""
+    return f"#/setup?job={e}"
+
+
+def _pct(v):
+    return f"{int(round(v * 100))}%" if v is not None else "n/a"
+
+
 def _tracker(out, today):
     from app.tracker import routes as TR
     for r in TR._build():
@@ -84,11 +94,11 @@ def _tracker(out, today):
                              "Contract not fully billed", entity_id=e, job=name, pm=pm, amount=u["amount"],
                              detail=f"${u['amount']:,.0f} still to bill and {why}", date_=u.get("date"),
                              link=_proj(e, "billing"), source="Ashley's Tracker", category="Unbilled"))
-        if r.get("pending_estimates") and r.get("status") not in ("completed", "canceled"):
+        if r.get("pending_estimates") and r.get("status") not in ("closed", "canceled"):
             n = len(r["pending_estimates"])
             out.append(_item("invoices", f"pending:{e}", "info", f"{n} pending estimate{'s' if n != 1 else ''} on the project",
                              entity_id=e, job=name, pm=pm, detail="A change order or quote that isn't accepted in QuickBooks yet",
-                             link=_proj(e, "changeorders"), source="Ashley's Tracker", category="Pending estimate"))
+                             link="#/change-orders", source="Ashley's Tracker", category="Pending estimate"))
 
 
 def _review(out):
@@ -160,57 +170,28 @@ def _expenses(out, today):
 
 
 def _change_orders(out, today):
-    """Follow-up after a change order: every QuickBooks estimate on a project after
-    the original, accepted in the last CO_DAYS, should be confirmed on the billing
-    schedule and, if it adds crew labor, offered to a crew. Plus customer approvals
-    from the portal that QuickBooks still shows as Pending."""
-    since = today - timedelta(days=CO_DAYS)
-    with engine.connect() as conn:
-        rows = conn.execute(text("""
-            WITH est AS (
-              SELECT t.qbo_id, t.doc_number, t.txn_date, MAX(t.total_amt) amt, sl.project_customer_qbo_id e,
-                     MAX(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus'))) st,
-                     SUM(CASE WHEN sl.item_name LIKE 'Contract Labor%%' THEN COALESCE(sl.cost_amount, sl.amount) ELSE 0 END) labor
-              FROM qbo_transactions t JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = t.id
-              JOIN qbo_customers qc ON qc.qbo_id = sl.project_customer_qbo_id AND qc.is_project = 1
-              WHERE t.entity_type = 'Estimate'
-              GROUP BY t.qbo_id, t.doc_number, t.txn_date, sl.project_customer_qbo_id),
-            ranked AS (SELECT est.*, ROW_NUMBER() OVER (PARTITION BY e ORDER BY txn_date, doc_number) rn FROM est)
-            SELECT r.*, qc.display_name job, b.confirmed,
-                   (SELECT COUNT(*) FROM work_offers w WHERE w.entity_id = r.e AND w.status IN ('sent', 'accepted')
-                      AND w.sent_at >= r.txn_date) offers_after,
-                   (SELECT COUNT(*) FROM work_offers w2 WHERE w2.entity_id = r.e) offers_any
-            FROM ranked r JOIN qbo_customers qc ON qc.qbo_id = r.e
-            LEFT JOIN project_estimate_billing b ON b.entity_id = r.e AND b.estimate_qbo_id = r.qbo_id
-            WHERE r.rn > 1 AND r.st IN ('Accepted', 'Converted', 'Closed') AND r.txn_date >= :since
-        """), {"since": since}).mappings().all()
-        portal = conn.execute(text("""
-            SELECT co.project_qbo_id e, co.qbo_estimate_id q, co.title, co.amount, r.signer_name, r.at, qc.display_name job,
-                   (SELECT JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) FROM qbo_transactions t
-                     WHERE t.entity_type = 'Estimate' AND t.qbo_id = co.qbo_estimate_id ORDER BY t.id DESC LIMIT 1) st
-            FROM change_order_responses r JOIN project_change_orders co ON co.id = r.co_id
-            LEFT JOIN qbo_customers qc ON qc.qbo_id = co.project_qbo_id
-            WHERE r.decision = 'approved' AND co.qbo_estimate_id IS NOT NULL""")).mappings().all()
-    for r in rows:
-        e, doc = str(r["e"]), r["doc_number"]
-        if r["confirmed"] is not None and not r["confirmed"]:
+    """Follow-up after a change order, read from the Change Orders register
+    (coregister.build) so both pages use one rule (2026-12-02): accepted change
+    orders from the last CO_DAYS whose billing schedule isn't confirmed or whose
+    added crew labor isn't offered, and ones the customer approved (portal or
+    app) that QuickBooks still shows as Pending. Fixed in Project Setup."""
+    from app.coregister.routes import build as co_build
+    for r in co_build(CO_DAYS)["rows"]:
+        e, doc = r["entity_id"], r["number"] or r["title"]
+        common = dict(entity_id=e, job=r["project"], pm=r.get("pm") or None, date_=r["date"], source="Change orders")
+        if r.get("accepted") and r["billing_confirmed"] is False:
             out.append(_item("change_orders", f"confirm:{r['qbo_id']}", "warn", f"Change order {doc}: confirm its invoice and crew-pay schedule",
-                             entity_id=e, job=r["job"], amount=r["amt"], category="Schedules to confirm", date_=str(r["txn_date"]),
-                             detail="Accepted in QuickBooks; the billing schedule the app built for it hasn't been confirmed.",
-                             link=_proj(e, "billing"), source="Change orders"))
-        # Offers are recorded in the app since fall 2026: only ask on jobs that use them, or recent change orders.
-        recent = r["txn_date"] and r["txn_date"] >= today - timedelta(days=45)
-        if float(r["labor"] or 0) > 0 and not r["offers_after"] and (r["offers_any"] or recent):
+                             amount=r["amount"], category="Schedules to confirm", link=_setup(e),
+                             detail="Accepted in QuickBooks; the billing schedule the app built for it hasn't been confirmed.", **common))
+        if r.get("accepted") and r["crew_reoffer"] == "to_offer":
             out.append(_item("change_orders", f"offer:{r['qbo_id']}", "warn", f"Change order {doc} adds crew labor: offer it to a crew",
-                             entity_id=e, job=r["job"], amount=r["labor"], category="Crew to re-offer", date_=str(r["txn_date"]),
-                             detail=f"${float(r['labor']):,.0f} of contract labor and no crew offer sent since the change order.",
-                             link=_proj(e, "assignment"), source="Change orders"))
-    for r in portal:
-        if r["st"] == "Pending":
-            out.append(_item("change_orders", f"portal:{r['q']}", "bad", "Customer approved in the portal: mark it Accepted in QuickBooks",
-                             entity_id=str(r["e"]), job=r["job"], amount=r["amount"], category="Approved by customer",
-                             detail=f"{r['title']} approved by {r['signer_name']} on {str(r['at'])[:10]}", date_=str(r["at"])[:10],
-                             link=_proj(str(r["e"]), "changeorders"), source="Customer portal"))
+                             amount=r["labor"], category="Crew to re-offer", link=_setup(e),
+                             detail=f"${float(r['labor']):,.0f} of contract labor and no crew offer for it yet.", **common))
+        if r["stage"] == "approved_not_qbo":
+            out.append(_item("change_orders", f"approved:{r['key']}", "bad", r["next_step"], amount=r["amount"],
+                             category="Approved by customer", link=_proj(e, "changeorders"),
+                             detail=f"{r['title']}" + (f" · approved by {r['portal_response']['by']} on {r['portal_response']['at']}"
+                                                       if r.get("portal_response") else ""), **common))
 
 
 def _progress(out):
@@ -220,14 +201,16 @@ def _progress(out):
         if j["signoffs_due"]:
             out.append(_item("progress", f"due:{j['id']}", "warn", "Progress check due for sign-off", entity_id=j["id"], job=j["name"],
                              pm=j.get("pm"), category="Sign-off due",
-                             detail=f"{int(j['pct_time'] * 100)}% of the time, {int(j['pct_invoiced'] * 100)}% invoiced",
-                             link="#/progress", source="Progress Checks"))
+                             detail=f"{_pct(j['pct_time'])} of the time, {_pct(j['pct_invoiced'])} invoiced",
+                             link="#/running", source="Running Jobs"))
         if j["state"] == "active" and j["status"] in ("over", "behind"):
-            what = "Costs running ahead of the work" if j["status"] == "over" else "Billing behind the work"
+            # progress.status_of: 'over' = costs past the budget; 'behind' = costs
+            # below plan for this point of the job (2026-12-02: was labeled billing)
+            what = "Costs over the budget" if j["status"] == "over" else "Costs behind plan"
             out.append(_item("progress", f"{j['status']}:{j['id']}", "bad" if j["status"] == "over" else "warn", what,
                              entity_id=j["id"], job=j["name"], pm=j.get("pm"), category=what,
-                             detail=f"{int(j['pct_time'] * 100)}% through the job · {int(j['pct_invoiced'] * 100)}% invoiced · {int(j['pct_cost'] * 100)}% of costs",
-                             link="#/progress", source="Progress Checks"))
+                             detail=f"{_pct(j['pct_time'])} through the job · {_pct(j['pct_invoiced'])} invoiced · {_pct(j['pct_cost'])} of costs",
+                             link="#/running", source="Running Jobs"))
 
 
 def build():

@@ -293,6 +293,14 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       return `<option value="${c.id}" ${String(sel) === String(c.id) ? "selected" : ""}>${escapeHtml(c.name)}${tag}</option>`;
     }).join("");
   }
+  // 2026-12-03 (#24): an undated package can't pick a crew, but a crew already
+  // on it can be taken off ("don't know who yet"): No crew yet + the current one.
+  function noDatesCrewOptions(e) {
+    if (!e.crew_id) return `<option value="">Set dates first</option>`;
+    const cur = e.crew_company_id || e.crew_id;
+    const name = ((bundle.companies || []).find((c) => String(c.id) === String(cur)) || {}).name || e.crew_name || "Current crew";
+    return `<option value="">No crew yet</option><option value="${cur}" selected>${escapeHtml(name)}</option>`;
+  }
   function estRow(e, p) {
     const off = !e.accepted;
     // 2026-11-24 (owner): the paid crew vs who is on site on this package's dates
@@ -309,7 +317,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
         ${off ? chipH(e.status || "Not accepted", "ap-chip-quiet") : ""}${!e.placed && e.accepted ? chipH("New: check its package", "ap-chip-warn", "Arrived after the project was set up: keep it here or move it") : ""}
         <div class="text-[11px] text-black/50 tabular-nums">${money0(e.total)}${has("crew") && e.contract_labor ? ` · <b class="text-black/70">${money0(e.contract_labor)} labor</b>` : ""}${e.accepted_date ? ` · accepted ${fmtHd(e.accepted_date)}` : ""}</div></td>
       ${has("pm") ? `<td><select class="input text-xs py-1.5" data-pk-pm="${e.qbo_id}"><option value="">— PM</option>${pms.map((x) => `<option value="${x.id}" ${String(e.pm_id) === String(x.id) ? "selected" : ""}>${escapeHtml(pmName(x))}</option>`).join("")}</select></td>` : ""}
-      ${has("crew") ? `<td><select class="input text-xs py-1.5" data-pk-crew="${e.qbo_id}" ${p.has_dates && e.accepted ? "" : "disabled"} title="${p.has_dates ? "Crews sorted by how many are free on these dates (weekdays)" : "A crew is picked for dates: set this package's dates first"}">${crewOptions(p, e.crew_company_id || e.crew_id)}</select>
+      ${has("crew") ? `<td><select class="input text-xs py-1.5" data-pk-crew="${e.qbo_id}" ${e.accepted && (p.has_dates || e.crew_id) ? "" : "disabled"} title="${p.has_dates ? "Crews sorted by how many are free on these dates (weekdays)" : "A crew is picked for dates: set this package's dates first. Until then you can only take the crew off."}">${p.has_dates ? crewOptions(p, e.crew_company_id || e.crew_id) : noDatesCrewOptions(e)}</select>
         ${oc ? `<div class="mt-0.5">${chipH(oc[0], oc[1], e.offer.sent_at ? `Sent ${e.offer.sent_at}` : "")}</div>` : e.crew_id ? `<div class="mt-0.5">${chipH("Offer not sent", "ap-chip-warn", "Send it from the crew roll-up under Schedules, once the pay schedule is confirmed")}</div>` : ""}
         ${notOnSite ? `<div class="mt-0.5">${chipH("Not on site in this package", "ap-chip-warn", `On site on this package's dates: ${[...onsite].map(coName).join(", ")}. If they did this estimate's work, pick them here; if this crew helped, add them on a date range below.`)}</div>` : ""}</td>` : ""}
       ${has("dates") ? `<td>${moveSel}${!e.placed && e.accepted ? ` <button type="button" class="su-linkbtn" data-pk-keep="${e.qbo_id}" data-pkid="${e.package_id}">Keep here</button>` : ""}</td>` : ""}
@@ -564,7 +572,10 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
 
   rowsHost?.addEventListener("change", (e) => {
     if (!e.target.closest("[data-f]")) return;
+    // 2026-12-03 (#16b): Chrome fires change while the year is still being typed
+    // (0002, 0020, 0202…): wait for a full date from 2000 on (cleared = save).
     const line = e.target.closest("[data-sid]");
+    if ([...(line?.querySelectorAll('input[type="date"]') || [])].some((d) => d.value && !(Number(d.value.slice(0, 4)) >= 2000))) return;
     const sid = line?.getAttribute("data-sid");
     if (sid && sid !== "null") saveRow(line, Number(sid));
   });
@@ -646,6 +657,12 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   });
 
   // 2026-11-18: package actions
+  // 2026-12-03 (#15): these listeners sit on the container, which outlives each
+  // mount; drop the previous mount's first or every remount doubles them (one
+  // "+ Add a date range" click posted 1, 2, 4… times).
+  container._apAbort?.abort();
+  const apAc = new AbortController();
+  container._apAbort = apAc;
   if (pkMode) {
     const eid = encodeURIComponent(bundle.qbo.qbo_id);
     const post = async (path, body, method = "POST") => {
@@ -658,7 +675,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       else if (t.matches("[data-pk-crew]")) post(`/estimate/${encodeURIComponent(t.dataset.pkCrew)}/crew`, { crew_id: t.value ? Number(t.value) : null });
       else if (t.matches("[data-pk-move]")) post(`/estimate/${encodeURIComponent(t.dataset.pkMove)}/package`, { package_id: t.value === "new" ? "new" : Number(t.value) });
       else if (t.matches("[data-pk-overage]")) post("/overage", { days: Number(t.value) || 0 });
-    });
+    }, { signal: apAc.signal });
     container.addEventListener("click", async (e) => {
       const js = e.target.closest("[data-js-use]");
       if (js) { post(`/job-schedule/${js.dataset.jsUse}/apply`, {}); return; }
@@ -700,7 +717,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
         if (!v) { showNote("Pick a PM first."); return; }
         post("/pm", { pm_id: Number(v), estimates: null });
       }
-    });
+    }, { signal: apAc.signal });
   }
 
   // 0078: hold actions — after any change the panel remounts (dates moved).

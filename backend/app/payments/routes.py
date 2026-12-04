@@ -534,6 +534,45 @@ def confirm_dates(sid: int, user=Depends(get_current_user)):
     return {"ok": True}
 
 
+@router.post("/schedule/{sid}/clear")
+def clear_schedule(sid: int, user=Depends(get_current_user)):
+    """2026-12-03 (#22c) Clear all payments: remove every pending row not matched
+    to a QuickBooks payment in one go (no re-balance in between). Paid / matched
+    rows stay. The emptied schedule is kept: Refresh leaves it empty until
+    someone presses "Build from dates" or adds payments."""
+    _require(user)
+    with engine.begin() as conn:
+        s = conn.execute(text("""SELECT id, entity_id, source, source_file_id, source_file_name, contract_labor
+                                 FROM project_payment_schedules WHERE id=:sid"""), {"sid": sid}).mappings().first()
+        if not s:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        rows = conn.execute(text("""SELECT id, seq, pay_date, amount, send_invoice_date, status, note, source
+                                    FROM project_payment_installments
+                                    WHERE schedule_id=:sid AND status='pending' AND qbo_txn_id IS NULL
+                                    ORDER BY seq, id"""), {"sid": sid}).mappings().all()
+        for r in rows:
+            if s["source"] == "sheet" and r["source"] == "sheet":   # 0088: the import keeps it removed
+                OV.record(conn, OV.PAYMENT, "project_payment_schedules", sid, f"deleted:{r['seq']}", None,
+                          f"{r['pay_date']} ${float(r['amount'] or 0):,.0f}", user_email=user.get("email"),
+                          entity_id=s["entity_id"], file_id=s["source_file_id"], file_name=s["source_file_name"],
+                          sheet_ref=f"payment #{r['seq']}")
+        ids = [r["id"] for r in rows]
+        for i in ids:
+            conn.execute(text("DELETE FROM project_payment_installments WHERE id=:id"), {"id": i})
+            conn.execute(text("""UPDATE app_overrides SET resolved_at = NOW(), resolved_how = 'row_deleted'
+                                 WHERE target_table = 'project_payment_installments' AND target_id = :id AND resolved_at IS NULL"""),
+                         {"id": i})
+        conn.execute(text("UPDATE project_payment_schedules SET sum_ok_total = NULL, sum_ok_by = NULL WHERE id=:sid"), {"sid": sid})
+        # paid / matched rows left behind count as kept, so Refresh doesn't rebuild over them
+        conn.execute(text("UPDATE project_payment_installments SET edited = 1 WHERE schedule_id=:sid"), {"sid": sid})
+        left =conn.execute(text("SELECT COUNT(*) FROM project_payment_installments WHERE schedule_id=:sid"), {"sid": sid}).scalar()
+    record_audit(user, "crew_schedule.clear", "crew_schedule", sid, s["source_file_name"],
+                 {"entity_id": s["entity_id"], "schedule_id": sid, "removed": len(ids), "kept_paid": int(left or 0),
+                  "rows": [{"pay_date": str(r["pay_date"]) if r["pay_date"] else None, "amount": float(r["amount"] or 0),
+                            "note": r["note"]} for r in rows]})
+    return {"ok": True, "removed": len(ids), "kept": int(left or 0)}
+
+
 @router.post("/schedule/{sid}/installment")
 def add_installment(sid: int, body: InstallmentBody, user=Depends(get_current_user)):
     _require(user)

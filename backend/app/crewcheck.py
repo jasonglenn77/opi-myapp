@@ -185,7 +185,8 @@ def notify_differences(entity_ids=None):
         res = check(conn, entity_ids)
         names = {str(r[0]): r[1] for r in conn.execute(_q("SELECT qbo_id, display_name FROM qbo_customers WHERE qbo_id IN :e", "e"),
                                                      {"e": list(res) or ["-"]}).all()}
-    users = N.users_with_capability("page.assignment")
+    from app.help.watch import office_users
+    users = office_users()
     n = 0
     for e, r in res.items():
         if not r["diffs"]:

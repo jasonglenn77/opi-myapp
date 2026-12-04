@@ -26,7 +26,7 @@ const REVIEW_STEPS = ["final_invoice", "paid", "retainage", "crew_paid", "expens
 const FIX = {
   marked_complete: ["Open project", "workspace"], completion_form: ["Documents", "documents"], change_orders: ["Change orders", "changeorders"],
   final_invoice: ["Billing", "billing"], paid: ["Billing", "billing"], retainage: ["Billing", "billing"],
-  crew_paid: ["Contractor Payments", "#/crew-payments"], expenses: ["Financials", "financials"], signoff: ["Progress Checks", "#/progress"],
+  crew_paid: ["Contractor Payments", "#/crew-payments"], expenses: ["Financials", "financials"], signoff: ["Running Jobs", "#/running"],
 };
 
 export async function closeoutPage(routeFn) {
@@ -528,7 +528,7 @@ export async function closeoutPage(routeFn) {
       const x = d.signoff || {};
       if (x.error) { body.innerHTML = err(x); return; }
       const p = x.progress;
-      body.innerHTML = `<div class="text-sm">Every job gets a 100% sign-off at close-out, whatever its size. ${st.meta.can_sign ? "Sign off here (Sign off above) or on Progress Checks." : "Someone with sign-off access (owners) signs it off here or on Progress Checks."}</div>
+      body.innerHTML = `<div class="text-sm">Every job gets a 100% sign-off at close-out, whatever its size. ${st.meta.can_sign ? "Sign off here (Sign off above). The 25 / 50 / 75% checkpoints during the job are on Running Jobs." : "Someone with sign-off access (owners) signs it off here. The 25 / 50 / 75% checkpoints during the job are on Running Jobs."}</div>
         ${p ? `<div class="mt-2">${facts([["Progress check", esc(p.status || "—")], ["Time used", pc(p.pct_time)], ["Invoiced", pc(p.pct_invoiced)], ["Labor paid", pc(p.pct_labor)], ["Cost spent", pc(p.pct_cost)], p.last_checkpoint != null ? ["Last checkpoint", `${p.last_checkpoint}%${p.last_checkpoint_date ? ` · ${day(p.last_checkpoint_date)}` : ""}`] : null])}</div>` : ""}
         ${(x.signoffs || []).length ? `<div class="mt-2">${table(["Milestone", "Decision", "By", "When", "Note"], x.signoffs.map((s) => `<tr><td>${esc(String(s.milestone))}%</td><td>${esc(s.decision || "")}</td><td>${esc(s.by || "")}</td><td>${day(s.at)}</td><td>${esc(s.note || "")}</td></tr>`), "")}</div>` : ""}`;
     },

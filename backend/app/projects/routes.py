@@ -1665,13 +1665,23 @@ class ProjectStatusUpdate(BaseModel):
 
 @router.post("/projects/{qbo_id}/status")
 def set_project_status(qbo_id: str, body: ProjectStatusUpdate, user=Depends(get_current_user)):
-    """Set the operational status for a project from the Projects hub. Applies to
-    all of the project's schedule items so the derived project-grain status moves
-    as a unit (the Assignment page still edits per-schedule-item)."""
-    from app.projects.service import ALLOWED_STATUS
+    """Cancel or restore a whole project (every schedule line), from the project
+    editor's Cancel / Restore. 2026-12-02 (page review step 3): only those two,
+    by someone who may edit the project's assignment, and a cancel needs a
+    reason. Every other status follows the dates (projects/lifecycle.py); before
+    this any signed-in user could set any status here."""
     from app.projects.history import record_item_history
-    if body.status not in ALLOWED_STATUS:
-        raise HTTPException(status_code=400, detail="Invalid status")
+    from app.permissions import can_edit_assignment
+    if body.status not in ("canceled", "not_started"):
+        raise HTTPException(status_code=400, detail="Only Cancel and Restore are set by hand; other statuses follow the dates")
+    if body.status == "canceled" and not (body.reason or "").strip():
+        raise HTTPException(status_code=400, detail="Say why the project is canceled")
+    with engine.connect() as conn:
+        qc_id = conn.execute(text("SELECT id FROM myapp.qbo_customers WHERE qbo_id = :q"), {"q": qbo_id}).scalar()
+    if qc_id is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not can_edit_assignment(user, qc_id):
+        raise HTTPException(status_code=403, detail="Your role can't cancel or restore this project")
     with engine.begin() as conn:
         before = conn.execute(text("""
             SELECT psi.id, psi.status
@@ -2225,7 +2235,18 @@ def schedule(
           WHERE spm2.schedule_item_id = psi.id
             AND spm2.unassigned_at IS NULL
             AND pm2.is_active = 1
-        ), JSON_ARRAY()) AS pm_initials
+        ), JSON_ARRAY()) AS pm_initials,
+
+        -- 2026-12-02 (page review step 3): which estimates the bar's package
+        -- holds (#4456, #5085), and the Setup key, so a click opens Setup's editor
+        qc.qbo_id AS project_qbo_id,
+        psi.package_id,
+        (SELECT ph.name FROM myapp.project_phases ph WHERE ph.id = psi.package_id) AS package_name,
+        (SELECT GROUP_CONCAT(DISTINCT t.doc_number ORDER BY t.doc_number SEPARATOR ', ')
+           FROM myapp.project_estimate_phase ep
+           JOIN myapp.qbo_transactions t ON t.entity_type = 'Estimate' AND t.qbo_id = ep.estimate_qbo_id
+          WHERE ep.phase_id = psi.package_id
+            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')), '') <> 'Rejected') AS package_estimates
 
       FROM myapp.project_schedule_items psi
       JOIN myapp.projects p

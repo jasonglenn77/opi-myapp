@@ -68,7 +68,10 @@ Map
   equal to the hold's recorded original keeps the moved value).
   Idempotent: the desired state is compared with the app and only differences
   are written (updated in place by seq so row ids stay stable); every project
-  changed gets an audit_log entry (crew_payment.sheet_import).
+  changed gets an audit_log entry (crew_payment.sheet_import) when the sheets
+  are APPLIED (--apply). Reference mode (the nightly run since 2026-11-12)
+  changes nothing, so it writes no audit rows: the differences are listed on
+  Data Review (gsync_payment_diffs).
 
   python -m app.gsync.payment_import                    # dry run (no writes)
   python -m app.gsync.payment_import --apply            # write
@@ -1201,7 +1204,11 @@ def run(do_apply=False, only_job=None, reread=False, verbose=False, log=print, s
         with engine.begin() as conn:
             _store(conn, recs, issues_by_file, full_listing=not only_job)
     if store and not do_apply and not only_job and not errors:
+        # Reference mode: save what applying the sheets WOULD change (Data Review).
+        # Nothing in the app changed, so no audit row (2026-12-04: it used to log
+        # "Crew payment schedule updated from Drive" ~70 times a night).
         _store_diffs(proj_changes, ref)
+    if do_apply:
         for eid, ch, plan in proj_changes:
             record_audit(ACTOR, "crew_payment.sheet_import", "project", eid,
                          f"Crew payment schedule updated from Drive — {ref.projects.get(eid)}",

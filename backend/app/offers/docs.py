@@ -56,9 +56,23 @@ def schedule_data(conn, entity_id, estimate_qbo_id):
         if not r["send_invoice_date"] and r["pay_date"]:
             r["send_invoice_date"] = _d(r["pay_date"]).fromordinal(_d(r["pay_date"]).toordinal() - lead)
     paid = sum(float(r["amount"] or 0) for r in rows if r["status"] == "paid")
+    start, end = _estimate_dates(conn, entity_id, estimate_qbo_id)
     return {"project": proj or entity_id, "doc": (s or {}).get("estimate_doc_number"),
-            "labor": float((s or {}).get("contract_labor") or 0), "start": _d((s or {}).get("start_date")),
-            "end": _d((s or {}).get("end_date")), "rows": rows, "paid": paid}
+            "labor": float((s or {}).get("contract_labor") or 0), "start": start or "TBD",
+            "end": end or "TBD", "rows": rows, "paid": paid}
+
+
+def _estimate_dates(conn, entity_id, estimate_qbo_id):
+    """2026-12-03 (#21): the offer's start / end are the estimate's own package
+    dates (a change order's, not the project's); an undated package -> TBD
+    (None here). Same window as the crew pay schedule."""
+    try:
+        from app.billing.routes import _est_windows
+        from app.invoices.routes import _project_ctx
+        s, e = _est_windows(conn, entity_id, _project_ctx(conn, entity_id) or {}, strict=True)(estimate_qbo_id)
+        return s, e
+    except Exception:
+        return None, None
 
 
 def schedule_xlsx(sd):

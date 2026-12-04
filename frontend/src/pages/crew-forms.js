@@ -57,7 +57,14 @@ function statusHintHtml(t) {
   switch (t.status) {
     case "done_today": return `<span style="color:#059669;font-weight:800">done today ✓</span>`;
     case "done":       return `<span style="color:#059669;font-weight:800">done ✓</span>` + offBit;
-    case "due_today":  return `<span style="color:#b45309;font-weight:800">due today</span>`;
+    case "due_today":
+      if (t.code === "daily_update") {   // Leo: due by 7 PM Central (pm/reminders.py)
+        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", hourCycle: "h23" }).format(new Date()));
+        return h >= 19
+          ? `<span style="color:#b91c1c;font-weight:800">late: was due by 7 PM</span>`
+          : `<span style="color:#b45309;font-weight:800">due today by 7 PM</span>`;
+      }
+      return `<span style="color:#b45309;font-weight:800">due today</span>`;
     case "due":        return `<span style="color:#b45309;font-weight:800">due</span>`;
     case "overdue":    return `<span style="color:#b91c1c;font-weight:800">overdue${t.overdue_days ? ` · ${t.overdue_days} missed` : ""}</span>` + offBit;
     case "pending":    return `<span style="color:rgba(0,0,0,.45)">later in the project</span>`;

@@ -655,6 +655,7 @@ def board(all: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
     eids = [p["qbo_id"] for p in items]
     today, now = today_local(), now_local()
     jobs = []
+    done_n = 0
     if eids:
         with engine.connect() as conn:
             meta = _meta(conn, eids)
@@ -666,7 +667,6 @@ def board(all: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
             days = crew_days(conn, eids, meta, today, cals)
             rec = _receipts_today(conn, eids, today)
         spend = _spend(eids)
-        done_n = 0
         for p in items:
             e = p["qbo_id"]
             m = meta.get(e)
@@ -781,8 +781,30 @@ def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
             WITH latest AS (
               SELECT t.*, ROW_NUMBER() OVER (PARTITION BY COALESCE(t.doc_number, t.qbo_id) ORDER BY t.id DESC) rn
               FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id = :e)
-            SELECT doc_number, total_amt, txn_date, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st
+            SELECT qbo_id, doc_number, total_amt, txn_date, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st
             FROM latest WHERE rn = 1 ORDER BY txn_date, id"""), {"e": eid}).mappings().all()
+        # change orders for the PM (phase 2): Setup's rule for which estimate is the
+        # original, Billing's rule for invoiced (an invoice line links to it), and the
+        # estimate's own package dates
+        import json as _json
+        from app.billing.invoice_dates import change_order_ids
+        from app.packages.service import dates_by_estimate
+        co_ids = change_order_ids(conn, eid)
+        invoiced = set()
+        for (raw,) in conn.execute(text("""SELECT raw_json FROM qbo_transactions
+                                        WHERE entity_type = 'Invoice' AND customer_qbo_id = :e"""), {"e": eid}).all():
+            try:
+                inv = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except ValueError:
+                continue
+            for ln in inv.get("Line") or []:
+                for lt in ln.get("LinkedTxn") or []:
+                    if lt.get("TxnType") == "Estimate":
+                        invoiced.add(str(lt.get("TxnId")))
+            for lt in inv.get("LinkedTxn") or []:
+                if lt.get("TxnType") == "Estimate":
+                    invoiced.add(str(lt.get("TxnId")))
+        est_dates = dates_by_estimate(conn, [eid])
     st = steps_for(m, fx, today)
     td = _today(m, fx, today, now)
     td["receipts"] = rec
@@ -807,7 +829,9 @@ def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
         "ranges": [{"start": str(r["start_date"]), "end": str(r["end_date"]), "overage": int(r["overage_days"] or 0),
                     "package": r["package"] or (f"Package {r['seq']}" if r["seq"] else None)} for r in ranges],
         "estimates": [{"doc": r["doc_number"], "total": float(r["total_amt"] or 0), "date": str(r["txn_date"]) if r["txn_date"] else None,
-                       "status": r["st"] or ""} for r in ests],
+                       "status": r["st"] or "", "co": str(r["qbo_id"]) in co_ids, "invoiced": str(r["qbo_id"]) in invoiced,
+                       "work": {k: (str(v) if v else None) for k, v in (est_dates.get((eid, str(r["qbo_id"]))) or {}).items()
+                                if k in ("start", "end", "finish")} or None} for r in ests],
         "customer_review": kickoff_review(fx, "customer"), "crew_review": kickoff_review(fx, "crew"),
         "messages": [{**dict(r), "at": str(r["at"]),
                       "label": (EMAIL_KINDS.get(r["kind"]) or {}).get("label") or r["kind"].replace("_", " ")} for r in msgs],

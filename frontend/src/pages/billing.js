@@ -153,6 +153,22 @@ const eSelect = (kind, id, field, value, opts) =>
 const delBtn = (kind, id) => `<button data-del="${kind}" data-id="${id}" class="ml-2 text-black/25 hover:text-red-600 text-[13px] align-middle" title="Remove row">✕</button>`;
 const addBtn = (kind, sid, label) => `<div class="px-4 py-2 border-t border-black/[0.06]"><button data-add="${kind}" data-sid="${sid ?? ""}" class="text-[12px] font-semibold text-blue-600 hover:underline">+ ${escapeHtml(label)}</button></div>`;
 
+// 2026-12-03 (#22c): "Clear all payments" on a schedule with open rows; an
+// estimate with crew labor and no payment rows gets "Build from dates" (its
+// package's dates; disabled with a hint until the package has dates).
+const crewPlanBtns = (a) => {
+  const rows = a.crew_installments || [];
+  const open = rows.filter((i) => i.status !== "paid").length;
+  if (a.crew_schedule_id && open) {
+    return `<div class="px-4 pb-2"><button type="button" data-crew-clear="${a.crew_schedule_id}" data-open="${open}" class="text-[11.5px] font-semibold text-black/50 hover:underline hover:text-red-600" title="Remove every open payment on this estimate's schedule (paid ones stay). Refresh leaves it empty until you build it again or add payments.">Clear all payments</button></div>`;
+  }
+  if (rows.length || !(Number(a.labor) || 0) || a.crew_covered_by) return "";
+  const dated = !!(a.est_start && a.est_end);
+  return `<div class="px-4 pb-2 flex items-center gap-2 flex-wrap"><button type="button" class="pd-btn" data-crew-build="${escapeHtml(String(a.qbo_id))}" ${dated ? "" : "disabled"}
+      title="${dated ? "Build this estimate's crew payments from its package dates" : "Set this estimate's package dates first"}">Build from dates</button>
+    <span class="text-[11px] text-black/45">${dated ? `Payments every other Friday, ${shortDate(a.est_start)} to ${shortDate(a.est_end)}.` : "Set this estimate's package dates first. Until then its labor shows on Cash Flow as \"crew labor not scheduled\"."}</span></div>`;
+};
+
 // stacked burn-down bar from labelled segments [{w, cls, label}]
 function burnBar(segments) {
   const total = segments.reduce((a, s) => a + s.v, 0) || 1;
@@ -186,6 +202,13 @@ const STATUS_PILL = {
   pending:         ["Pending", "text-amber-800 bg-amber-50 border-amber-300"],
   needs_attention: ["Needs attention", "text-rose-700 bg-rose-50 border-rose-200"],
   canceled:        ["Canceled", "text-black/50 bg-black/10 border-black/15"],
+};
+const LIFE_TONE = {
+  good:  "text-emerald-700 bg-emerald-50 border-emerald-200",
+  info:  "text-sky-700 bg-sky-50 border-sky-200",
+  warn:  "text-amber-800 bg-amber-50 border-amber-300",
+  bad:   "text-rose-700 bg-rose-50 border-rose-200",
+  quiet: "text-slate-700 bg-slate-100 border-slate-300",
 };
 
 // Warm cache: entity-detail calls prefetchBilling() the moment a project opens,
@@ -240,6 +263,10 @@ function render(container, entityId, d) {
   const crews = d.crews || [];
   const terms = d.terms || { percents: [35, 35, 30], net_days: 30, label: "35 / 35 / 30 · net-30", custom: false };
   let [stLabel, stCls] = STATUS_PILL[p.operational_status] || [p.operational_status || "—", "text-slate-700 bg-slate-100 border-slate-300"];
+  // 2026-12-03 (#36): show the lifecycle status every other page uses (Setup /
+  // Ready / In progress / Closing / Closed / On hold / Canceled), not the old
+  // "Complete"; operational_status still drives the books internally.
+  if (p.lifecycle && p.lifecycle.label) { stLabel = p.lifecycle.label; stCls = LIFE_TONE[p.lifecycle.tone] || LIFE_TONE.quiet; }
   // 0078: an active hold — "On hold until 12/7/26" (remaining items below are
   // already shifted to after the resume date).
   if (p.hold) stLabel = `On hold until ${shortDate(p.hold.expected_resume)}${p.hold.shift_days ? ` · shifted ${p.hold.shift_days}d` : ""}`;
@@ -608,6 +635,7 @@ function render(container, entityId, d) {
           <button type="button" class="ml-auto pd-btn" data-confirm-dates="${a.crew_schedule_id}">Dates are right</button></div>` : ""}
       ${splitTotals}
       ${!complete && a.crew_schedule_id ? addBtn("installment", a.crew_schedule_id, "Add payment") : ""}
+      ${complete ? "" : crewPlanBtns(a)}
       ${complete ? "" : estOfferLine(a)}
     </details>`;
   };
@@ -1061,6 +1089,22 @@ function render(container, entityId, d) {
       catch (err) { xr.disabled = false; panelNote(container, "Couldn't save: " + (err?.message || "error")); }
       return;
     }
+    const cc = e.target.closest("[data-crew-clear]");
+    if (cc) {
+      if (!confirm(`Clear all ${cc.dataset.open} open payment${cc.dataset.open === "1" ? "" : "s"} on this estimate's crew schedule? Paid ones stay. Refresh won't put them back; use "Build from dates" or "Add payment".`)) return;
+      cc.disabled = true;
+      try { await api(`/payments/schedule/${cc.dataset.crewClear}/clear`, { method: "POST" }); await reload(); }
+      catch (err) { cc.disabled = false; panelNote(container, "Couldn't clear: " + (err?.message || "error")); }
+      return;
+    }
+    const cb = e.target.closest("[data-crew-build]");
+    if (cb) {
+      if (cb.disabled) return;
+      cb.disabled = true;
+      try { await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(cb.dataset.crewBuild)}/crew-schedule/build`, { method: "POST" }); await reload(); }
+      catch (err) { cb.disabled = false; panelNote(container, "Couldn't build: " + (err?.message || "error")); }
+      return;
+    }
     const rb = e.target.closest("[data-crew-rebal],[data-crew-keep]");
     if (rb) {
       const sid = rb.dataset.crewRebal || rb.dataset.crewKeep;
@@ -1403,17 +1447,22 @@ function estimateOffer(a, project, crewLabel) {
   const total = insts.reduce((t, i) => t + (Number(i.amount) || 0), 0);
   const paid = insts.filter((i) => i.status === "paid").reduce((t, i) => t + (Number(i.amount) || 0), 0);
   const labor = Number(a.labor) || total;
-  const start = a.crew_start || insts[0]?.pay_date || project?.start_date;
-  const end = a.crew_end || project?.end_date;
-  const md = (iso) => { if (!iso) return ""; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${Number(m)}/${Number(d)}/${y}`; };
+  // 2026-12-03 (#21): the estimate's own package dates (a change order's, not
+  // the project's); a package with no dates yet shows TBD.
+  const start = a.est_start || null;
+  const end = a.est_end || null;
+  const md = (iso) => { if (!iso) return "TBD"; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${Number(m)}/${Number(d)}/${y}`; };
   const m2 = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const scope = (a.offer_scope || "").trim() || "[Add the Installation (Labor) scope from the estimate]";
-  const head = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : ""} - ${money(labor)}${a.doc ? ` (estimate #${a.doc})` : ""}`;
+  const head = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : " - start TBD"} - ${money(labor)}${a.doc ? ` (estimate #${a.doc})` : ""}`;
+  // 2026-12-03 (#28): a daily-rate estimate says so instead of "lump sum".
+  const dr = a.offer_daily;
   const intro = [
     "Please see the official offer below. The Payment Schedule below shows you when to send an invoice for payment and when it's expected to pay. This is subject to change.",
     "",
     "Offer is based on a 5 man crew, working 7am-7pm",
-    "Offer is based on a lump sum",
+    dr ? `Offer is based on a daily rate of ${m2(dr.rate)}/day, estimated (${dr.days}) days = ${m2(dr.total)}; paid for the days actually worked.`
+      : "Offer is based on a lump sum",
     "",
     "Please note we will need your daily updates submitted to the designated PM no later than 5pm each day.",
     "Work outside of the scope below needs to be approved/reported to the PM before work is performed.",

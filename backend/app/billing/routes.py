@@ -23,6 +23,7 @@ source of truth for editing individual lines; this bundle composes them for the
 tab + auto-seeds. Gated by page.customers.
 """
 import json
+import re
 from datetime import date, timedelta
 from math import ceil
 
@@ -64,6 +65,10 @@ def _pd(s):
         return date.fromisoformat(str(s)[:10])
     except ValueError:
         return None
+
+
+def _iso_d(d):
+    return d.isoformat() if d else None
 
 
 def _weekly_split(total, start, end):
@@ -214,15 +219,18 @@ def _ensure_invoice_schedule(conn, entity_id, ctx):
         """), {"s": sid, "seq": seq, "l": label, "p": pct, "iv": inv_d, "du": due_d, "a": amt})
 
 
-def _ensure_crew_schedules(conn, entity_id, ctx, meta):
-    win = _est_windows(conn, entity_id, ctx)
-    default_crew = _default_crew_for_project(conn, entity_id, meta)
+def _ensure_crew_schedules(conn, entity_id, ctx, meta, only_estimate=None):
+    win = _est_windows(conn, entity_id, ctx, strict=True)
     # crew per estimate comes from the estimate's billing header (rollup key); the
-    # per-estimate schedules are grouped by crew in the rollup view.
+    # per-estimate schedules are grouped by crew in the rollup view. 2026-12-03
+    # (#24): no project-default crew here, so an estimate left without a crew
+    # ("don't know who yet") doesn't get one through its schedule.
     for e in _estimates_for_billing(conn, entity_id):
         if e["status"] != "accepted" or e["labor"] <= 0:
             continue
-        crew_id = e["crew_id"] or default_crew
+        if only_estimate is not None and str(e["qbo_id"]) != str(only_estimate):
+            continue
+        crew_id = e["crew_id"]
         exists = conn.execute(text(
             "SELECT id FROM project_payment_schedules WHERE entity_id=:e AND estimate_qbo_id=:eq"),
             {"e": entity_id, "eq": e["qbo_id"]}).scalar()
@@ -475,12 +483,13 @@ def _ensure_estimate_billing(conn, entity_id, default_crew_id):
                    "c": default_crew_id, "cf": 1 if initial_setup else 0})
 
 
-def _single_assigned_company(conn, entity_id):
+def _single_assigned_company(conn, entity_id, package_id=None):
     """The ONE company assigned on the project's schedule, or None. Companies are
     resolved the Crew-Model-v2 way (COALESCE(company_id, parent, self)) across
     active assignment rows on non-canceled items. More than one distinct
-    company, or none → None."""
-    rows = conn.execute(text("""
+    company, or none → None. package_id (2026-12-03 #24): only that package's
+    date ranges count."""
+    rows = conn.execute(text(f"""
         SELECT DISTINCT COALESCE(swc.company_id, wc.parent_id, wc.id) AS company_id
         FROM project_schedule_item_work_crews swc
         JOIN project_schedule_items psi ON psi.id = swc.schedule_item_id
@@ -489,7 +498,8 @@ def _single_assigned_company(conn, entity_id):
         JOIN work_crews wc ON wc.id = swc.work_crew_id
         WHERE qc.qbo_id = :e AND swc.unassigned_at IS NULL
           AND COALESCE(psi.status, '') <> 'canceled'
-    """), {"e": entity_id}).scalars().all()
+          {"AND psi.package_id = :k" if package_id is not None else ""}
+    """), {"e": entity_id, "k": package_id}).scalars().all()
     ids = {int(c) for c in rows if c is not None}
     return ids.pop() if len(ids) == 1 else None
 
@@ -526,22 +536,33 @@ def _apply_assignment_default_crew(conn, entity_id):
     when EXACTLY ONE company is assigned on the schedule. PERSISTED here in the
     bundle's ensure pass (both tables, mirroring assign_estimate_crew) so the
     rollups/schedules group correctly immediately; the office can still override
-    via the existing crew select. Multiple companies or none → left unset."""
+    via the existing crew select. Multiple companies or none → left unset.
+    2026-12-03 (#24): per estimate, from ITS package's date ranges only (6321:
+    a crew unassigned on an undated package was refilled from the change
+    order's crew). Estimates in no package keep the project-wide rule. And
+    only a header nobody has touched since it was created: a crew someone took
+    off ("don't know who yet") stays off, even though picking it earlier put
+    that company on the package's date ranges (sync_lines never removes it)."""
     _align_schedule_crews(conn, entity_id)
-    has_null = conn.execute(text(
-        "SELECT 1 FROM project_estimate_billing WHERE entity_id=:e AND crew_id IS NULL LIMIT 1"),
-        {"e": entity_id}).scalar()
-    if not has_null:
+    blank = conn.execute(text("""
+        SELECT b.estimate_qbo_id, ep.phase_id FROM project_estimate_billing b
+        LEFT JOIN project_estimate_phase ep ON ep.entity_id = b.entity_id AND ep.estimate_qbo_id = b.estimate_qbo_id
+        WHERE b.entity_id=:e AND b.crew_id IS NULL AND b.updated_at <= b.created_at"""), {"e": entity_id}).all()
+    if not blank:
         return
-    company_id = _single_assigned_company(conn, entity_id)
-    if not company_id:
-        return
-    conn.execute(text(
-        "UPDATE project_estimate_billing SET crew_id=:c WHERE entity_id=:e AND crew_id IS NULL"),
-        {"c": company_id, "e": entity_id})
-    conn.execute(text(
-        "UPDATE project_payment_schedules SET crew_id=:c WHERE entity_id=:e AND crew_id IS NULL"),
-        {"c": company_id, "e": entity_id})
+    by_pkg = {}
+    for q, pkg in blank:
+        if pkg not in by_pkg:
+            by_pkg[pkg] = _single_assigned_company(conn, entity_id, pkg)
+        company_id = by_pkg[pkg]
+        if not company_id:
+            continue
+        conn.execute(text(
+            "UPDATE project_estimate_billing SET crew_id=:c WHERE entity_id=:e AND estimate_qbo_id=:q AND crew_id IS NULL"),
+            {"c": company_id, "e": entity_id, "q": q})
+        conn.execute(text(
+            "UPDATE project_payment_schedules SET crew_id=:c WHERE entity_id=:e AND estimate_qbo_id=:q AND crew_id IS NULL"),
+            {"c": company_id, "e": entity_id, "q": q})
 
 
 # ---------------------------------------------------------------------------
@@ -629,12 +650,24 @@ def _payday_after(d):
     return PAYDAY_ANCHOR + timedelta(days=14 * k)
 
 
+def _first_crew_payday(po_date, start):
+    """THE RULE for a new schedule's first crew payment (one place to change it).
+    2026-11-18 owner feedback: the SECOND payday after the PO came in. 2026-12-03
+    (#22/#25/#29, default until Jason decides): never before the work, so it's
+    the later of that and the first payday on/after the estimate's start (a PO
+    months ahead of a 2027 start put payments in 2026). No PO date: the first
+    payday on/after the start."""
+    on_after_start = _payday_after(start - timedelta(days=1))
+    if not po_date:
+        return on_after_start
+    return max(_payday_after(po_date) + timedelta(days=14), on_after_start)
+
+
 def _crew_plan(labor, start, end, po_date, lead_days=7):
-    """2026-11-18 owner feedback: the first crew payment is the SECOND pay period
-    after the PO came in (no PO date: the first payday after the start), then
-    every other Friday through the first payday on/after the end. Even split;
-    the last row carries the rounding. The office confirms the dates."""
-    first = _payday_after(po_date) + timedelta(days=14) if po_date else _payday_after(start)
+    """First payment per _first_crew_payday, then every other Friday through the
+    first payday on/after the end. Even split; the last row carries the
+    rounding. The office confirms the dates."""
+    first = _first_crew_payday(po_date, start)
     last = _payday_after(end - timedelta(days=1))
     if last < first:
         last = first
@@ -649,19 +682,32 @@ def _crew_plan(labor, start, end, po_date, lead_days=7):
     return out
 
 
-def _est_windows(conn, entity_id, ctx):
+def _est_windows(conn, entity_id, ctx, strict=False):
     """(start, last day) for an estimate: its work package's dates (packages
-    service), else the project's. 2026-11-18: schedules follow each estimate."""
+    service), else the project's. 2026-11-18: schedules follow each estimate.
+    strict (crew pay, 2026-12-03 #22b): an estimate placed in a package that has
+    no dates yet gets (None, None), not the project's dates (6321's undated
+    package borrowed change order 8080's dates). Estimates in no package keep
+    the project fallback. Invoice milestones still use the non-strict window."""
     try:
         from app.packages import service as PKS
         dd = PKS.dates_by_estimate(conn, [entity_id])
     except Exception:
         dd = {}
+    placed = set()
+    if strict:
+        placed = {str(q) for q in conn.execute(text(
+            "SELECT estimate_qbo_id FROM project_estimate_phase WHERE entity_id = :e AND phase_id IS NOT NULL"),
+            {"e": entity_id}).scalars().all()}
     ps, pe = _pd(ctx.get("start_date")), _pd(ctx.get("job_end"))
 
     def win(q):
         w = dd.get((str(entity_id), str(q)))
-        return (_pd(w["start"]), _pd(w["finish"])) if w else (ps, pe)
+        if w:
+            return (_pd(w["start"]), _pd(w["finish"]))
+        if strict and str(q) in placed:
+            return (None, None)
+        return (ps, pe)
     return win
 
 
@@ -745,6 +791,11 @@ def _compose_estimates(conn, entity_id):
     # 2026-11-19 (owner): the crew offer and its scope of work are per estimate.
     est_offers = _estimate_offers(conn, entity_id, ests)
     est_scopes = _offer_scopes(conn, entity_id)
+    est_daily = _daily_rate_labor(conn, entity_id)
+    # 2026-12-03 (#21): the offer shows the estimate's own package dates (a
+    # change order's, not the project's); an undated package shows TBD.
+    _ctx = _project_ctx(conn, entity_id) or {}
+    est_win = _est_windows(conn, entity_id, _ctx, strict=True)
 
     # actual QBO invoices grouped by the estimate they're linked to (LinkedTxn),
     # and each estimate's own crew payment installments — both shown per estimate.
@@ -897,8 +948,10 @@ def _compose_estimates(conn, entity_id):
             "crew_sum_ok_total": (cs.get("sum_ok_total") if cs else None),
             "crew_start": (cs.get("start_date") if cs else None), "crew_end": (cs.get("end_date") if cs else None),
             "crew_invoice_lead_days": (cs.get("invoice_lead_days") if cs else None),
+            "est_start": _iso_d(est_win(e["qbo_id"])[0]), "est_end": _iso_d(est_win(e["qbo_id"])[1]),
             "offer": est_offers.get(e["qbo_id"]),
             "offer_scope": est_scopes.get(e["qbo_id"]),
+            "offer_daily": est_daily.get(str(e["qbo_id"])),
             "crew_source": ({k: cs.get(k) for k in ("source", "source_file_name", "source_modified", "source_doc_id")}
                             if cs else None),
         })
@@ -1133,7 +1186,7 @@ def _offer_scope(conn, entity_id):
     """Scope of work for the crew offer script = the 'Installation (Labor)' group
     line's description on the latest accepted/converted estimate (that's where the
     BOM / scope narrative lives on OPI estimates)."""
-    return conn.execute(text("""
+    desc = conn.execute(text("""
         SELECT sl.description
         FROM qbo_sales_transaction_lines sl JOIN qbo_transactions t ON t.id = sl.transaction_id
         WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id = :e
@@ -1143,6 +1196,7 @@ def _offer_scope(conn, entity_id):
           AND sl.description IS NOT NULL AND sl.description <> ''
         ORDER BY t.txn_date DESC LIMIT 1
     """), {"e": entity_id}).scalar()
+    return _crew_scope(desc) if desc else desc   # 2026-12-03 (#12): no customer pricing
 
 
 def _estimate_offers(conn, entity_id, ests):
@@ -1167,11 +1221,46 @@ def _estimate_offers(conn, entity_id, ests):
     return out
 
 
+# ── Crew offer scope of work (2026-12-03, #12) ──────────────────────────────
+# The estimate's labor group descriptions carry the CUSTOMER's pricing (labor
+# days @ $/day, the T&M deal structure, "***Daily rate…" notes). The crew sees
+# only the scope description: these rules strip the rest.
+_SCOPE_SKIP_GROUPS = ("mobilization", "downtime")          # "(Labor)" groups that aren't scope
+_SCOPE_CUT_FROM = re.compile(r"(?im)^\s*time\s*(and|&)\s*materials?\b")   # T&M section onward
+_SCOPE_DROP_PARA = re.compile(r"(?i)^\s*(this quote is budgeting for|for this project,\s*on point"
+                              r"|as of the time of this estimate)")
+_SCOPE_DROP_LINE = re.compile(r"(?i)\$\s*\d|per day|daily charge|labor days?\s*@")
+_SCOPE_DAILY_NOTE = re.compile(r"(?i)^\s*\*+.*\b(daily rate|days?)\b")
+
+
+def _is_scope_group(name):
+    n = (name or "").strip().lower()
+    return n.endswith("(labor)") and not any(k in n for k in _SCOPE_SKIP_GROUPS)
+
+
+def _crew_scope(desc):
+    """The scope description of one labor group, without the customer pricing."""
+    t = (desc or "").replace("\r\n", "\n").replace("\xa0", " ")
+    m = _SCOPE_CUT_FROM.search(t)
+    if m:
+        t = t[:m.start()]
+    keep = []
+    for para in re.split(r"\n\s*\n", t):
+        if _SCOPE_DROP_PARA.match(para):
+            continue
+        lines = [ln for ln in para.split("\n") if not _SCOPE_DROP_LINE.search(ln) and not _SCOPE_DAILY_NOTE.match(ln)]
+        p2 = "\n".join(lines).strip("\n")
+        if p2.strip():
+            keep.append(p2.rstrip())
+    return "\n\n".join(keep).strip()
+
+
 def _offer_scopes(conn, entity_id):
-    """{estimate qbo_id: scope of work for its crew offer}: the estimate's
-    'Installation (Labor)' group description, else its Contract Labor lines'
-    descriptions, else its customer memo."""
-    out = {}
+    """{estimate qbo_id: scope of work for its crew offer}: every labor group's
+    description (any '… (Labor)' group but mobilization/downtime, joined in
+    estimate order), cleaned by _crew_scope; else its Contract Labor lines'
+    own descriptions; else its customer memo."""
+    groups, labor = {}, {}
     for r in conn.execute(text("""
         SELECT t.qbo_id, sl.description,
                JSON_UNQUOTE(JSON_EXTRACT(sl.raw_json, '$.DetailType')) AS dt,
@@ -1182,17 +1271,66 @@ def _offer_scopes(conn, entity_id):
           AND sl.description IS NOT NULL AND sl.description <> ''
         ORDER BY t.id, sl.id"""), {"e": entity_id}).mappings():
         q = str(r["qbo_id"])
-        cur = out.get(q)
-        if r["dt"] == "GroupLineDetail" and r["grp"] == "Installation (Labor)":
-            out[q] = ("group", r["description"])
-        elif (r["item_name"] or "").startswith("Contract Labor") and (not cur or cur[0] == "labor"):
-            out[q] = ("labor", ((cur[1] + "\n") if cur else "") + r["description"])
+        if r["dt"] == "GroupLineDetail" and _is_scope_group(r["grp"]):
+            s = _crew_scope(r["description"])
+            if s and s not in groups.setdefault(q, []):
+                groups[q].append(s)
+        elif (r["item_name"] or "").startswith("Contract Labor") and r["description"].strip() != r["item_name"]:
+            s = _crew_scope(r["description"])
+            if s:
+                labor.setdefault(q, []).append(s)
+    out = {q: "\n\n".join(v) for q, v in groups.items() if v}
+    for q, v in labor.items():
+        out.setdefault(q, "\n".join(v))
     for r in conn.execute(text("""
         SELECT qbo_id, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.CustomerMemo.value')) FROM qbo_transactions
         WHERE entity_type = 'Estimate' AND customer_qbo_id = :e"""), {"e": entity_id}).all():
         if str(r[0]) not in out and r[1] and r[1] != "null":
-            out[str(r[0])] = ("memo", r[1])
-    return {k: v[1] for k, v in out.items()}
+            s = _crew_scope(r[1])
+            if s:
+                out[str(r[0])] = s
+    return out
+
+
+def _daily_rate_labor(conn, entity_id):
+    """{estimate qbo_id: {"rate", "days", "total"}} for a daily-rate estimate
+    (#28, 2026-12-03): its labor item is a 'Contract Labor - Daily Rate …' one,
+    or a labor group's text says "Daily Rate". rate = the crew's cost per day
+    (the line's UnitCostPrice, else cost / qty), days = its qty."""
+    lines, daily_txt = {}, set()
+    for r in conn.execute(text("""
+        SELECT t.qbo_id, sl.item_name, sl.qty, sl.cost_amount, sl.amount, sl.description,
+               JSON_UNQUOTE(JSON_EXTRACT(sl.raw_json, '$.DetailType')) AS dt,
+               JSON_UNQUOTE(JSON_EXTRACT(sl.raw_json, '$.GroupLineDetail.GroupItemRef.name')) AS grp,
+               JSON_EXTRACT(sl.raw_json, '$.SalesItemLineDetail.UnitCostPrice') AS ucp
+        FROM qbo_sales_transaction_lines sl JOIN qbo_transactions t ON t.id = sl.transaction_id
+        WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id = :e
+        ORDER BY t.id, sl.id"""), {"e": entity_id}).mappings():
+        q = str(r["qbo_id"])
+        if r["dt"] == "GroupLineDetail" and _is_scope_group(r["grp"]) and re.search(r"(?i)daily rate", r["description"] or ""):
+            daily_txt.add(q)
+        if (r["item_name"] or "").startswith("Contract Labor"):
+            qty = float(r["qty"] or 0)
+            cost = float(r["cost_amount"] if r["cost_amount"] is not None else (r["amount"] or 0))
+            try:
+                rate = float(r["ucp"]) if r["ucp"] not in (None, "null") else None
+            except (TypeError, ValueError):
+                rate = None
+            if rate is None and qty:
+                rate = cost / qty
+            if qty > 0 and rate and rate > 0:
+                lines.setdefault(q, []).append({"item": r["item_name"], "days": qty, "rate": round(rate, 2)})
+    out = {}
+    for q, ls in lines.items():
+        named = [x for x in ls if "daily rate" in (x["item"] or "").lower()]
+        if not named and q not in daily_txt:
+            continue
+        # the day-rate line: one named Daily Rate, else the most days (8080: 4 days
+        # x $1,500, not its 1 x $200 mobilization line)
+        best = max(named or ls, key=lambda x: (x["days"], x["rate"] * x["days"]))
+        days = int(best["days"]) if float(best["days"]).is_integer() else best["days"]
+        out[q] = {"rate": best["rate"], "days": days, "total": round(best["rate"] * best["days"], 2)}
+    return out
 
 
 def _project_offer(conn, entity_id):
@@ -1835,14 +1973,20 @@ def regenerate(entity_id: str, force: bool = False, user=Depends(get_current_use
                 conn.execute(text("DELETE FROM project_invoice_milestones WHERE schedule_id=:s"), {"s": isid})
                 conn.execute(text("DELETE FROM project_invoice_schedules WHERE id=:s"), {"s": isid})
 
-        # crew — per estimate schedule; keep any that has an edited installment
-        for cs in conn.execute(text("SELECT id FROM project_payment_schedules WHERE entity_id=:e"),
-                               {"e": entity_id}).scalars().all():
-            cs_edited = conn.execute(text(
-                "SELECT MAX(edited) FROM project_payment_installments WHERE schedule_id=:s"), {"s": cs}).scalar()
-            if force or not cs_edited:
+        # crew — per estimate schedule; keep any that has an edited installment,
+        # and (2026-12-03 #22c) any the office cleared to zero rows: "Build from
+        # dates" on that estimate brings it back, Refresh doesn't.
+        crew_rebuilt = crew_kept = 0
+        for cs, n_rows, cs_edited in conn.execute(text("""
+                SELECT s.id, COUNT(i.id), MAX(i.edited) FROM project_payment_schedules s
+                LEFT JOIN project_payment_installments i ON i.schedule_id = s.id
+                WHERE s.entity_id=:e GROUP BY s.id"""), {"e": entity_id}).all():
+            if force or (n_rows and not cs_edited):
                 conn.execute(text("DELETE FROM project_payment_installments WHERE schedule_id=:s"), {"s": cs})
                 conn.execute(text("DELETE FROM project_payment_schedules WHERE id=:s"), {"s": cs})
+                crew_rebuilt += 1
+            else:
+                crew_kept += 1
 
         # expenses — keep if any item was hand-edited
         exp_edited = conn.execute(text(
@@ -1867,6 +2011,60 @@ def regenerate(entity_id: str, force: bool = False, user=Depends(get_current_use
         _ensure_crew_schedules(conn, entity_id, ctx, meta)
         _ensure_expense_items(conn, entity_id, ctx)
         _ensure_expense_installments(conn, entity_id, ctx)
+        headers = _sync_crew_headers(conn, entity_id, ctx)
+    record_audit(user, "billing.regenerate", "project", entity_id, ctx.get("name"),
+                 {"entity_id": entity_id, "force": bool(force), "crew_rebuilt": crew_rebuilt,
+                  "crew_kept": crew_kept, "crew_headers_redated": headers})
+    return get_bundle(entity_id, user)
+
+
+def _sync_crew_headers(conn, entity_id, ctx):
+    """2026-12-03 (#22d): a kept crew schedule's start/end follow its estimate's
+    current package dates (the offer and the out-of-date check read them).
+    Undated package: left as is. Returns how many moved."""
+    win = _est_windows(conn, entity_id, ctx, strict=True)
+    n = 0
+    for sid, q, s0, e0 in conn.execute(text(
+            "SELECT id, estimate_qbo_id, start_date, end_date FROM project_payment_schedules WHERE entity_id=:e"),
+            {"e": entity_id}).all():
+        if not q:
+            continue
+        s1, e1 = win(q)
+        if s1 and e1 and (_pd(s0) != s1 or _pd(e0) != e1):
+            conn.execute(text("UPDATE project_payment_schedules SET start_date=:s, end_date=:en WHERE id=:i"),
+                         {"s": s1, "en": e1, "i": sid})
+            n += 1
+    return n
+
+
+@router.post("/project/{entity_id}/estimate/{estimate_qbo_id}/crew-schedule/build")
+def build_crew_schedule(entity_id: str, estimate_qbo_id: str, user=Depends(get_current_user)):
+    """2026-12-03 (#22c) "Build from dates": (re)build ONE estimate's crew pay
+    schedule from its package dates, when it has no payment rows (cleared, or
+    never built). A schedule with rows is left alone (Clear all first)."""
+    _require(user)
+    with engine.begin() as conn:
+        ctx = _project_ctx(conn, entity_id)
+        if not ctx:
+            raise HTTPException(status_code=404, detail="Project not found")
+        s, e = _est_windows(conn, entity_id, ctx, strict=True)(estimate_qbo_id)
+        if not s or not e or e < s:
+            raise HTTPException(status_code=400, detail="Set this estimate's package dates first: the payments are built from them")
+        sid = conn.execute(text(
+            "SELECT id FROM project_payment_schedules WHERE entity_id=:e AND estimate_qbo_id=:q"),
+            {"e": entity_id, "q": estimate_qbo_id}).scalar()
+        if sid:
+            if conn.execute(text("SELECT COUNT(*) FROM project_payment_installments WHERE schedule_id=:s"), {"s": sid}).scalar():
+                raise HTTPException(status_code=409, detail="This schedule already has payments: clear them first")
+            conn.execute(text("DELETE FROM project_payment_schedules WHERE id=:s"), {"s": sid})
+        _ensure_crew_schedules(conn, entity_id, ctx, _project_meta(conn, entity_id) or {}, only_estimate=estimate_qbo_id)
+        new = conn.execute(text("""SELECT s.id, COUNT(i.id), COALESCE(SUM(i.amount), 0) FROM project_payment_schedules s
+                                   LEFT JOIN project_payment_installments i ON i.schedule_id = s.id
+                                   WHERE s.entity_id=:e AND s.estimate_qbo_id=:q GROUP BY s.id"""),
+                           {"e": entity_id, "q": estimate_qbo_id}).first()
+    record_audit(user, "crew_schedule.build", "crew_schedule", new[0] if new else None, ctx.get("name"),
+                 {"entity_id": entity_id, "estimate": estimate_qbo_id, "rows": new[1] if new else 0,
+                  "total": float(new[2]) if new else 0, "start": str(s), "end": str(e)})
     return get_bundle(entity_id, user)
 
 
@@ -2154,16 +2352,20 @@ def _drift_reasons(conn, entity_id, ctx, inv):
     """Has the schedule fallen out of sync with the current dates / estimate?
     Only flags UNEDITED schedules (edited ones are intentionally preserved)."""
     reasons = []
-    cur_start, cur_end = ctx.get("start_date"), ctx.get("job_end")
-    if cur_start and cur_end:
-        for (s, insts) in _load_schedules(conn, entity_id).values():
-            if not s:
-                continue
-            if any(i.get("edited") for i in insts):
-                continue
-            if s.get("start_date") != cur_start or s.get("end_date") != cur_end:
-                reasons.append("Assignment dates changed since the crew schedule was built")
-                break
+    # 2026-12-03 (#22e): each schedule against ITS estimate's package dates (not
+    # the project's span); cleared (zero-row) schedules aren't out of date.
+    win = _est_windows(conn, entity_id, ctx, strict=True)
+    for (s, insts) in _load_schedules(conn, entity_id).values():
+        if not s or not insts:
+            continue
+        if any(i.get("edited") for i in insts):
+            continue
+        ws, we = win(s.get("estimate_qbo_id"))
+        if not ws or not we:
+            continue
+        if _pd(s.get("start_date")) != ws or _pd(s.get("end_date")) != we:
+            reasons.append("Assignment dates changed since the crew schedule was built")
+            break
     cur_contract = ctx.get("contract_value")
     inv_edited = any(m.get("edited") for m in inv["milestones"])
     if cur_contract and not inv_edited and abs(float(cur_contract) - inv["estimate_total"]) > 1:
@@ -2250,6 +2452,14 @@ def get_bundle(entity_id: str, user=Depends(get_current_user)):
         "expenses_left": exp["summary"]["allocated"],
     }
 
+    try:
+        from app.projects import lifecycle as LC
+        with engine.connect() as lconn:
+            _lf = LC.statuses(lconn, [entity_id]).get(str(entity_id))
+        life = ({"status": _lf.get("status"), "label": _lf.get("label") or LC.LABELS.get(_lf.get("status")),
+                 "tone": _lf.get("tone") or LC.TONE.get(_lf.get("status"))} if _lf else None)
+    except Exception:
+        life = None
     # "Looks complete" review flag: fully invoiced AND fully paid, but not yet
     # marked complete. Office reviews + confirms (late bills / under-runs mean we
     # never auto-close).
@@ -2264,6 +2474,10 @@ def get_bundle(entity_id: str, user=Depends(get_current_user)):
             "contract_value": ctx.get("contract_value"),
             "has_dates": has_dates, "books_closed": books_closed, "books": books,
             "operational_status": op_status,
+            # 2026-12-03 (#36): the status every other page shows (Setup / Ready /
+            # In progress / Closing / Closed / On hold / Canceled); op_status above
+            # still drives the books + "Mark complete" internally.
+            "lifecycle": life,
             "appears_complete": appears_complete,
             "drift": drift,
             "hold": hold,

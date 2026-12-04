@@ -144,9 +144,17 @@ def workbooks_by_quote():
     return {q: f"https://docs.google.com/spreadsheets/d/{f['id']}/edit" for q, f in best.items()}
 
 
+# A quote that leaves the B151 (renumbered, e.g. 4456.1 -> 8219, or deleted)
+# leaves its B151-made opportunity behind. Those are archived (active = 0, the
+# Pipeline's Deactivate) when not linked to a QuickBooks project. More than this
+# many at once looks like a bad read, so nothing is archived and the run says so.
+RETIRE_MAX = 15
+
+
 def plan(conn, rows, qm_links=None):
     opps = conn.execute(text("""
         SELECT id, quote_number, status, metrics_source, app_estimate_id, qbo_customer_id, decided_at,
+               source, active, project_qbo_id,
                pipeline_status, last_contact_date, follow_up_count, last_comm_type, rfq_received_date,
                most_recent_revision_date, total_revisions, order_date, quoted_by, contact_name_raw,
                customer_name_raw, city, state, title, labor_days, travel_days, target_start_date,
@@ -191,7 +199,15 @@ def plan(conn, rows, qm_links=None):
                 ch["decided_at"] = tgt["order_date"] or str(date.today())
         if ch:
             updates.append({"id": o["id"], "quote": q, "old": {k: o.get(k) for k in ch}, "new": ch})
-    return {"updates": updates, "creates": creates}
+    # Archive B151-made opportunities whose quote is no longer on the sheet (only
+    # unlinked ones: a project's opportunity is left for a person to look at).
+    retire = [{"id": o["id"], "quote": o["quote_number"].strip(), "status": o["status"]} for o in opps
+              if o["source"] == "b151" and o["active"] and not o["project_qbo_id"]
+              and o["quote_number"].strip() not in seen] if rows else []
+    retire_blocked = 0
+    if len(retire) > RETIRE_MAX:
+        retire_blocked, retire = len(retire), []
+    return {"updates": updates, "creates": creates, "retire": retire, "retire_blocked": retire_blocked}
 
 
 def apply(conn, p):
@@ -204,6 +220,8 @@ def apply(conn, p):
             INSERT INTO opportunities ({", ".join(cols)}, received_at)
             VALUES ({", ".join(":" + k for k in c.keys())}, 'b151', 1, 'rr', :rfq_received_date)
         """), c)
+    for r in p.get("retire") or []:
+        conn.execute(text("UPDATE opportunities SET active = 0 WHERE id = :id AND active = 1"), {"id": r["id"]})
 
 
 def summarize(p):
@@ -213,4 +231,6 @@ def summarize(p):
             fields[f] = fields.get(f, 0) + 1
     return {"updated": len(p["updates"]), "created": len(p["creates"]),
             "fields_changed": dict(sorted(fields.items(), key=lambda kv: -kv[1])),
-            "status_changes": sum(1 for u in p["updates"] if "pipeline_status" in u["new"])}
+            "status_changes": sum(1 for u in p["updates"] if "pipeline_status" in u["new"]),
+            "retired": len(p.get("retire") or []),
+            **({"retire_blocked": p["retire_blocked"]} if p.get("retire_blocked") else {})}

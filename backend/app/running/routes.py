@@ -18,21 +18,19 @@ person watching a job needs next to them:
 
   GET    /api/running                      every running / upcoming job (list)
   GET    /api/running/job/{entity_id}      one job: progress, problems, updates
-  POST   /api/running/job/{entity_id}/comms {kind, status, to, subject, body, note}
-  DELETE /api/running/comms/{id}           undo a recorded update
+  (2026-12-03, PM Portal phase 2) the customer and crew updates are written on the
+  PM Portal's Lifecycle tab (pm/lifecycle.py compose/record_email, same
+  project_comms rows); Running Jobs only shows where they stand.
 
 Viewing needs page.cashflow or page.customers (like Progress Checks).
 """
 import re
 from collections import defaultdict
 from datetime import date, timedelta
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
 from sqlalchemy import bindparam, text
 
-from app.audit import record_audit
 from app.auth import get_current_user
 from app.db import engine
 from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_CASHFLOW, PAGE_CUSTOMERS
@@ -365,47 +363,8 @@ def job(entity_id: str, user=Depends(get_current_user)):
                 "customer": (proj or {}).get("customer"), "contact": opp and {k: opp.get(k) for k in ("full_name", "email", "phone")}},
         "problems": problems,
         "updates": _comm_steps(j, comms, today),
-        "templates": _templates(j, opp, proj, pm, signer, crews, folders, comms),
         "history": list(reversed(comms))[:40],
         "folders": folders,
         "rules": d["rules"], "confidence": d["confidence"],
         "can_sign": has_capability(user, FINANCIAL_SIGNOFF),
     }
-
-
-class CommIn(BaseModel):
-    kind: str
-    status: str = "sent"            # sent | not_needed
-    to: Optional[str] = None
-    subject: Optional[str] = None
-    body: Optional[str] = None
-    note: Optional[str] = None
-
-
-@router.post("/job/{entity_id}/comms")
-def record_comm(entity_id: str, req: CommIn, user=Depends(get_current_user)):
-    _require(user)
-    if req.kind not in COMM_KEYS:
-        raise HTTPException(status_code=400, detail="Unknown update")
-    if req.status not in ("sent", "not_needed"):
-        raise HTTPException(status_code=400, detail="status must be sent or not_needed")
-    with engine.begin() as conn:
-        r = conn.execute(text("""INSERT INTO project_comms (entity_id, kind, status, to_addr, subject, body, note, by_user_id, by_email)
-                                 VALUES (:e, :k, :s, :t, :sub, :b, :n, :u, :em)"""),
-                         {"e": entity_id, "k": req.kind, "s": req.status, "t": (req.to or None), "sub": (req.subject or None),
-                          "b": (req.body or None), "n": (req.note or None), "u": user.get("id"), "em": user.get("email")})
-        new_id = r.lastrowid
-    record_audit(user, "running.update", "project", entity_id, None, {"kind": req.kind, "status": req.status, "subject": req.subject})
-    return {"ok": True, "id": new_id}
-
-
-@router.delete("/comms/{comm_id}")
-def undo_comm(comm_id: int, user=Depends(get_current_user)):
-    _require(user)
-    with engine.begin() as conn:
-        row = conn.execute(text("SELECT entity_id, kind FROM project_comms WHERE id = :i"), {"i": comm_id}).mappings().first()
-        if not row:
-            raise HTTPException(status_code=404, detail="Not found")
-        conn.execute(text("DELETE FROM project_comms WHERE id = :i"), {"i": comm_id})
-    record_audit(user, "running.update_undo", "project", row["entity_id"], None, {"kind": row["kind"], "id": comm_id})
-    return {"ok": True}

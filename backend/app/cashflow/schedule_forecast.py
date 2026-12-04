@@ -29,7 +29,7 @@ WEEK_END_WEEKDAY = 4  # Friday
 # schedule-row timestamps, so a logic change alone wouldn't invalidate it. A
 # mismatch wipes project_cash_cache + marks the singleton cache stale (no
 # manual clear needed on deploy).
-LOGIC_VERSION = "2026-11-15.books-open-until-closed-out"
+LOGIC_VERSION = "2026-12-03.unscheduled-crew-and-undated-items-backlog"
 _PAID_STATUSES = ("paid", "realized", "complete", "completed")
 
 
@@ -196,7 +196,42 @@ def _project_events(conn, entity_id, force_open=False):
     # cost. Surface the full picture per project so the chip can drill down:
     # already paid (in the bank), sent A/R (already on the grid), still-to-bill,
     # estimated crew+expense out (net of any actual spend), and the net swing.
+    # 2026-12-03 (#22): an accepted estimate with crew labor but NO payment rows
+    # (no schedule: its package has no dates; or the office cleared it) used to
+    # add nothing anywhere. It's now "Crew labor not scheduled" (its labor, less
+    # crew pay not already burned by the scheduled rows), off the weekly grid.
+    sched_total = sum(float(i.get("amount") or 0) for i in crew["installments"])
+    spare_paid = max(0.0, crew_paid - sched_total)
+    uns = [a for a in est.get("accepted", []) if float(a.get("labor") or 0) > EPS
+           and not a.get("crew_installments") and not a.get("crew_covered_by")]
+    crew_uns = round(max(0.0, sum(float(a["labor"]) for a in uns) - spare_paid), 2)
+    uns_docs = [f"#{a.get('doc') or '?'}" for a in uns]
+
     backlog_detail = None
+    if (has_dates or backlog_in <= EPS) and (crew_uns > EPS or (has_dates and (backlog_in > EPS or backlog_out > EPS))):
+        # A dated job whose plans have holes (#23: undated invoices / payments
+        # were dropped), or an undated job with nothing to bill: list what's
+        # off the grid. Its A/R is on the grid and its paid is in the bank, so
+        # neither is repeated here.
+        undated_items = has_dates and (backlog_in > EPS or backlog_out > EPS)
+        notes = []
+        if undated_items:
+            notes.append("dated job, some invoices/payments have no date")
+        if crew_uns > EPS:
+            notes.append(f"crew labor not scheduled: {', '.join(uns_docs)}")
+        out = round(backlog_out + crew_uns, 2)
+        backlog_detail = {
+            "entity_id": entity_id, "name": ctx["name"],
+            "status": f"{op_status} · {'; '.join(notes)}" if op_status else "; ".join(notes),
+            "start_date": _iso(ctx.get("start_date")), "end_date": _iso(ctx.get("job_end")),
+            "paid": 0.0, "ar": 0.0, "to_bill": round(backlog_in, 2),
+            "crew_out": round(crew_uns, 2), "exp_out": 0.0, "out": out,
+            "net": round(backlog_in - out, 2),
+            "undated_items": bool(undated_items), "crew_unscheduled": crew_uns,
+            "crew_unscheduled_estimates": uns_docs,
+        }
+    if has_dates or backlog_in <= EPS:
+        backlog_out += crew_uns   # (an undated job to bill already counts all its labor below)
     if not has_dates and backlog_in > EPS:
         ests = B._estimates_for_billing(conn, entity_id)
         crew_est = round(sum(float(e["labor"] or 0) for e in ests if e["status"] == "accepted"), 2)
@@ -369,6 +404,9 @@ def compute_all_events() -> dict:
             "net": round(sum(p["net"] for p in backlog_projects), 2),
             "projects": backlog_projects,
             "count": len(backlog_projects),
+            # 2026-12-03 (#22 / #23): what the chip now also carries
+            "crew_unscheduled": round(sum(p.get("crew_unscheduled") or 0 for p in backlog_projects), 2),
+            "undated_items": sum(1 for p in backlog_projects if p.get("undated_items")),
         },
         "projects": projects,
         "project_count": len(projects),

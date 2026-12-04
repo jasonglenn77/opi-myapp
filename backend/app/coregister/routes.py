@@ -21,6 +21,15 @@ Nothing new is decided here; it reads what the other pages already keep:
                                        COs under OFFER_RECENT_DAYS old)
 
 A CO the app created and linked to its QuickBooks estimate is one row.
+
+2026-12-02 (page review step 3), the same rules as Project Setup / Billing:
+  * which estimate is the original: the first one, unless the office set an
+    estimate's kind on the Change Orders tab (billing.invoice_dates.change_order_ids);
+  * invoiced = a QuickBooks invoice whose LinkedTxn points at the estimate
+    (Billing's actual-invoice rule), not the estimate's own LinkedTxn;
+  * crew re-offer: the offer made for that estimate (offers are per estimate
+    since 11/19), else a project offer sent after the change order (older jobs).
+Issues reads its change-order checks from here, so both pages agree.
 """
 import time
 from datetime import date, timedelta
@@ -60,18 +69,33 @@ def build(days):
               GROUP BY t.qbo_id, sl.project_customer_qbo_id),
             full_ AS (
               SELECT est.*, t.doc_number, t.txn_date, t.total_amt amt,
-                     JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) st,
-                     JSON_SEARCH(JSON_EXTRACT(t.raw_json, '$.LinkedTxn[*].TxnType'), 'one', 'Invoice') IS NOT NULL inv
+                     JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) st
               FROM est JOIN qbo_transactions t ON t.id = est.last_id),
             ranked AS (SELECT full_.*, ROW_NUMBER() OVER (PARTITION BY e ORDER BY txn_date, doc_number, qbo_id) rn FROM full_)
             SELECT r.*, b.confirmed,
                    (SELECT MAX(w.status = 'accepted') FROM work_offers w WHERE w.entity_id = r.e AND w.status IN ('sent', 'accepted')
-                      AND w.sent_at >= r.txn_date) offer_after,
+                      AND w.estimate_qbo_id = r.qbo_id) offer_est,
+                   (SELECT MAX(w.status = 'accepted') FROM work_offers w WHERE w.entity_id = r.e AND w.status IN ('sent', 'accepted')
+                      AND w.estimate_qbo_id IS NULL AND w.sent_at >= r.txn_date) offer_after,
                    (SELECT COUNT(*) FROM work_offers w2 WHERE w2.entity_id = r.e) offers_any
             FROM ranked r
             LEFT JOIN project_estimate_billing b ON b.entity_id = r.e AND b.estimate_qbo_id = r.qbo_id
-            WHERE r.rn > 1 AND r.txn_date >= :since
+            WHERE r.txn_date >= :since
         """), {"since": since}).mappings().all()
+        # the office's original / change-order choice (Change Orders tab overlays)
+        kinds = {str(q): k for q, k in conn.execute(text(
+            "SELECT qbo_estimate_id, kind FROM project_change_orders WHERE qbo_estimate_id IS NOT NULL")).all()}
+        qrows = [r for r in qrows
+                 if kinds.get(str(r["qbo_id"]), "original" if r["rn"] == 1 else "change_order") == "change_order"]
+        # estimates with a QuickBooks invoice made from them (latest invoice versions)
+        invoiced_ests = {str(x[0]) for x in conn.execute(text("""
+            WITH latest AS (
+              SELECT qt.raw_json, ROW_NUMBER() OVER (PARTITION BY qt.qbo_id ORDER BY qt.id DESC) AS rn
+              FROM qbo_transactions qt WHERE qt.entity_type = 'Invoice')
+            SELECT DISTINCT jt.txn_id
+            FROM latest l, JSON_TABLE(l.raw_json, '$.LinkedTxn[*]' COLUMNS (
+                   txn_id VARCHAR(32) PATH '$.TxnId', txn_type VARCHAR(32) PATH '$.TxnType')) jt
+            WHERE l.rn = 1 AND jt.txn_type = 'Estimate'""")).all()}
         app = conn.execute(text("""
             SELECT co.id, co.project_qbo_id e, co.qbo_estimate_id, co.co_number, co.title, co.reason, co.amount,
                    co.contract_labor, co.status, co.created_at,
@@ -130,9 +154,10 @@ def build(days):
             "title": (a and a["title"]) or f"Estimate {r['doc_number'] or r['qbo_id']}",
             "date": _d(d), "amount": round(_f(r["amt"]), 2), "labor": round(labor, 2),
             "status": r["st"] or "Pending", "app_status": a["status"] if a else None,
-            "portal_response": _resp(rp), "invoiced": bool(r["inv"]) or r["st"] == "Converted",
+            "portal_response": _resp(rp), "invoiced": str(r["qbo_id"]) in invoiced_ests,
             "billing_confirmed": None if r["confirmed"] is None else bool(r["confirmed"]),
-            "crew_reoffer": crew_state(labor, r["offer_after"], r["offers_any"], d),
+            "crew_reoffer": crew_state(labor, r["offer_est"] if r["offer_est"] is not None else r["offer_after"],
+                                       r["offers_any"], d),
         })
     for a in app:
         if a["qbo_estimate_id"] and str(a["qbo_estimate_id"]) in {x["qbo_id"] for x in rows if x.get("qbo_id")}:

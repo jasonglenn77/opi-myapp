@@ -22,7 +22,7 @@ invoice sent...). The rest need a person: checking the job details, and
 reviewing each schedule the app built. Those marks live in project_setup_steps.
 """
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -101,6 +101,7 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     since = date.today() - timedelta(days=WON_WINDOW_DAYS)
     where = "o.id IN :ids" if opp_ids else \
         ("o.status = 'won' AND o.pipeline_status LIKE '100%%' "
+         "AND o.active = 1 "          # archived (Pipeline Deactivate, or retired by the B151 mirror) leave Setup
          "AND (o.project_qbo_id IS NOT NULL "
          "OR COALESCE(o.order_date, DATE(o.decided_at), DATE(o.updated_at)) >= :since)")
     opps = [dict(r) for r in conn.execute(_q(f"""
@@ -137,8 +138,17 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     eids = [o["project_qbo_id"] for o in rows if o["project_qbo_id"]] or ["-"]
     iids = [o["project_internal_id"] for o in rows if o["project_internal_id"]] or [-1]
     oids = [str(o["id"]) for o in opps]
+    # 2026-12-03 (feedback #30): a linked project with no line yet gets one
+    # (undated) and its package, so the PM and the dates can be set right away
+    if eids != ["-"]:
+        try:
+            from app.packages import service as PKS0
+            with engine.begin() as c0:
+                PKS0.ensure_lines(c0, eids)
+        except Exception:
+            pass
     d = {}
-    d["items"] = {r["cid"]: dict(r) for r in conn.execute(_q("""
+    d["items"] ={r["cid"]: dict(r) for r in conn.execute(_q("""
         SELECT p.qbo_customer_id AS cid, MIN(psi.start_date) AS start_date, MAX(psi.end_date) AS end_date,
                MAX(DATE_ADD(psi.end_date, INTERVAL COALESCE(psi.overage_days, 0) DAY)) AS job_end,
                MAX(psi.wire_guidance) AS wire_guidance, MAX(psi.travel_days) AS travel_days,
@@ -184,10 +194,13 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     # 2026-11-19: date ranges where the Job Schedule sheet says something else
     d["js_diff"] = {}
     try:
-        for r in conn.execute(_q("""SELECT qc.qbo_id, COUNT(*) FROM gsync_schedule_proposals g
-                                    JOIN qbo_customers qc ON qc.id = g.qbo_customer_id
-                                    WHERE qc.qbo_id IN :eids GROUP BY qc.qbo_id""", "eids"), {"eids": eids}).all():
-            d["js_diff"][str(r[0])] = int(r[1])
+        from app.gsync.schedule_import import live_proposals
+        props = [dict(r) for r in conn.execute(_q("""
+            SELECT qc.qbo_id AS e, g.qbo_customer_id, g.schedule_item_id, g.visit_first, g.visit_last, g.changes
+            FROM gsync_schedule_proposals g JOIN qbo_customers qc ON qc.id = g.qbo_customer_id
+            WHERE qc.qbo_id IN :eids""", "eids"), {"eids": eids}).mappings().all()]
+        for r in live_proposals(conn, props):     # 2026-12-03 (#35): not the ones the app already matches
+            d["js_diff"][str(r["e"])] = d["js_diff"].get(str(r["e"]), 0) + 1
     except Exception:
         pass
     # 2026-11-22: crew paid (QuickBooks) vs the app's crew vs the Job Schedule
@@ -405,7 +418,8 @@ def _steps(o, d, today):
     if new_est:
         dtxt = (dtxt + " · " if dtxt else "") + (f"New estimate{'s' if len(new_est) > 1 else ''} {', '.join('#' + str(n) for n in new_est)}: "
                                                  "keep in its package or give it its own")
-    add("dates", "done" if has_dates and not missing and not new_est else ("todo" if eid else "locked"), dtxt)
+    add("dates", "done" if has_dates and not missing and not new_est else ("todo" if eid else "locked"), dtxt,
+        dated=bool(has_dates and not missing))
     det = []
     if item:
         det = [("Wire guidance" if item.get("wire_guidance") else "No wire guidance"), f"{item.get('travel_days') or 0} travel days",
@@ -441,7 +455,11 @@ def _flags(o, steps, item, today):
         fl.append(("warn", "First invoice not sent"))
     if start:
         days = (start - today).days
-        missing = [w for k, w in (("pm", "no PM"), ("crew", "no crew"), ("dates", "no dates")) if st[k] in ("todo", "waiting")]
+        # 2026-12-03 (#34): "no dates" only when dates are missing, not when a
+        # dated job just has an estimate to place in a package
+        dated = any(s.get("dated") for s in steps if s["key"] == "dates")
+        missing = [w for k, w in (("pm", "no PM"), ("crew", "no crew"), ("dates", "no dates"))
+                   if st[k] in ("todo", "waiting") and not (k == "dates" and dated)]
         if 0 <= days <= 14 and missing:
             fl.append(("bad", f"Starts in {days} day{'s' if days != 1 else ''}, {', '.join(missing)}"))
     if st["dates"] == "done" and any(st[k] == "todo" for k in ("invoice_schedule", "crew_schedule", "expense_schedule")):
@@ -486,8 +504,12 @@ def _row(o, d, today):
     done = sum(1 for s in steps if s["state"] in ("done", "not_needed"))
     stage = next((s["stage"] for s in steps if s["state"] in ("todo", "waiting", "review")), "Ready")
     life = d.get("life", {}).get(str(o["project_qbo_id"])) if o["project_qbo_id"] else None
+    if o["project_qbo_id"] and not life:
+        # 2026-12-03 (#14): a project with no schedule line yet is being set up
+        life = {"status": "setup", "label": "Setup", "tone": "warn", "needs_review": False, "reviews": 0,
+                "start": None, "last_day": None, "why": "No dates yet"}
     n_review = sum(1 for s in steps if s["state"] == "review")
-    return {
+    row = {
         "key": o["key"], "opportunity_id": o["id"], "other_opportunities": o["other_opportunities"],
         "job_schedule_differs": d.get("js_diff", {}).get(str(o["project_qbo_id"]), 0) if o["project_qbo_id"] else 0,
         "crew_paid_differs": len(cdiffs), "crew_diffs": cdiffs,
@@ -509,6 +531,11 @@ def _row(o, d, today):
         "comments": _comment_counts(o, d).get("", 0),
         **_contract(o, d),
     }
+    # To do: won jobs, plus a project with no won pipeline row only while a
+    # change has it open for re-review (as the To do list always did)
+    row["in_todo"] = _visible(row, today) and (not o.get("no_pipeline")
+                                               or str(o["project_qbo_id"]) in d.get("reviews", {}))
+    return row
 
 
 def _contract(o, d):
@@ -554,10 +581,11 @@ def queue(include_all: bool = False, scope: str = "todo", user=Depends(require_c
         opps, d = _gather(conn, extra_eids=sorted(set((extra or []) + reviewed)))
     rows = [_row(o, d, today) for o in opps]
     if scope == "all":
-        rows = [r for r in rows if (r.get("life") or {}).get("status") in LIVE or r["needs_review"]
-                or (not r["project_qbo_id"] and _visible(r, today))]
+        # 2026-12-03 (feedback #14): All active is a superset of To do, so one
+        # load serves every tab (each row says whether it's in To do: in_todo)
+        rows = [r for r in rows if (r.get("life") or {}).get("status") in LIVE or r["needs_review"] or r["in_todo"]]
     elif not include_all:
-        rows = [r for r in rows if _visible(r, today)]
+        rows = [r for r in rows if r["in_todo"]]
     order = {"bad": 0, "warn": 1, "info": 2}
     rows.sort(key=lambda r: (min([order[f["tone"]] for f in r["flags"]] or [3]), r["done"] == r["total"],
                              r["start"] or "9999", r["won"] or ""))
@@ -863,6 +891,35 @@ def answer_date_change(cid: int, req: AnswerIn, user=Depends(require_capability(
     return {"ok": True, "entity_id": e}
 
 
+class AnswerManyIn(AnswerIn):
+    ids: List[int]
+
+
+@router.post("/job/{key}/date-changes/answer")
+def answer_date_changes(key: str, req: AnswerManyIn, user=Depends(require_capability(CAP))):
+    """2026-12-03 (feedback #16): answer several date changes the same way at once."""
+    if req.reason_code not in dict(RV.REASONS):
+        raise HTTPException(status_code=400, detail="Pick why the dates moved")
+    if req.co_needed is not None and req.co_needed not in RV.CO_ANSWERS:
+        raise HTTPException(status_code=400, detail="Change order: yes, no or sent")
+    if req.reason_code == "other" and not (req.note or "").strip():
+        raise HTTPException(status_code=400, detail="Say what happened (Other)")
+    if not req.ids:
+        raise HTTPException(status_code=400, detail="Pick at least one date change")
+    with engine.connect() as conn:
+        o, _ = _one(conn, key)
+    e = o["project_qbo_id"]
+    if not e:
+        raise HTTPException(status_code=404, detail="No project for this job yet")
+    with engine.begin() as conn:
+        done = RV.answer_changes(conn, e, req.ids, req.reason_code, req.co_needed, req.note, user.get("email"))
+    if not done:
+        raise HTTPException(status_code=404, detail="Those date changes are already answered")
+    record_audit(user, "setup.date_answer_many", "project", e, o.get("project_name"),
+                 {"changes": done, "reason": req.reason_code, "co_needed": req.co_needed, "note": req.note, "entity_id": e})
+    return {"ok": True, "entity_id": e, "answered": done}
+
+
 @router.get("/job/{key}/first-invoice")
 def first_invoice(key: str, user=Depends(require_capability(CAP))):
     """The first invoice: from QuickBooks once sent (number, dates, terms,
@@ -908,6 +965,16 @@ def first_invoice(key: str, user=Depends(require_capability(CAP))):
                             "expected_paid_date": iso(ms["expected_paid_date"]), "status": ms["status"],
                             "is_invoice": bool(ms["qbo_invoice_id"]), "terms": ms["terms_note"], "net_days": ms["net_days"],
                             "estimate": ms["estimate_doc_number"]}
+    # 2026-12-03 (feedback #8): when QuickBooks was last read, so an invoice sent
+    # since then is explained (and "Sync now" pulls it)
+    with engine.connect() as conn:
+        last = conn.execute(text("""SELECT finished_at, success, triggered_by FROM qbo_sync_runs
+                                    WHERE sync_type = 'transactions' AND finished_at IS NOT NULL
+                                    ORDER BY id DESC LIMIT 1""")).mappings().first()
+        ok = conn.execute(text("""SELECT MAX(finished_at) FROM qbo_sync_runs
+                                  WHERE sync_type = 'transactions' AND success = 1""")).scalar()
+    out["qbo_synced"] = {"at": iso(ok), "last_failed": bool(last and not last["success"]),
+                         "last_try": iso(last["finished_at"]) if last else None}
     return out
 
 

@@ -629,6 +629,84 @@ def proposal_key(cid, sid, visit):
     return f"line:{sid}" if sid else f"new:{cid}:{visit[0]}:{visit[1]}"
 
 
+def live_proposals(conn, rows):
+    """2026-12-03 (feedback #35): proposals are only rebuilt by the nightly run,
+    so drop the ones the app has caught up with since: a new visit whose dates a
+    live line already has, or a line whose changed fields now all equal the
+    sheet's values (or the line is gone). Read side only; nothing is deleted.
+    rows: dicts with qbo_customer_id, schedule_item_id, visit_first, visit_last, changes."""
+    from sqlalchemy import bindparam
+    from app.projects.service import _parse_non_working
+    if not rows:
+        return []
+    iso = lambda v: v.isoformat() if hasattr(v, "isoformat") else (str(v)[:10] if v else None)  # noqa: E731
+    ch_of = lambda r: (json.loads(r["changes"]) if isinstance(r["changes"], str) else (r["changes"] or {}))  # noqa: E731
+    cids = sorted({int(r["qbo_customer_id"]) for r in rows})
+    lines = {}
+    by_cid = collections.defaultdict(list)
+    for r in conn.execute(text("""
+        SELECT s.id, p.qbo_customer_id AS cid, s.status, s.start_date, s.end_date, s.overage_days, s.wire_guidance,
+               s.travel_days, s.equipment_type, s.non_working
+        FROM project_schedule_items s JOIN projects p ON p.id = s.project_id
+        WHERE p.qbo_customer_id IN :c""").bindparams(bindparam("c", expanding=True)), {"c": cids}).mappings():
+        it = dict(r)
+        it["non_working"] = _parse_non_working(it["non_working"])
+        lines[int(it["id"])] = it
+        if it["status"] != "canceled":
+            by_cid[int(it["cid"])].append(it)
+    sids = [int(r["schedule_item_id"]) for r in rows if r["schedule_item_id"]]
+    crews, pms = collections.defaultdict(list), collections.defaultdict(set)
+    if sids:
+        for sid, slot, code in conn.execute(text("""
+            SELECT swc.schedule_item_id, swc.slot_code, co.code
+            FROM project_schedule_item_work_crews swc LEFT JOIN work_crews wc ON wc.id = swc.work_crew_id
+            LEFT JOIN work_crews co ON co.id = COALESCE(swc.company_id, wc.parent_id, wc.id)
+            WHERE swc.schedule_item_id IN :s AND swc.unassigned_at IS NULL""").bindparams(
+                bindparam("s", expanding=True)), {"s": sids}).all():
+            crews[int(sid)].append(slot or code or "?")
+        for sid, pm in conn.execute(text("""SELECT schedule_item_id, project_manager_id FROM project_schedule_item_project_managers
+                                            WHERE schedule_item_id IN :s AND unassigned_at IS NULL""").bindparams(
+                bindparam("s", expanding=True)), {"s": sids}).all():
+            pms[int(sid)].add(int(pm))
+    norm = lambda v: json.dumps(v, sort_keys=True, default=str)  # noqa: E731
+    out = []
+    for r in rows:
+        try:
+            ch = {k: v for k, v in ch_of(r).items() if k != "status"}
+        except ValueError:
+            out.append(r)
+            continue
+        sid = r["schedule_item_id"]
+        if not sid:
+            s = (ch.get("start_date") or [None, None])[1] or iso(r["visit_first"])
+            e = (ch.get("end_date") or [None, None])[1] or iso(r["visit_last"])
+            if any(iso(it["start_date"]) == s and iso(it["end_date"]) == e for it in by_cid.get(int(r["qbo_customer_id"]), [])):
+                continue
+            out.append(r)
+            continue
+        it = lines.get(int(sid))
+        if not it or it["status"] == "canceled":
+            continue                    # the line is gone: nothing left to compare
+        cur = _current({**it, "eend": None})
+        same = True
+        for k, pair in ch.items():
+            new = pair[1] if isinstance(pair, list) and len(pair) == 2 else pair
+            if k == "crews":
+                ok = sorted(crews.get(int(sid), [])) == sorted(new or [])
+            elif k == "pms":
+                ok = pms.get(int(sid), set()) == {int(x) for x in (new or [])}
+            elif k in cur:
+                ok = norm(cur[k]) == norm(new)
+            else:
+                ok = False
+            if not ok:
+                same = False
+                break
+        if not same:
+            out.append(r)
+    return out
+
+
 def _notify_differences(rows):
     """One bell notice per project when the Job Schedule says something the app
     doesn't (once per set of differences: the dedupe key carries their hash)."""
@@ -640,7 +718,8 @@ def _notify_differences(rows):
         by[r["cid"]].append(r)
     if not by:
         return
-    users = N.users_with_capability("page.assignment")
+    from app.help.watch import office_users
+    users = office_users()
     with engine.connect() as conn:
         names = {r[0]: (r[1], r[2]) for r in conn.execute(text(
             "SELECT id, qbo_id, display_name FROM qbo_customers WHERE id IN :i").bindparams(

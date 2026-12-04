@@ -643,7 +643,12 @@ setShell({
         const id = t.getAttribute("data-crew-id"), field = t.getAttribute("data-crew-field");
         let body, reload = false;
         if (field === "parent_id") { body = { parent_id: t.value ? Number(t.value) : null }; reload = true; }
-        else if (field === "vendor_qbo_id") body = { vendor_qbo_id: t.value || null };
+        else if (field === "vendor_qbo_id") {
+          // Typing on a closed <select> (type-ahead) fires "change" per keystroke:
+          // wait until the user leaves the field, then save once.
+          if (t._kbd && !e._flush && document.activeElement === t) { t._kbdPending = true; return; }
+          body = { vendor_qbo_id: t.value || null };
+        }
         else if (field === "color") body = { color: t.value };
         else if (field === "crew_capacity") {
           const raw = t.value.trim();
@@ -664,6 +669,21 @@ setShell({
     };
     teamsRoot._teamsInlineHandler = handler;
     teamsRoot.addEventListener("change", handler);
+    // Vendor select type-ahead: remember keyboard use, save on leaving the field.
+    if (teamsRoot._teamsKbdHandler) teamsRoot.removeEventListener("keydown", teamsRoot._teamsKbdHandler);
+    if (teamsRoot._teamsBlurHandler) teamsRoot.removeEventListener("focusout", teamsRoot._teamsBlurHandler);
+    teamsRoot._teamsKbdHandler = (e) => {
+      if (e.target.matches && e.target.matches('[data-crew-field="vendor_qbo_id"]')) e.target._kbd = true;
+    };
+    teamsRoot._teamsBlurHandler = (e) => {
+      const t = e.target;
+      if (!t.matches || !t.matches('[data-crew-field="vendor_qbo_id"]')) return;
+      const pending = t._kbdPending;
+      t._kbd = false; t._kbdPending = false;
+      if (pending) handler({ target: t, _flush: true });
+    };
+    teamsRoot.addEventListener("keydown", teamsRoot._teamsKbdHandler);
+    teamsRoot.addEventListener("focusout", teamsRoot._teamsBlurHandler);
   }
 
   // --- Field-forms passcodes: set/rotate + deactivate (Teams → Work Crews) ---

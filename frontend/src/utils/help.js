@@ -73,6 +73,7 @@ function renderHelpMenu(p) {
   p.innerHTML = `
     ${key ? item("page", `Tour this page`, seen ? "seen" : TOURS[key].title) : `<div class="hp-mi hp-mi-off">No tour for this page yet</div>`}
     ${item("app", "Tour the app", toursSeen && toursSeen.app === "done" ? "seen" : "2 min")}
+    ${toursSeen && toursSeen._all ? item("tours-on", "Turn tour offers back on", "pages offer their tour once") : item("tours-off", "Don't offer tours", "Tour this page still works")}
     ${item("explain", "Explain a control", "click anything")}
     <div class="hp-sep"></div>
     ${item("news", "What's new")}
@@ -84,6 +85,8 @@ function renderHelpMenu(p) {
     const a = b.dataset.act;
     if (a === "page") startTour(key);
     else if (a === "app") startTour("app");
+    else if (a === "tours-off") stopTourOffers();
+    else if (a === "tours-on") { markTour("_all", null); toast("Tour offers are back on: each page offers its tour once."); }
     else if (a === "explain") explainMode();
     else if (a === "news") checkWhatsNew(true);
     else if (a === "feedback") openFeedback();
@@ -112,28 +115,51 @@ function ago(iso) {
   return d.toLocaleDateString();
 }
 
+// One entry per project: what kinds of change (chips), the merged changes (first
+// three, "+N more" opens the rest), who made them and when.
 async function renderNotifications(p) {
   p.innerHTML = `<div class="hp-ph">Loading…</div>`;
   let r;
-  try { r = await api("/notifications?limit=30"); } catch (e) { p.innerHTML = `<div class="hp-ph">Couldn't load notifications.</div>`; return; }
+  try { r = await api("/notifications?limit=40"); } catch (e) { p.innerHTML = `<div class="hp-ph">Couldn't load notifications.</div>`; return; }
+  const who = (w) => w.map((x) => esc(String(x).split("@")[0])).join(", ");
+  const entry = (n, i) => {
+    const more = n.lines.length - 3;
+    return `
+      <div class="hp-n ${n.unread ? "hp-n-new" : ""}" data-i="${i}" role="button" tabindex="0">
+        <span class="hp-n-t">${esc(n.title)}</span>
+        <span class="hp-n-tags">${n.tags.map((t) => `<span class="hp-n-tag">${esc(t)}</span>`).join("")}</span>
+        ${n.lines.length ? `<span class="hp-n-b">${n.lines.slice(0, 3).map(esc).join("\n")}</span>` : ""}
+        ${more > 0 ? `<span class="hp-n-b hp-n-rest hidden">${n.lines.slice(3).map(esc).join("\n")}</span>
+          <button type="button" class="hp-n-more" data-more>+${more} more</button>` : ""}
+        <span class="hp-n-d">${n.n > 1 ? `${n.n} updates · ` : ""}${n.who.length ? `by ${who(n.who)} · ` : ""}${ago(n.created_at)}</span>
+      </div>`;
+  };
   p.innerHTML = `
     <div class="hp-phead"><span class="font-bold">Notifications</span>
       <span class="flex gap-3">${r.unread ? `<button type="button" class="hp-link" data-act="all">Mark all read</button>` : ""}<button type="button" class="hp-link" data-act="prefs">Settings</button></span></div>
-    <div class="hp-nlist">${r.items.length ? r.items.map((n) => `
-      <button type="button" class="hp-n ${n.read_at ? "" : "hp-n-new"}" data-id="${n.id}" data-link="${esc(n.link || "")}">
-        <span class="hp-n-t">${esc(n.title)}</span>
-        ${n.body ? `<span class="hp-n-b">${esc(n.body).slice(0, 220)}</span>` : ""}
-        <span class="hp-n-d">${ago(n.created_at)}</span>
-      </button>`).join("") : `<div class="hp-ph">Nothing yet. Changes to your projects and replies to your feedback will show up here.</div>`}</div>`;
+    <div class="hp-nlist">${r.items.length ? r.items.map(entry).join("") : `<div class="hp-ph">Nothing yet. Changes to your projects and replies to your feedback will show up here.</div>`}</div>`;
   p.querySelector('[data-act="all"]')?.addEventListener("click", async (e) => {
     e.stopPropagation(); await api("/notifications/read-all", { method: "POST" }); refreshBadge(); renderNotifications(p);
   });
   p.querySelector('[data-act="prefs"]')?.addEventListener("click", (e) => { e.stopPropagation(); p.classList.add("hidden"); openPrefs(); });
-  p.querySelectorAll(".hp-n").forEach((b) => b.addEventListener("click", async () => {
-    p.classList.add("hidden");
-    api(`/notifications/${b.dataset.id}/read`, { method: "POST" }).then(refreshBadge).catch(() => {});
-    if (b.dataset.link) location.hash = b.dataset.link.replace(/^#?/, "#");
-  }));
+  p.querySelectorAll(".hp-n").forEach((el) => {
+    const n = r.items[Number(el.dataset.i)];
+    const open = () => {
+      p.classList.add("hidden");
+      if (n.unread) api("/notifications/read", { method: "POST", body: JSON.stringify({ ids: n.ids, key: n.key }) }).then(refreshBadge).catch(() => {});
+      if (n.link) location.hash = n.link.replace(/^#?/, "#");
+    };
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-more]")) {
+        e.stopPropagation();
+        el.querySelector(".hp-n-rest")?.classList.remove("hidden");
+        e.target.remove();
+        return;
+      }
+      open();
+    });
+    el.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+  });
 }
 
 async function openPrefs() {
@@ -193,6 +219,11 @@ export function openFeedback(kind = "bug") {
       ${[["bug", "Something's wrong"], ["idea", "Idea"], ["question", "Question"]].map(([k, l]) => `<button type="button" role="tab" class="tab" data-kind="${k}" aria-selected="${k === kind}">${l}</button>`).join("")}
     </div>
     <textarea id="fbMsg" class="input w-full" rows="6" placeholder="What happened, or what would help? For a bug: what you clicked and what you expected."></textarea>
+    <div class="hp-drop" id="fbDrop">
+      <div class="hp-shots" id="fbShots"></div>
+      <div>Screenshot (optional): paste one (Ctrl+V), drop an image here, <button type="button" class="hp-linkbtn" data-pick>choose a file</button> or <button type="button" class="hp-linkbtn" data-capture>capture this page</button>.</div>
+      <input type="file" id="fbFile" accept="image/png,image/jpeg,image/webp" multiple hidden>
+    </div>
     <div class="text-xs text-black/45 mt-2">Sent with it: this page (${esc(page)}), your browser and screen size.</div>
     <div id="fbErr" class="text-sm text-rose-600 min-h-[1.25rem] mt-1"></div>
     <div class="flex justify-end gap-2 mt-2"><button type="button" class="pd-btn" data-x>Cancel</button><button type="button" class="btn-primary" id="fbSend">Send</button></div>`);
@@ -201,17 +232,113 @@ export function openFeedback(kind = "bug") {
     k = b.dataset.kind;
     m.querySelectorAll("[data-kind]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
   }));
+  const shots = wireShots(m);
   m.querySelector("#fbSend").addEventListener("click", async () => {
     const msg = m.querySelector("#fbMsg").value.trim();
-    if (!msg) { m.querySelector("#fbErr").textContent = "Write a short message first."; return; }
+    const err = m.querySelector("#fbErr");
+    if (!msg) { err.textContent = "Write a short message first."; return; }
+    const btn = m.querySelector("#fbSend");
+    btn.disabled = true;
+    let r;
     try {
-      await api("/help/feedback", { method: "POST", body: JSON.stringify({
+      r = await api("/help/feedback", { method: "POST", body: JSON.stringify({
         kind: k, message: msg, page: location.hash, page_title: page,
         browser: navigator.userAgent, viewport: `${innerWidth}x${innerHeight}`,
       }) });
-      closeModal(m); toast("Thanks, it's been sent. You'll see the reply under Help → My feedback.");
-    } catch (e) { m.querySelector("#fbErr").textContent = "Couldn't send it. Try again in a moment."; }
+    } catch (e) { btn.disabled = false; err.textContent = "Couldn't send it. Try again in a moment."; return; }
+    let failed = 0;
+    for (const f of shots.files()) {
+      const fd = new FormData(); fd.append("file", f, f.name || "screenshot.png");
+      try { await api(`/help/feedback/${r.id}/attachments`, { method: "POST", body: fd }); } catch (_) { failed++; }
+    }
+    closeModal(m);
+    toast(failed ? `Sent, but ${failed} screenshot${failed > 1 ? "s" : ""} didn't upload.` : "Thanks, it's been sent. You'll see the reply under Help → My feedback.");
   });
+}
+
+// ---- feedback screenshots: paste, drop, pick a file, or capture the page
+const SHOT_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const SHOT_MAX = 5 * 1024 * 1024, SHOT_COUNT = 6;
+const H2C_URL = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+let h2cLoading = null;
+
+function loadHtml2canvas() {
+  if (window.html2canvas) return Promise.resolve(window.html2canvas);
+  if (!h2cLoading) {
+    h2cLoading = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = H2C_URL; s.async = true;
+      s.onload = () => resolve(window.html2canvas);
+      s.onerror = () => { h2cLoading = null; reject(new Error("Couldn't load the capture tool")); };
+      document.head.appendChild(s);
+    });
+  }
+  return h2cLoading;
+}
+
+function wireShots(m) {
+  const files = [];
+  const box = m.querySelector("#fbShots"), drop = m.querySelector("#fbDrop"), input = m.querySelector("#fbFile");
+  const err = (t) => { m.querySelector("#fbErr").textContent = t || ""; };
+  const draw = () => {
+    box.innerHTML = files.map((f, i) => `<div class="hp-shot"><img alt="Screenshot ${i + 1}" data-view="${i}"><button type="button" class="hp-shot-x" data-rm="${i}" aria-label="Remove screenshot">×</button></div>`).join("");
+    box.querySelectorAll("img[data-view]").forEach((img) => {
+      const url = URL.createObjectURL(files[+img.dataset.view]);
+      img.src = url; img.onload = () => URL.revokeObjectURL(url);
+    });
+    box.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => { files.splice(+b.dataset.rm, 1); draw(); }));
+  };
+  const add = (list) => {
+    err("");
+    for (const f of list) {
+      if (!f || !SHOT_TYPES.includes(f.type)) { err("Screenshots must be PNG, JPEG or WebP images."); continue; }
+      if (f.size > SHOT_MAX) { err("Screenshots can be up to 5 MB each."); continue; }
+      if (files.length >= SHOT_COUNT) { err(`Up to ${SHOT_COUNT} screenshots.`); break; }
+      files.push(f);
+    }
+    draw();
+  };
+  m.addEventListener("paste", (e) => {
+    const imgs = [...(e.clipboardData?.items || [])].filter((it) => it.kind === "file" && it.type.startsWith("image/")).map((it) => it.getAsFile());
+    if (imgs.length) { e.preventDefault(); add(imgs); }
+  });
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("hp-drop-on"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("hp-drop-on"));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("hp-drop-on"); add([...(e.dataTransfer?.files || [])]); });
+  m.querySelector("[data-pick]").addEventListener("click", () => input.click());
+  input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
+  m.querySelector("[data-capture]").addEventListener("click", async (e) => {
+    const b = e.currentTarget; b.disabled = true; err("");
+    try {
+      const h2c = await loadHtml2canvas();
+      m.style.visibility = "hidden";                      // capture the page, not this dialog
+      const scale = Math.min(1, 1600 / Math.max(1, innerWidth));
+      const canvas = await h2c(document.body, { useCORS: true, logging: false, scale,
+        x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, windowWidth: innerWidth, windowHeight: innerHeight,
+        ignoreElements: (el) => el === m || el.classList?.contains("hp-toast") });
+      const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+      if (blob) add([new File([blob], "page-capture.png", { type: "image/png" })]);
+      else err("Couldn't capture the page. Paste a screenshot instead.");
+    } catch (_) {
+      err("Couldn't capture the page. Paste a screenshot instead (Windows: Win+Shift+S, then Ctrl+V here).");
+    } finally { m.style.visibility = ""; b.disabled = false; }
+  });
+  return { files: () => files.slice() };
+}
+
+// Thumbnails for sent feedback (#/help-mine, #/help-admin). Click = full size.
+export function shotThumbs(list) {
+  const ok = (list || []).filter((a) => a.url);
+  if (!ok.length) return "";
+  return `<div class="hp-shots mt-2">${ok.map((a) => `<button type="button" class="hp-shot" data-shot="${esc(a.url)}" title="Open the screenshot"><img src="${esc(a.url)}" alt="Screenshot" loading="lazy"></button>`).join("")}</div>`;
+}
+
+export function wireShotThumbs(root) {
+  root.querySelectorAll("[data-shot]").forEach((b) => b.addEventListener("click", () => {
+    const v = modal(`<img src="${esc(b.dataset.shot)}" alt="Screenshot" class="hp-shot-full">
+      <div class="flex justify-end mt-3"><button type="button" class="btn-primary" data-x>Close</button></div>`, { wide: true });
+    v.querySelector(".hp-modal-card").classList.add("hp-shot-card");
+  }));
 }
 
 // ------------------------------------------------------------------ what's new
@@ -250,7 +377,8 @@ async function checkWhatsNew(force = false) {
 
 // ------------------------------------------------------------------ first-visit offer
 function maybeOfferTour() {
-  if (!toursSeen || document.querySelector(".hp-tour")) return;
+  // "_all" = the person chose "Don't offer tours" (Help menu or the offer itself).
+  if (!toursSeen || toursSeen._all || document.querySelector(".hp-tour")) return;
   const firstEver = !toursSeen.app;
   const key = firstEver ? "app" : tourFor(curHash());
   if (!key || toursSeen[key] || offeredThisSession.has(key)) return;
@@ -259,7 +387,15 @@ function maybeOfferTour() {
   toast(label, [
     { label: "Start", fn: () => startTour(key) },
     { label: "No thanks", fn: () => markTour(key, "skipped") },
+    { label: "Don't offer tours", fn: stopTourOffers },
   ]);
+}
+
+// Stop every page from offering its tour (saved per person as tour key "_all").
+// Help → Tour this page, Tour the app and What's new "Show me" still run tours.
+function stopTourOffers() {
+  markTour("_all", "skipped");
+  toast("Tours won't be offered again. Help → Turn tour offers back on brings them back.");
 }
 
 function markTour(key, status) {

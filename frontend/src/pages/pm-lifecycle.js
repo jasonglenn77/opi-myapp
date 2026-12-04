@@ -381,6 +381,13 @@ function jobCardsHtml(d, assignment, cl) {
       <div class="pml-kv"><span>Invoiced</span><b>${money(sp.invoiced)}</b></div>
       <div class="pml-kv"><span>Owed by the customer</span><b>${money(sp.open_ar)}</b></div>
       <div class="pml-kv"><span>Estimates / change orders</span><b>${acc.length} accepted${pend.length ? `, ${pend.length} pending` : ""}</b></div>
+      ${ests.some((e) => e.co) ? `<table class="pml-budget pml-cos"><thead><tr><th>Change order</th><th>Amount</th></tr></thead><tbody>
+        ${ests.filter((e) => e.co).map((e) => {
+          const w = e.work && (e.work.start || e.work.end) ? `Work ${md(e.work.start)}–${md(e.work.finish || e.work.end)}` : "No work dates yet";
+          const stl = e.status === "Pending" ? "Waiting on the customer" : e.status === "Rejected" ? "Declined" : (e.invoiced ? "Approved · invoiced" : "Approved · not invoiced");
+          return `<tr><td>#${esc(e.doc || "")} <span class="text-[11px] font-semibold ${e.status === "Pending" ? "text-amber-700" : e.status === "Rejected" ? "text-black/45" : "text-emerald-700"}">${esc(stl)}</span><div class="text-[10px] text-black/45">${esc(w)}</div></td><td>${money(e.total)}</td></tr>`; }).join("")}
+        </tbody></table>
+        <div class="text-[11px] text-black/45 mt-1">Something the customer should pay for? Tell the office: they write the change order in QuickBooks, and it shows here once it's synced.</div>` : ""}
       ${lines.length ? `<table class="pml-budget"><thead><tr><th>Budget line</th><th>Spent</th><th>Budget</th></tr></thead><tbody>
         ${lines.map((l) => { const pct = l.budget ? l.spent / l.budget : null; const cls = pct == null ? "" : pct > 1 ? "over" : pct >= 0.8 ? "warn" : "";
           return `<tr><td>${esc(l.bucket)}<div class="pmb-bar ${cls}"><i style="width:${Math.min(100, Math.round((pct || 0) * 100))}%"></i></div></td>

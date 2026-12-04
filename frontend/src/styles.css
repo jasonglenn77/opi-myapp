@@ -1572,11 +1572,35 @@ details[open] > summary > .cfx-chev { transform:rotate(90deg); }
 .hp-n-t { font-size:13.5px; font-weight:700; }
 .hp-n-b { font-size:12.5px; color:rgba(0,0,0,.6); white-space:pre-line; }
 .hp-n-d { font-size:11.5px; color:rgba(0,0,0,.45); }
+.hp-n { cursor:pointer; }
+.hp-n-tags { display:flex; flex-wrap:wrap; gap:4px; margin:1px 0 2px; }
+.hp-n-tag { font-size:10.5px; font-weight:700; letter-spacing:.02em; padding:1px 7px; border-radius:999px; background:rgba(79,127,97,.12); color:#2f5a40; }
+.hp-n-more { justify-self:start; font-size:12px; font-weight:600; color:#2f5a40; text-decoration:underline; }
 .hp-modal { position:fixed; inset:0; z-index:80; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:16px; }
 .hp-modal-card { background:#fff; color:#0b0f14; border-radius:16px; box-shadow:0 20px 60px rgba(0,0,0,.4); width:100%; max-width:460px; max-height:calc(100vh - 32px); overflow:auto; padding:20px; }
 .hp-modal-card.hp-wide { max-width:620px; }
 .hp-news { display:grid; gap:10px; }
 .hp-note { border:1px solid rgba(0,0,0,.08); border-radius:12px; padding:12px 14px; background:#f8fafc; }
+/* Feedback screenshots (2026-12-04) */
+.hp-drop { margin-top:8px; border:1.5px dashed rgba(0,0,0,.18); border-radius:12px; padding:10px 12px; font-size:12px; color:rgba(0,0,0,.6); }
+.hp-drop.hp-drop-on { border-color:#2563eb; background:#eff6ff; }
+.hp-linkbtn { font-weight:700; color:#1d4ed8; }
+.hp-linkbtn:hover { text-decoration:underline; }
+.hp-linkbtn:disabled { opacity:.5; }
+.hp-shots { display:flex; flex-wrap:wrap; gap:8px; }
+.hp-shots:not(:empty) { margin-bottom:8px; }
+.hp-shot { position:relative; width:96px; height:64px; padding:0; border-radius:8px; overflow:hidden; border:1px solid rgba(0,0,0,.12); background:#f4f5f7; }
+.hp-shot img { width:100%; height:100%; object-fit:cover; display:block; cursor:zoom-in; }
+.hp-shot-x { position:absolute; top:2px; right:2px; width:20px; height:20px; border-radius:999px; background:rgba(0,0,0,.65); color:#fff; font-size:14px; line-height:20px; text-align:center; }
+.hp-modal-card.hp-shot-card { max-width:min(1100px, calc(100vw - 32px)); }
+.hp-shot-full { display:block; max-width:100%; max-height:calc(100vh - 140px); margin:0 auto; border-radius:8px; }
+/* Feedback list on #/help-admin: compact rows, chevron opens the card */
+.fbk-head { display:flex; align-items:flex-start; gap:8px; cursor:pointer; }
+.fbk-chev { flex-shrink:0; width:28px; height:28px; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; color:rgba(0,0,0,.5); transition:transform .15s ease; }
+.fbk-chev:hover { background:rgba(0,0,0,.05); color:rgba(0,0,0,.8); }
+.fbk-open .fbk-chev { transform:rotate(90deg); }
+.fbk-clamp { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.fbk-prev { font-size:12px; color:rgba(0,0,0,.55); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
 .hp-toast { position:fixed; z-index:85; right:16px; bottom:16px; max-width:min(440px, calc(100vw - 32px)); display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:12px 14px; border-radius:14px; background:#fff; color:#0b0f14; font-size:13.5px; font-weight:600; box-shadow:0 12px 40px rgba(0,0,0,.4); }
 @media (max-width:1023px) { .hp-toast { bottom:84px; left:16px; right:16px; } }
 .hp-tour { position:fixed; inset:0; z-index:90; }
@@ -2077,3 +2101,6 @@ a.pmb-row:hover { background:#eef4ff; }
 .sbx-items input { width:100%; text-align:right; }
 .sbx-do .input { width:auto; display:inline-block; }
 .is-sandbox #authRoot a.fixed.top-4 { top:2.75rem; }
+/* All Projects → Assignment tab is read-only (2026-12-02): controls stay visible, look inactive. */
+.ap-readonly input, .ap-readonly select, .ap-readonly textarea { background:#f8fafc; color:rgba(15,23,42,.8); }
+.ap-readonly button { opacity:.55; }

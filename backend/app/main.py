@@ -242,6 +242,7 @@ class WorkCrewCreateRequest(BaseModel):
     sort_order: int = 0
     boss_name: Optional[str] = None       # Crew Model v2: company boss/owner (parents)
     crew_capacity: Optional[int] = None   # Crew Model v2: how many crews the company fields (0-99)
+    vendor_qbo_id: Optional[str] = None   # QBO vendor the company is paid through (parents only)
 
 class WorkCrewUpdateRequest(BaseModel):
     name: Optional[str] = None
@@ -1193,6 +1194,8 @@ def create_work_crew(req: WorkCrewCreateRequest, admin=Depends(require_capabilit
     color = validate_hex_color(req.color)
     boss_name = (req.boss_name or "").strip() or None
     crew_capacity = validate_crew_capacity(req.crew_capacity)
+    # The QBO vendor link lives on the company (parent) row only — leads never carry one.
+    vendor_qbo_id = None if parent_id is not None else ((req.vendor_qbo_id or "").strip() or None)
 
     if parent_id is not None:
         with engine.connect() as conn:
@@ -1206,9 +1209,9 @@ def create_work_crew(req: WorkCrewCreateRequest, admin=Depends(require_capabilit
         with engine.begin() as conn:
             new_id = conn.execute(text("""
                 INSERT INTO work_crews (name, code, parent_id, color, is_active, sort_order,
-                                        boss_name, crew_capacity)
+                                        boss_name, crew_capacity, vendor_qbo_id)
                 VALUES (:name, :code, :parent_id, :color, :is_active, :sort_order,
-                        :boss_name, :crew_capacity)
+                        :boss_name, :crew_capacity, :vendor_qbo_id)
             """), {
                 "name": name,
                 "code": code,
@@ -1218,13 +1221,14 @@ def create_work_crew(req: WorkCrewCreateRequest, admin=Depends(require_capabilit
                 "sort_order": int(req.sort_order or 0),
                 "boss_name": boss_name,
                 "crew_capacity": crew_capacity,
+                "vendor_qbo_id": vendor_qbo_id,
             }).lastrowid
     except Exception:
         raise HTTPException(status_code=400, detail="Could not create work crew (code may already exist)")
 
     record_audit(admin, "crew.create", "work_crew", new_id, name,
                  {"parent_id": parent_id, "code": code, "boss_name": boss_name,
-                  "crew_capacity": crew_capacity})
+                  "crew_capacity": crew_capacity, "vendor_qbo_id": vendor_qbo_id})
     return {"ok": True, "id": new_id}
 
 

@@ -1,26 +1,18 @@
 // Schedule page: month view by crew, with PM badges and tooltips.
-// CR4: clicking a project on the grid opens an assignment-editor modal that
-// reuses the Assignment page's endpoints (/assignment/bundle + /assignment/save
-// incl. crew_assignments v2) and the shared history renderer.
+// 2026-12-02 (page review step 3): clicking a project opens Project Setup's own
+// dates/PM/crew editor (assignment-panel.js, package-aware) in a pop-up, with
+// "Open in Project Setup". The old copy of the retired Assignment page's editor
+// (any status, cancel without a reason, new lines in the first package) is gone.
+// Each bar's tooltip names the estimates its package holds.
 import { api, fetchMe, hasCapability } from "../api.js";
+import { mountAssignmentPanel } from "./assignment-panel.js";
 import { setShell } from "../shell.js";
 // 0078: project holds — held lines render as a slate hatched bar.
 import { loadHolds, holdTitle } from "../utils/hold.js";
 import { escapeHtml } from "../utils/html.js";
-import {
-  historyBadgeHtml, historyPanelHtml, loadHistory, invalidateHistory, cachedHistory,
-  historyCountOf,
-} from "../utils/assignment-history.js";
-import {
-  entryLabel, toDraftEntry, crewFieldsFor, crewEditorBodyHtml,
-  handleCrewEditorClick, handleCrewEditorChange, handleCrewEditorInput,
-  timeOffRangeLabel,
-} from "../utils/crew-editor.js";
+import { timeOffRangeLabel } from "../utils/crew-editor.js";
 // 0062: shared "Days off" (non-working days) control + day checks.
-import {
-  nonWorkingButtonLabel, openNonWorkingEditor, nonWorkingSummary,
-  isNonWorkingYmd,
-} from "../utils/nonworking.js";
+import { nonWorkingSummary, isNonWorkingYmd } from "../utils/nonworking.js";
 
 export async function schedulePage(routeFn) {
   // --- date helpers (no timezone surprises: treat as local dates)
@@ -109,29 +101,12 @@ export async function schedulePage(routeFn) {
     needsCrew: needsCrewOn,
   };
 
-  // ── CR4: Schedules-page assignment modal ─────────────────────────────────
-  // Opens on project click; lists EVERY schedule line of the project (each
-  // editable) + "+ Add assignment line". Saves go through the exact same
-  // /assignment/save payload the Assignment page sends (crew_assignments v2
-  // included); after a save the modal closes and the schedule re-fetches in
-  // place (scroll kept). Editing is gated by the same capabilities the
-  // Assignment page's save uses (assignment.edit_any / edit_own — the server
-  // still enforces per-project scope for edit_own); read-only otherwise.
-  const MODAL_STATUS_OPTIONS = [
-    ["needs_attention", "Needs Attention"], ["pending", "Pending"],
-    ["not_started", "Not Started"], ["in_progress", "In Progress"],
-    ["on_hold", "On Hold"], ["completed", "Completed"], ["canceled", "Canceled"],
-  ];
-  const MODAL_TRAVEL_OPTIONS = [[0, "None"], [2, "2 days"], [3, "3 days"], [4, "4 days"]];
-  const MODAL_EQUIP_OPTIONS = ["", "Equip", "No Equip", "Electric"];
-
-  async function openAssignModal(qboCustomerId, projectName) {
+  // ── Project pop-up: Project Setup's editor ─────────────────────────────
+  // The same editor as Setup's Dates step (per package, with reasons for date
+  // changes); saving there refreshes the grid when the pop-up closes.
+  function openAssignModal(qboCustomerId, projectName, setupKey, estimates) {
     document.getElementById("schedAssignModal")?.remove();
-
-    let me = null;
-    try { me = await fetchMe(); } catch { /* capability check falls back to read-only */ }
-    const canEdit = !!me && (hasCapability("assignment.edit_any") || hasCapability("assignment.edit_own"));
-
+    let changed = false;
     const overlay = document.createElement("div");
     overlay.id = "schedAssignModal";
     overlay.className = "schm-overlay";
@@ -140,313 +115,27 @@ export async function schedulePage(routeFn) {
         <div class="schm-head">
           <div>
             <div class="schm-title">${escapeHtml(projectName || "Project")}</div>
-            <div class="schm-sub">Assignment lines — same data as the Assignment page.</div>
+            <div class="schm-sub">${estimates ? `Estimates #${escapeHtml(estimates)} · ` : ""}Dates, PMs and crews, as in Project Setup.
+              ${setupKey ? `<a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(setupKey)}">Open in Project Setup</a>` : ""}</div>
           </div>
           <button type="button" class="schm-x" data-m-close="1" aria-label="Close">✕</button>
         </div>
-        <div class="schm-body"><div class="ah-loading">Loading assignment…</div></div>
+        <div class="schm-body" data-m-panel></div>
       </div>`;
     document.body.appendChild(overlay);
-    const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener("keydown", onKey);
+      if (changed) loadAndRender();
+    };
     const onKey = (e) => { if (e.key === "Escape") close(); };
     document.addEventListener("keydown", onKey);
     overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
-
-    let bundle;
-    try {
-      bundle = await api(`/assignment/bundle?qbo_customer_id=${encodeURIComponent(qboCustomerId)}`);
-    } catch (e) {
-      overlay.querySelector(".schm-body").innerHTML =
-        `<div class="schm-ro">Failed to load assignment: ${escapeHtml(e?.message || String(e))}</div>`;
-      return;
-    }
-
-    const pms = bundle.project_managers || [];
-    const histOpen = new Set();
-
-    // Draft lines from the bundle — crew entries via the SHARED editor module
-    // (utils/crew-editor.js, CR5 B1 de-fork): toDraftEntry derives company/
-    // lead for legacy rows exactly like the Assignment page + workspace tab.
-    const lines = (bundle.schedule_items || []).map((it) => ({
-      id: it.id,
-      status: it.status || "needs_attention",
-      start_date: it.start_date ? String(it.start_date).slice(0, 10) : "",
-      end_date: it.end_date ? String(it.end_date).slice(0, 10) : "",
-      wire_guidance: it.wire_guidance ? 1 : 0,
-      travel_days: Number(it.travel_days || 0),
-      overage_days: Number(it.overage_days || 0),
-      equipment_type: it.equipment_type || "",
-      notes: it.notes || "",
-      non_working: it.non_working || null,
-      is_extra_row: it.is_extra_row,
-      history_count: it.history_count,
-      pms: (it.active_project_managers || []).map((x) => ({
-        project_manager_id: Number(x.project_manager_id), is_primary: !!x.is_primary })),
-      crews: (it.active_work_crews || []).map((x) => toDraftEntry(bundle, x)),
-    }));
-    if (!lines.length) {
-      lines.push(blankLine());
-    }
-    function blankLine() {
-      return { id: null, status: "not_started", start_date: "", end_date: "",
-               wire_guidance: 0, travel_days: 0, overage_days: 0,
-               equipment_type: "", notes: "", non_working: null,
-               is_extra_row: 1, history_count: null,
-               pms: [], crews: [], _new: true };
-    }
-
-    // Slot codes taken by the OTHER lines' drafts (host-specific bit the
-    // shared editor needs for its slot auto-suggest).
-    const takenSlots = (skipLine) => {
-      const taken = new Set();
-      lines.forEach((ln, li) => {
-        if (li === skipLine) return;
-        (ln.crews || []).forEach((c) => { if (c.slot_code) taken.add(String(c.slot_code).toUpperCase()); });
-      });
-      return taken;
-    };
-
-    const dis = canEdit ? "" : "disabled";
-
-    function lineHtml(ln, i) {
-      const pmRows = pms.map((pm) => {
-        const name = `${pm.first_name || ""} ${pm.last_name || ""}`.trim() || pm.email || `PM ${pm.id}`;
-        const on = ln.pms.some((x) => String(x.project_manager_id) === String(pm.id));
-        const prim = ln.pms.find((x) => x.is_primary)?.project_manager_id;
-        return `
-          <label class="schm-pickrow">
-            <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
-              <input type="checkbox" class="h-4 w-4" data-m-pmchk="${i}" data-id="${pm.id}" ${on ? "checked" : ""} ${dis}/>
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
-            </span>
-            <span class="schm-prim">Primary
-              <input type="radio" name="schm-pmprim-${i}" class="h-3.5 w-3.5" data-m-pmprim="${i}" data-id="${pm.id}"
-                ${String(prim ?? "") === String(pm.id) ? "checked" : ""} ${dis}/>
-            </span>
-          </label>`;
-      }).join("") || `<div class="ah-loading">No active PMs.</div>`;
-
-      // CR5 B1 de-fork: the crew-entry markup comes from the SHARED editor
-      // module (same as assignment.js + assignment-panel.js) — no forked copy.
-      // Read-only mode renders a plain label list instead of the editor.
-      const crewBox = canEdit
-        ? crewEditorBodyHtml(bundle, ln.crews, `schm-crewprim-${i}`,
-            { start: ln.start_date, end: ln.end_date, overage: ln.overage_days })
-        : `<div class="schm-boxhead">Crews — company first, lead optional</div>`
-          + ((ln.crews || []).map((e) => `
-            <div class="schm-pickrow"><span>${escapeHtml(entryLabel(bundle, e))}${e.slot_code ? ` (${escapeHtml(e.slot_code)})` : ""}${e.is_primary ? ` <span class="text-black/40">· primary</span>` : ""}</span></div>`).join("")
-            || `<div class="ah-loading">No crew on this line yet.</div>`);
-
-      const open = ln.id != null && histOpen.has(String(ln.id));
-      const cachedH = ln.id != null ? cachedHistory(ln.id) : null;
-      const histCount = ln.id != null ? (cachedH ? historyCountOf(cachedH) : ln.history_count) : null;
-
-      return `
-        <div class="schm-line ${ln.id == null ? "schm-new" : ""}" data-m-line="${i}">
-          <div class="schm-linehead">
-            <span class="schm-linetag">Line ${i + 1}${ln.id == null ? " · new (not saved yet)" : (ln.is_extra_row ? "" : " · main")}</span>
-            <span style="display:inline-flex;align-items:center;gap:8px;">
-              ${ln.id != null ? historyBadgeHtml(ln.id, histCount, open) : ""}
-              <span class="schm-msg" data-m-msg="${i}"></span>
-              ${canEdit ? `<button type="button" class="btn-primary text-xs px-3 py-1.5" data-m-save="${i}">Save</button>` : ""}
-            </span>
-          </div>
-          ${open ? historyPanelHtml(ln.id) : ""}
-          <div class="schm-grid">
-            <div><span class="schm-l">Status</span>
-              <select class="input text-xs py-1.5" data-m-f="status" data-i="${i}" ${dis}>
-                ${MODAL_STATUS_OPTIONS.filter(([v]) => v !== "on_hold" || ln.status === "on_hold").map(([v, l]) => `<option value="${v}" ${ln.status === v ? "selected" : ""}>${l}</option>`).join("")}
-              </select></div>
-            <div><span class="schm-l">Start</span>
-              <input type="date" class="input text-xs py-1.5" data-m-f="start_date" data-i="${i}" value="${escapeHtml(ln.start_date)}" ${dis}/></div>
-            <div><span class="schm-l">End</span>
-              <input type="date" class="input text-xs py-1.5" data-m-f="end_date" data-i="${i}" value="${escapeHtml(ln.end_date)}" ${dis}/></div>
-            <div><span class="schm-l">Overage days</span>
-              <input type="number" min="0" step="1" class="input text-xs py-1.5" data-m-f="overage_days" data-i="${i}" value="${ln.overage_days || 0}" ${dis}/></div>
-            <div><span class="schm-l">Days off</span>
-              <button type="button" class="nwd-btn" data-m-nwd="${i}" title="Non-working days (weekends off / specific dates)" ${dis}>${nonWorkingButtonLabel(ln.non_working)}</button></div>
-            <div><span class="schm-l">Travel days</span>
-              <select class="input text-xs py-1.5" data-m-f="travel_days" data-i="${i}" ${dis}>
-                ${MODAL_TRAVEL_OPTIONS.map(([v, l]) => `<option value="${v}" ${Number(ln.travel_days || 0) === v ? "selected" : ""}>${l}</option>`).join("")}
-              </select></div>
-            <div><span class="schm-l">Equipment</span>
-              <select class="input text-xs py-1.5" data-m-f="equipment_type" data-i="${i}" ${dis}>
-                ${MODAL_EQUIP_OPTIONS.map((v) => `<option value="${escapeHtml(v)}" ${(ln.equipment_type || "") === v ? "selected" : ""}>${v || "None"}</option>`).join("")}
-              </select></div>
-            <div><span class="schm-l">Wire guidance</span>
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#111;padding-top:6px;">
-                <input type="checkbox" class="h-4 w-4" data-m-f="wire_guidance" data-i="${i}" ${ln.wire_guidance ? "checked" : ""} ${dis}/> Yes
-              </label></div>
-            <div style="grid-column:1 / -1;"><span class="schm-l">Notes</span>
-              <input type="text" class="input text-xs py-1.5" data-m-f="notes" data-i="${i}" value="${escapeHtml(ln.notes || "")}" placeholder="—" ${dis}/></div>
-          </div>
-          <div class="schm-row2">
-            <div class="schm-box">
-              ${crewBox}
-            </div>
-            <div class="schm-box">
-              <div class="schm-boxhead">Project managers</div>
-              <div class="schm-boxlist">${pmRows}</div>
-            </div>
-          </div>
-        </div>`;
-    }
-
-    function renderModal() {
-      const body = overlay.querySelector(".schm-body");
-      body.innerHTML = `
-        ${canEdit ? "" : `<div class="schm-ro">Read-only — your role can't edit assignments. Changes are made by the office on the Assignment page.</div>`}
-        ${lines.map(lineHtml).join("")}
-        ${canEdit ? `<button type="button" class="schm-addline" data-m-addline="1">+ Add assignment line</button>` : ""}
-      `;
-    }
-    renderModal();
-
-    function setLineMsg(i, text, ok) {
-      const el = overlay.querySelector(`[data-m-msg="${i}"]`);
-      if (el) { el.textContent = text || ""; el.style.color = ok ? "#047857" : "#b91c1c"; }
-    }
-
-    async function saveLine(i) {
-      const ln = lines[i];
-      if (!ln) return;
-      const payload = {
-        schedule_item_id: ln.id != null ? Number(ln.id) : null,
-        qbo_customer_id: Number(qboCustomerId),
-        status: ln.status || "not_started",
-        start_date: ln.start_date || null,
-        end_date: ln.end_date || null,
-        wire_guidance: ln.wire_guidance ? 1 : 0,
-        travel_days: Number(ln.travel_days) || 0,
-        overage_days: Number(ln.overage_days) || 0,
-        equipment_type: ln.equipment_type || null,
-        notes: ln.notes || null,
-        // 0062: non-working days ride the same payload (null = none).
-        non_working: ln.non_working || null,
-        project_manager_ids: (ln.pms || []).map((x) => Number(x.project_manager_id)),
-        primary_project_manager_id: (ln.pms || []).find((x) => x.is_primary)?.project_manager_id || null,
-        // CR5 B1 de-fork: the exact same v2 + legacy dual-write crew block the
-        // Assignment page and workspace tab ship (shared crewFieldsFor).
-        ...crewFieldsFor(bundle, ln.crews || []),
-      };
-      setLineMsg(i, "Saving…", true);
-      try {
-        const res = await api("/assignment/save", { method: "POST", body: JSON.stringify(payload) });
-        if (res?.schedule_item_id != null) invalidateHistory(res.schedule_item_id);
-        close();
-        await loadAndRender();   // re-fetch + redraw in place (scroll kept)
-      } catch (e) {
-        let friendly = e?.message || "Save failed";
-        try { const p = JSON.parse(friendly); if (p && p.detail) friendly = String(p.detail); } catch { /* not JSON */ }
-        setLineMsg(i, friendly, false);
-      }
-    }
-
-    overlay.addEventListener("click", async (e) => {
-      if (e.target.closest("[data-m-close]")) { close(); return; }
-
-      const histBtn = e.target.closest("[data-hist-toggle]");
-      if (histBtn) {
-        const id = String(histBtn.getAttribute("data-hist-toggle"));
-        if (histOpen.has(id)) histOpen.delete(id);
-        else {
-          histOpen.add(id);
-          renderModal();
-          if (!cachedHistory(id)) { try { await loadHistory(id); } catch { /* keeps loading note */ } }
-        }
-        renderModal();
-        return;
-      }
-
-      const saveBtn = e.target.closest("[data-m-save]");
-      if (saveBtn) { await saveLine(Number(saveBtn.getAttribute("data-m-save"))); return; }
-
-      if (e.target.closest("[data-m-addline]")) {
-        lines.push(blankLine());
-        renderModal();
-        return;
-      }
-
-      // 0062: "Days off" popover — edits the draft; the line's Save button
-      // ships it in the normal payload. NO auto-overage (text hint only).
-      const nwdBtn = e.target.closest("[data-m-nwd]");
-      if (nwdBtn && canEdit) {
-        const i = Number(nwdBtn.getAttribute("data-m-nwd"));
-        const ln = lines[i];
-        if (!ln) return;
-        openNonWorkingEditor(nwdBtn, {
-          value: ln.non_working,
-          startDate: ln.start_date || "",
-          endDate: ln.end_date || "",
-          overageDays: Number(ln.overage_days) || 0,
-          onApply: (v) => { ln.non_working = v; renderModal(); },
-          onFocusOverage: () => overlay.querySelector(`[data-m-f="overage_days"][data-i="${i}"]`)?.focus(),
-        });
-        return;
-      }
-
-      // Shared crew editor (+ Add crew / ✕ remove) — delegated to the module;
-      // the owning line comes from the [data-m-line] wrapper.
-      const lineEl = e.target.closest("[data-m-line]");
-      if (canEdit && lineEl) {
-        const i = Number(lineEl.getAttribute("data-m-line"));
-        if (lines[i] && handleCrewEditorClick(e, lines[i].crews)) { renderModal(); return; }
-      }
+    overlay.addEventListener("click", (e) => {
+      if (e.target.closest("[data-m-close]")) close();
+      if (e.target.closest("a[href^='#/setup']")) close();
     });
-
-    overlay.addEventListener("change", (e) => {
-      const f = e.target.closest("[data-m-f]");
-      if (f) {
-        const ln = lines[Number(f.getAttribute("data-i"))];
-        if (!ln) return;
-        const field = f.getAttribute("data-m-f");
-        if (field === "wire_guidance") ln.wire_guidance = f.checked ? 1 : 0;
-        else if (field === "overage_days") ln.overage_days = Math.max(0, parseInt(f.value) || 0);
-        else if (field === "travel_days") ln.travel_days = Number(f.value) || 0;
-        else ln[field] = f.value;
-        return;
-      }
-      const pmChk = e.target.closest("[data-m-pmchk]");
-      if (pmChk) {
-        const ln = lines[Number(pmChk.getAttribute("data-m-pmchk"))];
-        const id = Number(pmChk.getAttribute("data-id"));
-        if (!ln) return;
-        if (pmChk.checked) {
-          if (!ln.pms.some((x) => x.project_manager_id === id)) ln.pms.push({ project_manager_id: id, is_primary: false });
-        } else {
-          ln.pms = ln.pms.filter((x) => x.project_manager_id !== id);
-        }
-        renderModal();
-        return;
-      }
-      const pmPrim = e.target.closest("[data-m-pmprim]");
-      if (pmPrim && pmPrim.checked) {
-        const ln = lines[Number(pmPrim.getAttribute("data-m-pmprim"))];
-        const id = Number(pmPrim.getAttribute("data-id"));
-        if (!ln) return;
-        if (!ln.pms.some((x) => x.project_manager_id === id)) ln.pms.push({ project_manager_id: id, is_primary: false });
-        ln.pms.forEach((x) => { x.is_primary = x.project_manager_id === id; });
-        renderModal();
-        return;
-      }
-      // Shared crew editor (company select / lead select / primary radio) —
-      // slot auto-suggest excludes the other lines' slot codes.
-      const lineEl = e.target.closest("[data-m-line]");
-      if (lineEl) {
-        const i = Number(lineEl.getAttribute("data-m-line"));
-        if (lines[i]) {
-          const r = handleCrewEditorChange(e, bundle, lines[i].crews, takenSlots(i));
-          if (r.handled) { if (r.rerender) renderModal(); return; }
-        }
-      }
-    });
-
-    overlay.addEventListener("input", (e) => {
-      const lineEl = e.target.closest("[data-m-line]");
-      if (!lineEl) return;
-      const i = Number(lineEl.getAttribute("data-m-line"));
-      if (lines[i]) handleCrewEditorInput(e, lines[i].crews);
-    });
+    mountAssignmentPanel(overlay.querySelector("[data-m-panel]"), qboCustomerId, () => { changed = true; });
   }
 
   // ── 0070: "Crew time off" modal (toolbar) ────────────────────────────────
@@ -996,6 +685,8 @@ export async function schedulePage(routeFn) {
         schedule_item_id: a.schedule_item_id,
         project_id: a.project_id,
         qbo_customer_id: a.qbo_customer_id,
+        project_qbo_id: a.project_qbo_id || "",
+        estimates: a.package_estimates || "",
         project_name_raw: a.project_name || "",
         project: `${a.project_name || ""}${equipmentSuffix}`,
         status: a.project_status || "",
@@ -1232,6 +923,7 @@ export async function schedulePage(routeFn) {
 
         const tip = encodeURIComponent(JSON.stringify({
           project: it.project,
+          estimates: it.estimates || "",
           status: it.status,
           hold_until: it.hold ? it.hold.expected_resume || null : null,
           start_date: it.start_date,
@@ -1251,7 +943,7 @@ export async function schedulePage(routeFn) {
           <div class="flex flex-col gap-px ${wrapClass} mb-px">
             ${pmBadges ? `<div class="flex flex-wrap gap-px">${pmBadges}</div>` : ""}
             <div class="text-[10px] leading-tight font-semibold ${isTravel ? "text-center" : "cursor-pointer hover:underline"} ${isDayoff ? "nwd-cell-label" : ""} break-words"
-              ${isTravel ? "" : `data-proj-tip="${tip}" data-proj-open="${escapeHtml(String(it.qbo_customer_id ?? ""))}" data-proj-pname="${escapeHtml(it.project_name_raw)}"`}>
+              ${isTravel ? "" : `data-proj-tip="${tip}" data-proj-open="${escapeHtml(String(it.qbo_customer_id ?? ""))}" data-proj-key="${escapeHtml(String(it.project_qbo_id || ""))}" data-proj-ests="${escapeHtml(it.estimates || "")}" data-proj-pname="${escapeHtml(it.project_name_raw)}"`}>
               ${escapeHtml(it.project)}${tbdChip}${ncChip}${holdChip}
             </div>
           </div>
@@ -1466,6 +1158,7 @@ export async function schedulePage(routeFn) {
 
         const html = `
           ${data.project ? `<div class="font-extrabold mb-1">${escapeHtml(data.project)}</div>` : ""}
+          ${data.estimates ? `<div class="text-black/70"><span class="font-semibold">Estimates:</span> #${escapeHtml(data.estimates)}</div>` : ""}
           ${data.dayoff ? `<div class="font-extrabold mb-1" style="color:#4b5563;">No work — day off</div>` : ""}
           <div class="text-black/70"><span class="font-semibold">Status:</span> ${escapeHtml(statusLabel(data.status))}</div>
           <div class="text-black/70"><span class="font-semibold">PMs:</span> ${escapeHtml(pms)}</div>
@@ -1503,7 +1196,8 @@ export async function schedulePage(routeFn) {
       const qid = el.getAttribute("data-proj-open");
       if (!qid) return;
       hideTip();
-      openAssignModal(qid, el.getAttribute("data-proj-pname") || "");
+      openAssignModal(qid, el.getAttribute("data-proj-pname") || "", el.getAttribute("data-proj-key") || "",
+        el.getAttribute("data-proj-ests") || "");
     });
 
     // 0070: Unavailable (time-off) cell tooltip — company, count/leads,

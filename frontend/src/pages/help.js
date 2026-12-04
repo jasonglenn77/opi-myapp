@@ -5,7 +5,7 @@ import { api, hasCapability } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C, tabs, day, empty } from "../utils/ui.js";
-import { openFeedback, toast, startTour } from "../utils/help.js";
+import { openFeedback, toast, startTour, shotThumbs, wireShotThumbs } from "../utils/help.js";
 import { TOURS } from "../utils/tours.js";
 
 const KIND = { bug: ["Bug", C.bad], idea: ["Idea", C.info], question: ["Question", C.warn] };
@@ -24,14 +24,17 @@ export async function helpMinePage(routeFn) {
     <div class="card p-4">
       <div class="flex flex-wrap items-center gap-2">${chip(...KIND[f.kind])}${chip(...STATUS[f.status])}<span class="text-xs text-black/50">${when(f.created_at)}${f.page_title ? ` · from ${esc(f.page_title)}` : ""}</span></div>
       <div class="text-sm text-ink-900 whitespace-pre-line mt-2">${esc(f.message)}</div>
+      ${shotThumbs(f.attachments)}
       ${f.reply ? `<div class="mt-3 rounded-xl bg-emerald-50 border border-emerald-200 p-3"><div class="text-xs font-bold text-emerald-800">Reply from ${esc(f.replied_by || "OPI")} · ${when(f.replied_at)}</div><div class="text-sm text-ink-900 whitespace-pre-line mt-1">${esc(f.reply)}</div></div>` : ""}
     </div>`).join("")}</div>`;
+  wireShotThumbs(box);
 }
 
 export async function helpAdminPage(routeFn) {
   if (!hasCapability("users.manage")) { location.hash = "#/help-mine"; return; }
-  let st = { tab: "feedback", status: "open", sel: null };
+  let st = { tab: "feedback", status: "open", sel: null, expanded: [] };
   try { Object.assign(st, JSON.parse(sessionStorage.getItem("opi_help_admin") || "{}")); } catch (_) {}
+  if (!Array.isArray(st.expanded)) st.expanded = [];
   const save = () => { try { sessionStorage.setItem("opi_help_admin", JSON.stringify(st)); } catch (_) {} };
   setShell({ title: "Feedback & what's new", subtitle: "Answer what people send, and tell them what changed.", routeFn,
     bodyHtml: `<div id="haRoot"><div class="card p-6 text-sm text-black/50">Loading…</div></div>` });
@@ -51,29 +54,69 @@ export async function helpAdminPage(routeFn) {
     else toursTab(body);
   }
 
+  // Feedback (2026-12-04, #26): one compact row per message (chips, who, when, the
+  // first two lines, a one-line preview of any reply / staff note); the chevron
+  // opens the card to reply, add a note or change the status. Open cards are
+  // remembered (st.expanded) so they stay open after a save.
   function feedbackTab(body, fb) {
     const shown = fb.items.filter((f) => st.status === "all" || (st.status === "open" ? ["new", "in_progress"].includes(f.status) : f.status === st.status));
+    const isOpen = (id) => st.expanded.includes(Number(id));
+    const anyOpen = shown.some((f) => isOpen(f.id));
+    const oneLine = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const card = (f) => {
+      const open = isOpen(f.id);
+      const nShots = (f.attachments || []).length;
+      return `
+        <div class="card p-3 ${open ? "fbk-open" : ""}" data-id="${f.id}">
+          <div class="fbk-head" data-toggle>
+            <button type="button" class="fbk-chev" aria-expanded="${open}" aria-label="${open ? "Close" : "Open"} this feedback"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 6l6 6-6 6"/></svg></button>
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">${chip(...KIND[f.kind])}${chip(...STATUS[f.status])}
+                <span class="text-xs text-black/55">${esc(f.user_email || "")} · ${when(f.created_at)}</span>
+                ${f.page ? `<a class="text-xs font-semibold text-brand-600 hover:underline" href="${esc(f.page)}" data-nolink>${esc(f.page_title || f.page)}</a>` : ""}
+                ${nShots ? `<span class="text-xs text-black/55">${nShots} screenshot${nShots > 1 ? "s" : ""}</span>` : ""}
+              </div>
+              ${open ? `<div class="text-sm text-ink-900 whitespace-pre-line mt-2">${esc(f.message)}</div>`
+                     : `<div class="text-sm text-ink-900 mt-1 fbk-clamp">${esc(oneLine(f.message))}</div>
+                        ${f.reply ? `<div class="fbk-prev"><b class="text-emerald-700">Reply:</b> ${esc(oneLine(f.reply))}</div>` : ""}
+                        ${f.staff_note ? `<div class="fbk-prev"><b>Note:</b> ${esc(oneLine(f.staff_note))}</div>` : ""}`}
+            </div>
+          </div>
+          ${open ? `<div class="pl-9">
+            ${shotThumbs(f.attachments)}
+            <details class="mt-1"><summary class="text-xs text-black/45 cursor-pointer">Browser</summary><div class="text-xs text-black/55 mt-1">${esc(f.browser || "")} · ${esc(f.viewport || "")}</div></details>
+            ${f.reply ? `<div class="mt-3 rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-sm whitespace-pre-line"><div class="text-xs font-bold text-emerald-800 mb-1">Replied by ${esc(f.replied_by)} · ${when(f.replied_at)}</div>${esc(f.reply)}</div>` : ""}
+            <div class="grid gap-2 mt-3 md:grid-cols-2">
+              <textarea class="input text-sm" rows="3" data-f="reply" placeholder="Reply to ${esc(f.user_email || "them")} (shows in their bell)"></textarea>
+              <textarea class="input text-sm" rows="3" data-f="note" placeholder="Staff note (never shown to them)">${esc(f.staff_note || "")}</textarea>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 mt-2">
+              <select class="input text-sm !w-auto" data-f="status">${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}"${k === f.status ? " selected" : ""}>${l}</option>`).join("")}</select>
+              <button type="button" class="btn-primary" data-save>Save</button>
+            </div>
+          </div>` : ""}
+        </div>`;
+    };
     body.innerHTML = `
-      <div class="flex flex-wrap gap-2 mb-3">${tabs([["open", "Open", fb.counts.new + fb.counts.in_progress], ["answered", "Answered", fb.counts.answered], ["closed", "Closed", fb.counts.closed], ["all", "All", fb.items.length]], st.status, "data-st")}</div>
-      ${shown.length ? `<div class="grid gap-3">${shown.map((f) => `
-        <div class="card p-4" data-id="${f.id}">
-          <div class="flex flex-wrap items-center gap-2">${chip(...KIND[f.kind])}${chip(...STATUS[f.status])}
-            <span class="text-xs text-black/55">${esc(f.user_email || "")} · ${when(f.created_at)}</span>
-            ${f.page ? `<a class="text-xs font-semibold text-brand-600 hover:underline" href="${esc(f.page)}">${esc(f.page_title || f.page)}</a>` : ""}
-          </div>
-          <div class="text-sm text-ink-900 whitespace-pre-line mt-2">${esc(f.message)}</div>
-          <details class="mt-1"><summary class="text-xs text-black/45 cursor-pointer">Browser</summary><div class="text-xs text-black/55 mt-1">${esc(f.browser || "")} · ${esc(f.viewport || "")}</div></details>
-          ${f.reply ? `<div class="mt-3 rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-sm whitespace-pre-line"><div class="text-xs font-bold text-emerald-800 mb-1">Replied by ${esc(f.replied_by)} · ${when(f.replied_at)}</div>${esc(f.reply)}</div>` : ""}
-          <div class="grid gap-2 mt-3 md:grid-cols-2">
-            <textarea class="input text-sm" rows="3" data-f="reply" placeholder="Reply to ${esc(f.user_email || "them")} (shows in their bell${"" /* email once configured */})"></textarea>
-            <textarea class="input text-sm" rows="3" data-f="note" placeholder="Staff note (never shown to them)">${esc(f.staff_note || "")}</textarea>
-          </div>
-          <div class="flex flex-wrap items-center gap-2 mt-2">
-            <select class="input text-sm !w-auto" data-f="status">${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}"${k === f.status ? " selected" : ""}>${l}</option>`).join("")}</select>
-            <button type="button" class="btn-primary" data-save>Save</button>
-          </div>
-        </div>`).join("")}</div>` : `<div class="card">${empty("Nothing here.")}</div>`}`;
-    body.querySelectorAll("[data-st]").forEach((b) => b.onclick = () => { st.status = b.dataset.st; feedbackTab(body, fb); save(); });
+      <div class="flex flex-wrap items-center gap-2 mb-3">${tabs([["open", "Open", fb.counts.new + fb.counts.in_progress], ["answered", "Answered", fb.counts.answered], ["closed", "Closed", fb.counts.closed], ["all", "All", fb.items.length]], st.status, "data-st")}
+        ${shown.length ? `<button type="button" class="pd-btn ml-auto" data-allx="${anyOpen ? 0 : 1}">${anyOpen ? "Collapse all" : "Expand all"}</button>` : ""}</div>
+      ${shown.length ? `<div class="grid gap-2">${shown.map(card).join("")}</div>` : `<div class="card">${empty("Nothing here.")}</div>`}`;
+    const redraw = () => { save(); feedbackTab(body, fb); };
+    body.querySelectorAll("[data-st]").forEach((b) => b.onclick = () => { st.status = b.dataset.st; redraw(); });
+    body.querySelector("[data-allx]")?.addEventListener("click", (e) => {
+      const ids = shown.map((f) => Number(f.id));
+      st.expanded = e.currentTarget.dataset.allx === "1" ? [...new Set([...st.expanded, ...ids])] : st.expanded.filter((i) => !ids.includes(i));
+      redraw();
+    });
+    body.querySelectorAll("[data-toggle]").forEach((h) => h.addEventListener("click", (e) => {
+      if (e.target.closest("[data-nolink]")) return;            // the page link navigates
+      if (String(window.getSelection?.() || "").trim()) return; // selecting text, not toggling
+      const id = Number(h.closest("[data-id]").dataset.id);
+      st.expanded = isOpen(id) ? st.expanded.filter((i) => i !== id) : [...st.expanded, id];
+      redraw();
+      if (isOpen(id)) body.querySelector(`[data-id="${id}"] [data-f="reply"]`)?.focus();
+    }));
+    wireShotThumbs(body);
     body.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
       const card = b.closest("[data-id]");
       const v = (f) => card.querySelector(`[data-f="${f}"]`).value;
