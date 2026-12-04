@@ -2092,6 +2092,8 @@ a.pmb-row:hover { background:#eef4ff; }
 /* Sandbox (2026-12-02, utils/sandbox.js): amber strip on every screen of the practice copy. */
 .sbx-strip { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:.25rem .75rem; padding:.35rem 1rem; background:#f59e0b; color:#231500; font-size:.8rem; line-height:1.3; text-align:center; }
 .sbx-strip-auth { position:sticky; top:0; z-index:60; }
+/* 2026-12-04: the login screen's strip sits beside #authRoot; once signed in (#authRoot hidden) only the top bar's strip shows */
+.sbx-strip-auth:has(+ #authRoot.hidden) { display:none; }
 .sbx-link { color:inherit; font-weight:600; text-decoration:underline; text-underline-offset:2px; }
 .sbx-dot { display:inline-block; width:.5rem; height:.5rem; border-radius:9999px; background:#f59e0b; flex-shrink:0; }
 .sbx-strip .sbx-dot { background:#231500; }

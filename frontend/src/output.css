@@ -3825,11 +3825,6 @@ option {
   color: rgb(12 74 110 / var(--tw-text-opacity, 1));
 }
 
-.text-sky-950 {
-  --tw-text-opacity: 1;
-  color: rgb(8 47 73 / var(--tw-text-opacity, 1));
-}
-
 .text-slate-500 {
   --tw-text-opacity: 1;
   color: rgb(100 116 139 / var(--tw-text-opacity, 1));
@@ -14216,6 +14211,12 @@ a.pmb-row:hover {
   position:sticky;
   top:0;
   z-index:60;
+}
+
+/* 2026-12-04: the login screen's strip sits beside #authRoot; once signed in (#authRoot hidden) only the top bar's strip shows */
+
+.sbx-strip-auth:has(+ #authRoot.hidden) {
+  display:none;
 }
 
 .sbx-link {
