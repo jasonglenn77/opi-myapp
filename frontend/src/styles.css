@@ -2104,3 +2104,8 @@ a.pmb-row:hover { background:#eef4ff; }
 /* All Projects → Assignment tab is read-only (2026-12-02): controls stay visible, look inactive. */
 .ap-readonly input, .ap-readonly select, .ap-readonly textarea { background:#f8fafc; color:rgba(15,23,42,.8); }
 .ap-readonly button { opacity:.55; }
+
+/* 2026-12-03 (#17): an estimate number that opens the estimate panel */
+.ap-est-link{background:none;border:0;padding:0;color:#1f3a5f;cursor:pointer;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}
+.ap-est-link:hover{color:#0f766e}
+.ap-est-link:focus-visible{outline:2px solid #2563eb;outline-offset:2px;border-radius:3px}

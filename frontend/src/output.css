@@ -4088,6 +4088,10 @@ option {
   transition-duration: 200ms;
 }
 
+.ease-out {
+  transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
+}
+
 .cursor-pointer {
   cursor: pointer;
 }
@@ -14272,6 +14276,29 @@ a.pmb-row:hover {
 
 .ap-readonly button {
   opacity:.55;
+}
+
+/* 2026-12-03 (#17): an estimate number that opens the estimate panel */
+
+.ap-est-link{
+  background:none;
+  border:0;
+  padding:0;
+  color:#1f3a5f;
+  cursor:pointer;
+  text-decoration:underline;
+  text-decoration-style:dotted;
+  text-underline-offset:3px
+}
+
+.ap-est-link:hover{
+  color:#0f766e
+}
+
+.ap-est-link:focus-visible{
+  outline:2px solid #2563eb;
+  outline-offset:2px;
+  border-radius:3px
 }
 
 .after\:absolute::after {

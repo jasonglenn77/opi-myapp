@@ -12,6 +12,7 @@
 // Every step is a card (utils/stepcards.js) that opens in place to the tools for
 // that step. Steps the data can answer complete themselves; the rest are marked
 // here (backend/app/setup/routes.py).
+import "../utils/estimate-pane.js";
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
@@ -50,7 +51,9 @@ const ICON = {
 };
 // To do: new jobs being set up + projects a change sent back. All active: every
 // live project (Setup, Ready, In progress), to edit in place.
-const VIEWS = [["todo", "To do"], ["review", "Back for re-review"], ["action", "Urgent"], ["all", "All active"]];
+// 2026-12-03 (#13/#14): "Set up" = every step done, nothing to answer (waiting to
+// start or running); the job stays here until its work is done, then Closeout.
+const VIEWS = [["todo", "To do"], ["review", "Back for re-review"], ["action", "Urgent"], ["setup", "Set up"], ["all", "All active"]];
 const LIFE = { setup: C.warn, ready: C.info, in_progress: C.good, closing: C.warn, closed: C.quiet, on_hold: C.bad, canceled: C.quiet };
 const MANUAL = { details: "Mark checked", invoice_schedule: "Mark reviewed", crew_schedule: "Mark reviewed", expense_schedule: "Mark reviewed" };
 
@@ -78,7 +81,7 @@ export async function setupPage(routeFn) {
 
   setShell({
     title: "Project Setup",
-    subtitle: "To do: new jobs (100% won) still being set up, and any project a change sent back for re-review (dates moved, a change order, the crew or the contract changed). All active: every live project, to edit in place.",
+    subtitle: "To do: new jobs (100% won) still being set up, and any project a change sent back for re-review (dates moved, a change order, the crew or the contract changed). Set up: every step done and nothing to answer, waiting to start or running. All active: every live project, to edit in place. A job stays in Setup until its work is done, then it moves to Closeout.",
     bodyHtml: `<div id="suRoot"><div class="card p-6 text-sm text-black/45">Loading won jobs…</div></div>`,
     routeFn,
   });
@@ -147,7 +150,8 @@ export async function setupPage(routeFn) {
     const q = st.q.trim().toLowerCase();
     return st.jobs.filter((j) => {
       if (useKpi && st.kpi && KPI[st.kpi] && !KPI[st.kpi][1](j)) return false;
-      if (view !== "all" && j.in_todo === false) return false;
+      if (view === "setup") { if (j.in_todo !== false || j.done !== j.total) return false; }
+      else if (view !== "all" && j.in_todo === false) return false;
       if (view === "action" && !needsAction(j)) return false;
       if (view === "review" && !KPI.review[1](j)) return false;
       if (st.pm && !(j.pms || []).includes(st.pm)) return false;
@@ -767,7 +771,8 @@ export async function setupPage(routeFn) {
         </summary>
         <div class="su-est-body">
           <div class="text-xs text-black/55">${[e.accepted_date ? `Accepted ${day(e.accepted_date)}` : null, e.created ? `Created ${day(e.created)}` : null,
-            e.po_number ? `PO # on the estimate: ${escapeHtml(e.po_number)}` : "No PO number on the estimate"].filter(Boolean).join(" · ")}</div>
+            e.po_number ? `PO # on the estimate: ${escapeHtml(e.po_number)}` : "No PO number on the estimate"].filter(Boolean).join(" · ")}
+            · <button type="button" class="su-linkbtn" data-est-pane="${escapeHtml(String(e.qbo_id))}">See the estimate line by line</button></div>
           <div class="grid gap-1 mt-2">${e.checks.map((c) => `<div class="flex items-start gap-2 text-sm">${ico(c.ok)}<span>${escapeHtml(c.text)}</span></div>`).join("")}</div>
           <div class="su-est-terms mt-2">
             <div><span>Estimate terms</span>${escapeHtml(e.terms?.text || "Not on the estimate")}</div>
@@ -871,7 +876,7 @@ export async function setupPage(routeFn) {
     const dateIn = (name, v, label, hint) => `<label class="text-xs grid gap-1"><span class="text-black/55" title="${escapeHtml(hint || "")}">${label}</span><input type="date" name="${name}" value="${escapeHtml(v || "")}" class="input text-sm"></label>`;
     const stCls = (s) => s === "Paid" ? C.good : s === "Partly paid" ? C.info : C.warn;
     const rows = ests.map((e) => {
-      const head = `<td><b>#${escapeHtml(e.doc_number || "")}</b> ${chip(e.change_order ? "Change order" : "Original", e.change_order ? C.quiet : C.info)}<div class="text-[11px] text-black/50 tabular-nums">${money0(e.total)}</div></td>`;
+      const head = `<td><button type="button" class="ap-est-link" data-est-pane="${escapeHtml(String(e.qbo_id))}" title="See this estimate line by line"><b>#${escapeHtml(e.doc_number || "")}</b></button> ${chip(e.change_order ? "Change order" : "Original", e.change_order ? C.quiet : C.info)}<div class="text-[11px] text-black/50 tabular-nums">${money0(e.total)}</div></td>`;
       if (e.invoice) {
         const i = e.invoice, open = i.balance > 0.01;
         return `<tr>${head}

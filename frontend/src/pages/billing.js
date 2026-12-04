@@ -1496,27 +1496,111 @@ function estimateOffer(a, project, crewLabel) {
     ${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}`)}${P(`${esc(intro[5])}<br>${esc(intro[6])}<br>${esc(intro[7])}`)}
     ${P(`<b>${esc(head)}</b>`)}
     ${P(`<b>Scope of work:</b><br>${esc(scope).replace(/\n/g, "<br>")}`)}
-    ${P("<b>Payment Schedule:</b>")}${grid}</div>`;
-  return { text, html, labor, crewLabel };
+    ${P("<b>Payment Schedule:</b>")}<div data-grid contenteditable="false">${grid}</div></div>`;
+  return { text, html, grid, labor, crewLabel };
 }
 
+// 2026-12-03 (owner): the payment grid in the email is drawn from the job's crew
+// payment schedule, and is changed in the "Payment schedule" editor above it
+// (saved to the schedule right away), so the email, the Payment Schedule .xlsx
+// saved in 7 Notes, the crew pay rows and Cash Flow all show the same payments.
+// The rest of the email stays freely editable.
 function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
-  const off = estimateOffer(a, project, crewLabel);
+  let cur = a;
+  let changed = false;
+  const off = estimateOffer(cur, project, crewLabel);
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
   overlay.style.zIndex = "100";
-  overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:92vh">
+  overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
     <div class="text-base font-bold text-ink-900">Crew offer · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
-    <div class="text-[12px] text-black/50 mb-3">Edit it here if you like, then <b>Copy for email</b> and paste into Outlook: the payment schedule pastes as a table.${canSend ? " <b>Mark offer as sent</b> records it and saves the email and the payment schedule in the job's 7 Notes folder." : ""}</div>
-    <div data-preview contenteditable="true" class="rounded-xl border border-black/15 p-4 overflow-auto bg-white text-ink-900" style="flex:1 1 auto;min-height:240px">${off.html}</div>
+    <div class="text-[12px] text-black/50 mb-2">Change the payments in <b>Payment schedule</b> (saved to the job's crew pay schedule), edit the wording in the email if you like, then <b>Copy for email</b> and paste into Outlook: the payment schedule pastes as a table.${canSend ? " <b>Mark offer as sent</b> records it and saves the email and the payment schedule in the job's 7 Notes folder." : ""}</div>
+    <details data-sched-box class="rounded-xl border border-black/10 bg-slate-50 mb-2" open>
+      <summary class="cursor-pointer select-none px-3 py-2 text-[13px] font-bold text-ink-900">Payment schedule <span data-sched-sum class="font-normal text-black/55"></span></summary>
+      <div data-sched class="px-3 pb-3"></div>
+    </details>
+    <div data-preview contenteditable="true" class="rounded-xl border border-black/15 p-4 overflow-auto bg-white text-ink-900" style="flex:1 1 auto;min-height:200px">${off.html}</div>
     <div class="mt-3 flex items-center justify-end gap-2 flex-wrap"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
       <button data-copy class="rounded-lg border border-blue-600 text-blue-700 px-3 py-1.5 text-sm font-semibold hover:bg-blue-50">Copy for email</button>
       ${canSend ? `<button data-send class="btn-primary text-sm px-4 py-1.5">Mark offer as sent</button>` : ""}</div></div>`;
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
   const pv = overlay.querySelector("[data-preview]");
   const msg = overlay.querySelector("[data-msg]");
+  const box = overlay.querySelector("[data-sched]");
+  const sumEl = overlay.querySelector("[data-sched-sum]");
+  const close = () => { overlay.remove(); if (changed && onSent) onSent(); };
+  const m2 = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  // redraw the email's grid from the schedule, keeping the wording the user typed
+  const redrawGrid = () => {
+    const g = pv.querySelector("[data-grid]");
+    if (g) g.innerHTML = estimateOffer(cur, project, crewLabel).grid;
+  };
+  const refetch = async () => {
+    const d = await api(`/billing/project/${encodeURIComponent(entityId)}`);
+    const fresh = ((d && d.estimates && d.estimates.accepted) || []).find((x) => String(x.qbo_id) === String(a.qbo_id));
+    if (fresh) cur = fresh;
+    changed = true;
+    drawEditor();
+    redrawGrid();
+  };
+  const save = async (fn, okText) => {
+    msg.className = "text-xs font-semibold text-black/50 mr-auto"; msg.textContent = "Saving…";
+    try { await fn(); await refetch(); msg.className = "text-xs font-semibold text-emerald-700 mr-auto"; msg.textContent = okText || "Saved to the crew pay schedule."; }
+    catch (err) { msg.className = "text-xs font-semibold text-red-700 mr-auto"; msg.textContent = "Couldn't save: " + (err?.message || "error"); await refetch().catch(() => {}); }
+  };
+
+  function drawEditor() {
+    const sid = cur.crew_schedule_id;
+    const insts = (cur.crew_installments || []).slice().sort((x, y) => String(x.pay_date || "9").localeCompare(String(y.pay_date || "9")) || (x.seq - y.seq));
+    const total = insts.reduce((t, i) => t + (Number(i.amount) || 0), 0);
+    const labor = Number(cur.labor) || 0;
+    const off = Math.round((total - labor) * 100) / 100;
+    sumEl.textContent = sid ? `· ${insts.length} payment${insts.length === 1 ? "" : "s"} · ${m2(total)}` : "· none yet";
+    if (!sid) {
+      box.innerHTML = `<div class="text-[12px] text-black/60">This estimate has no crew payment schedule yet. Close this, use <b>Build from dates</b> on the estimate's crew card (it needs the estimate's dates), then open the offer again.</div>`;
+      return;
+    }
+    const lead = Number(cur.crew_invoice_lead_days ?? 7);
+    box.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-[12px] tabular-nums">
+      <thead><tr class="text-left text-black/50"><th class="py-1 pr-2">#</th><th class="pr-2">Payment date</th><th class="pr-2">Amount</th><th class="pr-2">Send invoice</th><th class="pr-2">Comment</th><th></th></tr></thead>
+      <tbody>${insts.map((i, k) => {
+        const paid = i.status === "paid";
+        const dis = paid ? "disabled" : "";
+        const send = i.send_invoice_date || (i.pay_date ? addDaysIso(i.pay_date, -lead) : "");
+        return `<tr data-inst="${i.id}" class="${paid ? "text-black/45" : ""}">
+          <td class="py-0.5 pr-2">${k + 1}</td>
+          <td class="pr-2"><input type="date" data-f="pay_date" value="${escapeHtml(i.pay_date || "")}" ${dis} class="rounded border border-black/15 px-1 py-0.5 bg-white"></td>
+          <td class="pr-2"><input type="number" step="0.01" min="0" data-f="amount" value="${Number(i.amount || 0).toFixed(2)}" ${dis} class="w-28 rounded border border-black/15 px-1 py-0.5 bg-white text-right"></td>
+          <td class="pr-2"><input type="date" data-f="send_invoice_date" value="${escapeHtml(send)}" ${dis} class="rounded border border-black/15 px-1 py-0.5 bg-white"></td>
+          <td class="pr-2"><input type="text" data-f="note" value="${escapeHtml(i.note || "")}" ${dis} class="w-full min-w-[8rem] rounded border border-black/15 px-1 py-0.5 bg-white"></td>
+          <td>${paid ? `<span class="text-[11px] font-semibold text-emerald-700">Paid</span>` : `<button type="button" data-del="${i.id}" class="text-[11px] text-red-700 hover:underline" title="Remove this payment">Remove</button>`}</td></tr>`;
+      }).join("")}</tbody></table></div>
+      <div class="flex items-center gap-3 flex-wrap mt-2 text-[12px]">
+        <button type="button" data-add class="rounded-lg border border-black/15 bg-white px-2.5 py-1 font-semibold hover:bg-slate-100">+ Add payment</button>
+        <span class="text-black/60">Total ${m2(total)} of ${m2(labor)} labor${Math.abs(off) > 0.5 ? ` · <b class="text-amber-700">${off > 0 ? "over" : "short"} by ${m2(Math.abs(off))}</b> <button type="button" data-rebal class="ml-1 underline decoration-dotted">Re-balance the open payments</button>` : ""}</span>
+      </div>
+      <div class="text-[11px] text-black/45 mt-1">Changes save to this estimate's crew pay schedule as you make them (the same rows as the crew card and Cash Flow). Paid payments can't be changed here.</div>`;
+  }
+  box.addEventListener("change", (e) => {
+    const inp = e.target.closest("[data-f]");
+    const row = e.target.closest("[data-inst]");
+    if (!inp || !row) return;
+    const f = inp.dataset.f;
+    let v = inp.value;
+    if (f === "amount") { v = Number(v); if (!Number.isFinite(v) || v < 0) { msg.textContent = "Enter an amount of 0 or more."; return; } }
+    if ((f === "pay_date" || f === "send_invoice_date") && v && Number(v.slice(0, 4)) < 2000) return;   // half-typed year
+    save(() => api(`/payments/installment/${row.dataset.inst}`, { method: "PATCH", body: JSON.stringify({ [f]: v }) }));
+  });
+  box.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) { save(() => api(`/payments/installment/${del.dataset.del}`, { method: "DELETE" }), "Payment removed; the open payments were re-balanced."); return; }
+    if (e.target.closest("[data-add]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/installment`, { method: "POST", body: JSON.stringify({}) }), "Payment added; set its date. The open payments were re-balanced."); return; }
+    if (e.target.closest("[data-rebal]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/rebalance`, { method: "POST" }), "Open payments re-balanced to the labor total."); }
+  });
+  drawEditor();
+
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("[data-close]").addEventListener("click", close);
   overlay.querySelector("[data-copy]").addEventListener("click", async () => {
@@ -1528,18 +1612,20 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
       const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
       document.execCommand("copy"); sel.removeAllRanges();
     }
+    msg.className = "text-xs font-semibold text-emerald-700 mr-auto";
     msg.textContent = "Copied. Paste it into the email.";
   });
   overlay.querySelector("[data-send]")?.addEventListener("click", async (e) => {
     const b = e.currentTarget; b.disabled = true; msg.textContent = "Saving…";
     try {
+      const labor = Number(cur.labor) || off.labor;
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
-        crew_id: Number(a.crew_id), labor_amount: off.labor, scope: a.offer_scope || null, estimate_qbo_id: a.qbo_id,
+        crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
         script_html: pv.innerHTML, script_text: pv.innerText }) });
       const files = (r.docs || []).map((d) => d.filename);
       panelNote(null, files.length ? `Offer recorded. Saved in 7 Notes: ${files.join(", ")}` : (r.docs_error ? `Offer recorded. The files didn't save: ${r.docs_error}` : "Offer recorded."));
+      changed = true;
       close();
-      if (onSent) onSent();
     } catch (err) { b.disabled = false; msg.textContent = ""; panelNote(null, "Couldn't record the offer: " + (err?.message || "error")); }
   });
 }

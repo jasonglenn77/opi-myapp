@@ -12,6 +12,7 @@
 // multiple schedule items per project (add / delete). Changes save
 // automatically, exactly as before.
 import { api } from "../api.js";
+import "../utils/estimate-pane.js";
 import { escapeHtml } from "../utils/html.js";
 import {
   historyBadgeHtml, historyPanelHtml, loadHistory, invalidateHistory, cachedHistory,
@@ -313,7 +314,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
         ${pk.packages.map((x) => `<option value="${x.id}" ${x.id === e.package_id ? "selected" : ""}>${escapeHtml(x.name)}</option>`).join("")}
         <option value="new">New package (own dates)</option></select>`;
     return `<tr class="${off ? "ap-est-off" : ""}">
-      <td><b>#${escapeHtml(e.doc_number || "")}</b> ${chipH(e.change_order ? "Change order" : "Original", e.change_order ? "ap-chip-quiet" : "ap-chip-info")}
+      <td><button type="button" class="ap-est-link" data-est-pane="${escapeHtml(String(e.qbo_id))}" title="See this estimate line by line"><b>#${escapeHtml(e.doc_number || "")}</b></button> ${chipH(e.change_order ? "Change order" : "Original", e.change_order ? "ap-chip-quiet" : "ap-chip-info")}
         ${off ? chipH(e.status || "Not accepted", "ap-chip-quiet") : ""}${!e.placed && e.accepted ? chipH("New: check its package", "ap-chip-warn", "Arrived after the project was set up: keep it here or move it") : ""}
         <div class="text-[11px] text-black/50 tabular-nums">${money0(e.total)}${has("crew") && e.contract_labor ? ` · <b class="text-black/70">${money0(e.contract_labor)} labor</b>` : ""}${e.accepted_date ? ` · accepted ${fmtHd(e.accepted_date)}` : ""}</div></td>
       ${has("pm") ? `<td><select class="input text-xs py-1.5" data-pk-pm="${e.qbo_id}"><option value="">— PM</option>${pms.map((x) => `<option value="${x.id}" ${String(e.pm_id) === String(x.id) ? "selected" : ""}>${escapeHtml(pmName(x))}</option>`).join("")}</select></td>` : ""}

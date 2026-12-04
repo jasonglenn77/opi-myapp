@@ -1113,3 +1113,64 @@ def add_comment(key: str, req: CommentIn, user=Depends(require_capability(CAP)))
     record_audit(user, "setup.comment", "project", o["project_qbo_id"] or o["key"], name,
                  {"step": req.step_key, "body": body[:500], "notify": req.notify, "entity_id": o["project_qbo_id"]})
     return {"comments": out}
+
+
+# 2026-12-03 (feedback #17): one estimate, line by line, for the right-hand panel
+# that opens from an estimate in Start and end dates / Estimates. Read straight
+# from the synced QuickBooks estimate: its sections (groups) with their lines,
+# loose lines and notes, in QuickBooks order.
+@router.get("/estimate/{qbo_id}/layout")
+def estimate_layout(qbo_id: str, user=Depends(require_capability(CAP))):
+    import json as _json
+    with engine.connect() as conn:
+        t = conn.execute(text("""
+            SELECT t.id, t.qbo_id, t.doc_number, t.txn_date, t.total_amt, t.customer_qbo_id, t.raw_json,
+                   qc.display_name AS project
+            FROM qbo_transactions t LEFT JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id
+            WHERE t.entity_type = 'Estimate' AND t.qbo_id = :q ORDER BY t.id DESC LIMIT 1"""), {"q": qbo_id}).mappings().first()
+        if not t:
+            raise HTTPException(status_code=404, detail="Estimate not found")
+        rows = conn.execute(text("""
+            SELECT line_num, line_key, parent_line_key, line_level, detail_type, description, group_item_name,
+                   item_name, qty, unit_price, amount
+            FROM qbo_sales_transaction_lines WHERE transaction_id = :t
+            ORDER BY line_num IS NULL, line_num, id"""), {"t": t["id"]}).mappings().all()
+    try:
+        raw = _json.loads(t["raw_json"]) if isinstance(t["raw_json"], str) else (t["raw_json"] or {})
+    except ValueError:
+        raw = {}
+    num = lambda v: float(v) if v is not None else None
+    kids = {}
+    for r in rows:
+        if r["line_level"] == "child":
+            kids.setdefault(str(r["parent_line_key"]), []).append(r)
+    out, subtotal = [], None
+    for r in rows:
+        if r["line_level"] == "child":
+            continue
+        dt = r["detail_type"]
+        if dt == "SubTotalLineDetail":
+            subtotal = num(r["amount"])
+            continue
+        if dt == "GroupLineDetail":
+            out.append({"kind": "group", "name": r["group_item_name"] or "Section", "description": r["description"],
+                        "qty": num(r["qty"]), "amount": num(r["amount"]) or 0,
+                        "lines": [{"item": k["item_name"], "description": k["description"], "qty": num(k["qty"]),
+                                   "rate": num(k["unit_price"]), "amount": num(k["amount"]) or 0}
+                                  for k in kids.get(str(r["line_key"]), [])]})
+        elif dt == "DescriptionOnly":
+            if (r["description"] or "").strip():
+                out.append({"kind": "note", "description": r["description"]})
+        else:
+            out.append({"kind": "line", "item": r["item_name"], "description": r["description"], "qty": num(r["qty"]),
+                        "rate": num(r["unit_price"]), "amount": num(r["amount"]) or 0})
+    tax = (raw.get("TxnTaxDetail") or {}).get("TotalTax")
+    return {
+        "qbo_id": t["qbo_id"], "doc": t["doc_number"], "project": t["project"], "project_qbo_id": t["customer_qbo_id"],
+        "date": str(t["txn_date"]) if t["txn_date"] else None, "total": num(t["total_amt"]) or 0,
+        "status": raw.get("TxnStatus") or "", "accepted_date": raw.get("AcceptedDate"), "accepted_by": raw.get("AcceptedBy"),
+        "expires": raw.get("ExpirationDate"), "po": next((f.get("StringValue") for f in raw.get("CustomField") or []
+                                                          if "po" in str(f.get("Name") or "").lower() and f.get("StringValue")), None),
+        "memo": (raw.get("CustomerMemo") or {}).get("value"), "subtotal": subtotal, "tax": num(tax) if tax else None,
+        "sections": out,
+    }
