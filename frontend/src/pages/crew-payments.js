@@ -405,7 +405,7 @@ function openJobPanel(entityId, name, onChange) {
   wrap.querySelector("[data-forms]").addEventListener("click", () => openFormsPanel(entityId, name));
   wrap.querySelector("[data-billing]").addEventListener("click", () => openProjectDrawer({ entityId, name, onChange: () => { dirty = true; load(); }, backLabel: "Contractor Payments", backHash: "#/crew-payments" }));
 
-  const ACTION = { "crew_payment.update": "Changed a payment", "crew_payment.add": "Added a payment", "crew_payment.delete": "Removed a payment", "crew_payment.approved": "Approved", "crew_payment.hold": "Put on hold", "crew_payment.approval_cleared": "Cleared approval", "crew_schedule.lodging": "Set lodging included", "crew_schedule.crew": "Changed the crew", "crew_schedule.generate": "Built a schedule", "crew_schedule.delete": "Removed a schedule", "crew_review.decision": "Recorded a decision" };
+  const ACTION = { "crew_payment.update": "Changed a payment", "crew_payment.add": "Added a payment", "crew_payment.delete": "Removed a payment", "crew_payment.approved": "Approved", "crew_payment.hold": "Put on hold", "crew_payment.approval_cleared": "Cleared approval", "crew_schedule.lodging": "Set lodging included", "crew_schedule.housing": "Set housing in crew pay", "crew_schedule.crew": "Changed the crew", "crew_schedule.generate": "Built a schedule", "crew_schedule.delete": "Removed a schedule", "crew_review.decision": "Recorded a decision" };
   const logDetail = (l) => {
     const ch = l.detail?.changes;
     if (ch) return Object.entries(ch).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v[0] ?? "blank"} to ${v[1] ?? "blank"}`).join("; ");

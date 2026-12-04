@@ -512,8 +512,8 @@ export async function trackerPage(routeFn) {
     } catch (e) { toast(`Couldn't save: ${e?.message || e}`, true); }
   }
 
-  // Assignment editor (the workspace's Assignment tab) in a modal: status,
-  // dates, PMs, crews — with its own change history. Refreshes the row on close.
+  // Dates, PMs and crews in a modal, read only (2026-12-04 #36: they change on
+  // Project Setup; the link there closes this). Refreshes the row on close.
   function openAssignment(id) {
     const r = st.rows.find((x) => x.entity_id === id);
     const overlay = document.createElement("div");
@@ -521,10 +521,10 @@ export async function trackerPage(routeFn) {
     overlay.innerHTML = `
       <div class="at-modal-card">
         <div class="at-modal-h">
-          <div><div class="at-modal-t">Assignment</div><div class="at-sub">${escapeHtml(r ? r.name : "")}</div></div>
+          <div><div class="at-modal-t">Dates, PMs and crews</div><div class="at-sub">${escapeHtml(r ? r.name : "")} · read only here · <a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(id)}">change them in Project Setup →</a></div></div>
           <button type="button" class="at-btn" data-close>Done</button>
         </div>
-        <div class="at-modal-b" data-asgbody></div>
+        <fieldset disabled class="at-modal-b ap-ro" data-asgbody></fieldset>
       </div>`;
     document.body.appendChild(overlay);
     const prevOverflow = document.body.style.overflow;
@@ -534,7 +534,7 @@ export async function trackerPage(routeFn) {
       holdsByEntity = (await loadHolds(true)).byEntity;   // 0078
       await refreshRow(id);
     };
-    overlay.addEventListener("click", (e) => { if (e.target === overlay || e.target.closest("[data-close]")) close(); });
+    overlay.addEventListener("click", (e) => { if (e.target === overlay || e.target.closest("[data-close]") || e.target.closest("a[href^='#/setup']")) close(); });
     // The assignment editor keys on the internal project-customer id.
     mountAssignmentPanel(overlay.querySelector("[data-asgbody]"), r ? r.qc_id : id, () => {});
   }

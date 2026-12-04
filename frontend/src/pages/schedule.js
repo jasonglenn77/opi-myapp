@@ -101,9 +101,9 @@ export async function schedulePage(routeFn) {
     needsCrew: needsCrewOn,
   };
 
-  // ── Project pop-up: Project Setup's editor ─────────────────────────────
-  // The same editor as Setup's Dates step (per package, with reasons for date
-  // changes); saving there refreshes the grid when the pop-up closes.
+  // ── Project pop-up: Project Setup's editor, read only ─────────────────
+  // 2026-12-04 (#36): dates, PMs and crews change in one place, Project Setup;
+  // here the same panel is shown inside a disabled fieldset with a link there.
   function openAssignModal(qboCustomerId, projectName, setupKey, estimates) {
     document.getElementById("schedAssignModal")?.remove();
     let changed = false;
@@ -115,12 +115,12 @@ export async function schedulePage(routeFn) {
         <div class="schm-head">
           <div>
             <div class="schm-title">${escapeHtml(projectName || "Project")}</div>
-            <div class="schm-sub">${estimates ? `Estimates #${escapeHtml(estimates)} · ` : ""}Dates, PMs and crews, as in Project Setup.
-              ${setupKey ? `<a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(setupKey)}">Open in Project Setup</a>` : ""}</div>
+            <div class="schm-sub">${estimates ? `Estimates #${escapeHtml(estimates)} · ` : ""}Dates, PMs and crews (read only here: they're changed on Project Setup).
+              ${setupKey ? `<a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(setupKey)}">Change them in Project Setup →</a>` : ""}</div>
           </div>
           <button type="button" class="schm-x" data-m-close="1" aria-label="Close">✕</button>
         </div>
-        <div class="schm-body" data-m-panel></div>
+        <fieldset disabled class="schm-body ap-ro" data-m-panel></fieldset>
       </div>`;
     document.body.appendChild(overlay);
     const close = () => {

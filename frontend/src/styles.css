@@ -2109,3 +2109,12 @@ a.pmb-row:hover { background:#eef4ff; }
 .ap-est-link{background:none;border:0;padding:0;color:#1f3a5f;cursor:pointer;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}
 .ap-est-link:hover{color:#0f766e}
 .ap-est-link:focus-visible{outline:2px solid #2563eb;outline-offset:2px;border-radius:3px}
+
+/* 2026-12-04 (#36): Project Setup's panel shown read only (Schedules, Tracker) */
+fieldset.ap-ro { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset.ap-ro :is(input, select, textarea, button) { cursor: default; }
+fieldset.ap-ro select, fieldset.ap-ro input { opacity: 1; color: inherit; }
+/* 2026-12-04 (#32): who pays for housing, on the crew pay card */
+.bl-housing { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: 11.5px; color: #0c4a6e;
+  background: #f0f9ff; border: 1px solid #bae6fd; border-radius: .5rem; padding: .4rem .65rem; }
+.bl-housing label { color: #0f172a; }

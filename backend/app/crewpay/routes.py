@@ -128,8 +128,10 @@ class LodgingIn(BaseModel):
 
 @router.post("/schedule/{sid}/lodging")
 def set_lodging(sid: int, body: LodgingIn, user=Depends(get_current_user)):
-    """How much of a schedule's amounts is really lodging. The dates stay as they
-    are; the budget check compares the schedule to labor plus this amount."""
+    """How much of a schedule's amounts is really lodging (housing the crew is
+    paid for). The budget check compares the schedule to labor plus this amount;
+    2026-12-04 (#32): the open payments re-balance to labor + housing and the
+    estimate's Lodging plan drops by it (payments.routes.set_housing)."""
     _require(user)
     if body.amount is not None and body.amount < 0:
         raise HTTPException(status_code=400, detail="Amount can't be negative")
@@ -138,8 +140,10 @@ def set_lodging(sid: int, body: LodgingIn, user=Depends(get_current_user)):
                            {"s": sid}).mappings().first()
         if not old:
             raise HTTPException(status_code=404, detail="Schedule not found")
-        conn.execute(text("UPDATE project_payment_schedules SET lodging_included = :a, lodging_note = :n WHERE id = :s"),
-                     {"a": body.amount or None, "n": (body.note or "").strip()[:255] or None, "s": sid})
+        # 2026-12-04 (#32): the same as housing set on the crew offer: the
+        # payments re-balance to labor + housing and the Lodging plan drops by it
+        from app.payments.routes import set_housing
+        set_housing(conn, sid, body.amount, body.note)
     record_audit(user, "crew_schedule.lodging", "crew_schedule", sid, old["source_file_name"],
                  {"entity_id": old["entity_id"], "changes": {"lodging_included": [old["lodging_included"], body.amount]}, "note": body.note})
     return {"ok": True}

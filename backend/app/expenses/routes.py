@@ -70,8 +70,10 @@ def _project_exists(conn, entity_id):
                         {"e": entity_id}).scalar() is not None
 
 
-def _estimate_costs_by_category(conn, entity_id):
-    """Sum estimate YOUR-RATE cost per expense category for this project."""
+def _estimate_costs_by_category(conn, entity_id, net_housing=True):
+    """Sum estimate YOUR-RATE cost per expense category for this project.
+    net_housing (2026-12-04, #32): Lodging less the housing paid inside the crew's
+    payments (the crew schedule carries it)."""
     rows = conn.execute(text("""
         WITH latest AS (
           SELECT t.*, ROW_NUMBER() OVER (
@@ -101,6 +103,10 @@ def _estimate_costs_by_category(conn, entity_id):
         amt = float(r["cost"] or 0)
         if amt > 0:
             by_cat[cat] = round(by_cat.get(cat, 0) + amt, 2)
+    if net_housing and by_cat.get("Lodging"):
+        h = sum(housing_by_estimate(conn, entity_id).values())
+        if h:
+            by_cat["Lodging"] = round(max(0.0, by_cat["Lodging"] - h), 2)
     return by_cat
 
 
@@ -133,7 +139,20 @@ def _estimate_costs_by_estimate(conn, entity_id):
         if cat and amt > 0:
             d = out.setdefault(str(r["q"]), {})
             d[cat] = round(d.get(cat, 0) + amt, 2)
+    # 2026-12-04 (#32): housing paid inside the crew's payments comes out of the
+    # estimate's Lodging budget (the crew schedule carries it instead)
+    for q, h in housing_by_estimate(conn, entity_id).items():
+        if q in out and out[q].get("Lodging"):
+            out[q]["Lodging"] = round(max(0.0, out[q]["Lodging"] - h), 2)
     return out
+
+
+def housing_by_estimate(conn, entity_id):
+    """{estimate qbo_id: housing paid inside its crew payments} (2026-12-04, #32)."""
+    return {str(q): float(h) for q, h in conn.execute(text(
+        """SELECT estimate_qbo_id, SUM(lodging_included) FROM project_payment_schedules
+           WHERE entity_id = :e AND lodging_included > 0 AND estimate_qbo_id IS NOT NULL GROUP BY estimate_qbo_id"""),
+        {"e": entity_id}).all()}
 
 
 def _items(conn, entity_id):
@@ -182,30 +201,8 @@ def add_item(entity_id: str, user=Depends(get_current_user)):
     return {"ok": True}
 
 
-@router.post("/project/{entity_id}/seed")
-def seed_from_estimate(entity_id: str, user=Depends(get_current_user)):
-    """Create one expense line per estimate cost category (skips categories that
-    already have a line so re-seeding doesn't duplicate)."""
-    _require(user)
-    with engine.begin() as conn:
-        if not _project_exists(conn, entity_id):
-            raise HTTPException(status_code=404, detail="Project not found")
-        by_cat = _estimate_costs_by_category(conn, entity_id)
-        existing = {r[0] for r in conn.execute(text(
-            "SELECT DISTINCT category FROM project_expense_items WHERE entity_id = :e"), {"e": entity_id}).all()}
-        so = conn.execute(text("SELECT COALESCE(MAX(sort_order),0) FROM project_expense_items WHERE entity_id = :e"),
-                          {"e": entity_id}).scalar() or 0
-        created = 0
-        for cat, amt in by_cat.items():
-            if cat in existing:
-                continue
-            so += 1
-            conn.execute(text("""
-                INSERT INTO project_expense_items (entity_id, category, description, amount, sort_order, note)
-                VALUES (:e, :c, :d, :a, :so, 'From estimate')
-            """), {"e": entity_id, "c": cat, "d": f"{cat} (estimated)", "a": amt, "so": so})
-            created += 1
-    return {"ok": True, "created": created}
+# 2026-12-04 (#36): POST /project/{entity_id}/seed retired with the old
+# Expenses screen; Billing builds the expense plan from the estimate.
 
 
 class ItemPatch(BaseModel):
@@ -257,8 +254,12 @@ def _group_target(conn, entity_id, category, q):
     whole project before 2026-11-18 uses the project's item total)."""
     if q:
         return float((_estimate_costs_by_estimate(conn, entity_id).get(str(q)) or {}).get(category) or 0)
-    return float(conn.execute(text("SELECT COALESCE(SUM(amount), 0) FROM project_expense_items WHERE entity_id = :e AND category = :c"),
-                              {"e": entity_id, "c": category}).scalar() or 0)
+    t = float(conn.execute(text("SELECT COALESCE(SUM(amount), 0) FROM project_expense_items WHERE entity_id = :e AND category = :c"),
+                           {"e": entity_id, "c": category}).scalar() or 0)
+    if category == "Lodging" and t > 0:
+        # 2026-12-04 (#32): a whole-project Lodging plan, less the housing paid with crews
+        t = max(0.0, t - sum(housing_by_estimate(conn, entity_id).values()))
+    return t
 
 
 def rebalance_group(conn, entity_id, category, q):

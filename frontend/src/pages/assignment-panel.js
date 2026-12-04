@@ -13,6 +13,7 @@
 // automatically, exactly as before.
 import { api } from "../api.js";
 import "../utils/estimate-pane.js";
+import { openCrewSplitEditor } from "./billing.js";
 import { escapeHtml } from "../utils/html.js";
 import {
   historyBadgeHtml, historyPanelHtml, loadHistory, invalidateHistory, cachedHistory,
@@ -319,6 +320,8 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
         <div class="text-[11px] text-black/50 tabular-nums">${money0(e.total)}${has("crew") && e.contract_labor ? ` · <b class="text-black/70">${money0(e.contract_labor)} labor</b>` : ""}${e.accepted_date ? ` · accepted ${fmtHd(e.accepted_date)}` : ""}</div></td>
       ${has("pm") ? `<td><select class="input text-xs py-1.5" data-pk-pm="${e.qbo_id}"><option value="">— PM</option>${pms.map((x) => `<option value="${x.id}" ${String(e.pm_id) === String(x.id) ? "selected" : ""}>${escapeHtml(pmName(x))}</option>`).join("")}</select></td>` : ""}
       ${has("crew") ? `<td><select class="input text-xs py-1.5" data-pk-crew="${e.qbo_id}" ${e.accepted && (p.has_dates || e.crew_id) ? "" : "disabled"} title="${p.has_dates ? "Crews sorted by how many are free on these dates (weekdays)" : "A crew is picked for dates: set this package's dates first. Until then you can only take the crew off."}">${p.has_dates ? crewOptions(p, e.crew_company_id || e.crew_id) : noDatesCrewOptions(e)}</select>
+        ${e.crew_split ? `<div class="mt-0.5">${chipH("Split: " + e.crew_split.map((a) => `${a.name} ${Math.round(a.pct * 100) / 100}%`).join(" · "), "ap-chip-info", "Each crew payment is divided across these companies. Picking one crew above replaces the split.")} <button type="button" class="su-linkbtn" data-pk-split="${e.qbo_id}">Edit split</button></div>`
+          : e.accepted && p.has_dates && e.crew_id ? `<div class="mt-0.5"><button type="button" class="su-linkbtn" data-pk-split="${e.qbo_id}" title="Rare: two crew companies share this estimate's pay (one schedule, each payment divided by percentage)">Split across crews…</button></div>` : ""}
         ${oc ? `<div class="mt-0.5">${chipH(oc[0], oc[1], e.offer.sent_at ? `Sent ${e.offer.sent_at}` : "")}</div>` : e.crew_id ? `<div class="mt-0.5">${chipH("Offer not sent", "ap-chip-warn", "Send it from the crew roll-up under Schedules, once the pay schedule is confirmed")}</div>` : ""}
         ${notOnSite ? `<div class="mt-0.5">${chipH("Not on site in this package", "ap-chip-warn", `On site on this package's dates: ${[...onsite].map(coName).join(", ")}. If they did this estimate's work, pick them here; if this crew helped, add them on a date range below.`)}</div>` : ""}</td>` : ""}
       ${has("dates") ? `<td>${moveSel}${!e.placed && e.accepted ? ` <button type="button" class="su-linkbtn" data-pk-keep="${e.qbo_id}" data-pkid="${e.package_id}">Keep here</button>` : ""}</td>` : ""}
@@ -678,6 +681,15 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       else if (t.matches("[data-pk-overage]")) post("/overage", { days: Number(t.value) || 0 });
     }, { signal: apAc.signal });
     container.addEventListener("click", async (e) => {
+      const sp = e.target.closest("[data-pk-split]");
+      if (sp) {
+        const est = (pk.estimates || []).find((x) => String(x.qbo_id) === sp.dataset.pkSplit);
+        const crews = (bundle.companies || []).map((c) => ({ id: c.id, name: c.name, label: c.name, is_company: true }));
+        openCrewSplitEditor(bundle.qbo.qbo_id, sp.dataset.pkSplit, crews,
+          est?.crew_split || (est?.crew_company_id ? [{ company_crew_id: est.crew_company_id, pct: 100 }] : null),
+          () => { if (onChange) onChange(); remount(); });
+        return;
+      }
       const js = e.target.closest("[data-js-use]");
       if (js) { post(`/job-schedule/${js.dataset.jsUse}/apply`, {}); return; }
       const jk = e.target.closest("[data-js-keep]");

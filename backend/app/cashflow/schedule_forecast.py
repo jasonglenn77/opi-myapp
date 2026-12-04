@@ -235,6 +235,10 @@ def _project_events(conn, entity_id, force_open=False):
     if not has_dates and backlog_in > EPS:
         ests = B._estimates_for_billing(conn, entity_id)
         crew_est = round(sum(float(e["labor"] or 0) for e in ests if e["status"] == "accepted"), 2)
+        # 2026-12-04 (#32): housing paid with the crew moves from Lodging (exp_est,
+        # which already nets it out) to crew pay, so the total out is unchanged
+        from app.expenses.routes import housing_by_estimate
+        crew_est = round(crew_est + sum(housing_by_estimate(conn, entity_id).values()), 2)
         exp_est = round(sum(B._estimate_costs_by_category(conn, entity_id).values()), 2)
         crew_out = round(max(0.0, crew_est - float(crew.get("paid_qbo") or 0)), 2)
         exp_out = round(max(0.0, exp_est - float(exp.get("spent_qbo") or 0)), 2)

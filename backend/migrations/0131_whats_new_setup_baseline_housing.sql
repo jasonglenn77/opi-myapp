@@ -1,0 +1,12 @@
+-- What's new (2026-12-04): Project Setup is where crews, splits and dates change
+-- (#36), housing can be included in crew payments (#32), and jobs with no
+-- Pipeline row but steps left show in To do.
+INSERT INTO release_notes (title, body, page, tour_key, capability, published_at, created_by)
+SELECT * FROM (
+  SELECT 'Housing can be part of the crew''s payments' AS title, 'Usually OPI books the housing. When the crew books its own, open the estimate''s crew pay card (or the crew offer) and answer Who pays for housing: Included in the crew''s payments, with the amount. The payments then add up to labor + housing, the offer and the 7 Notes payment schedule show Labor / Housing / Total for every payment, and the estimate''s Lodging plan drops by the same amount.' AS body, '#/setup' AS page, NULL AS tour_key, 'page.customers' AS capability, NOW() AS published_at, 'release-setup-baseline' AS created_by
+  UNION ALL SELECT 'Crews are picked on Project Setup', 'Billing & Schedule on All Projects shows each estimate''s crew with a link to change it in Project Setup, which checks the dates and keeps the date ranges in step. Splitting an estimate''s pay across two crew companies (rare) is under Crew in Project Setup too. Picking one crew there replaces a split.', '#/setup', NULL, 'page.customers', NOW() - INTERVAL 1 SECOND, 'release-setup-baseline'
+  UNION ALL SELECT 'Finished jobs close on Project Closeout', 'Mark complete is gone from Billing & Schedule. When every invoice is billed and paid, the banner links to Project Closeout, where the job''s books are closed. A change order that needs review is marked Invoice schedule reviewed on Project Setup.', '#/closeout', NULL, 'page.customers', NOW() - INTERVAL 2 SECOND, 'release-setup-baseline'
+  UNION ALL SELECT 'Schedules and the Tracker show dates read only', 'Clicking a job on Schedules or Ashley''s Tracker shows its dates, PMs and crews. Change them in Project Setup (the link is at the top of the window).', '#/schedule', NULL, 'page.schedule', NOW() - INTERVAL 3 SECOND, 'release-setup-baseline'
+  UNION ALL SELECT 'More jobs in Project Setup''s To do', 'A QuickBooks project with no won Pipeline row now shows in To do while it has an estimate and steps left, like every other new job.', '#/setup', NULL, 'page.customers', NOW() - INTERVAL 4 SECOND, 'release-setup-baseline'
+) d
+WHERE NOT EXISTS (SELECT 1 FROM release_notes WHERE created_by = 'release-setup-baseline')

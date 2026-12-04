@@ -35,7 +35,7 @@ from sqlalchemy import text, bindparam
 from app.db import engine
 from app.auth import get_current_user
 from app.audit import record_audit
-from app.permissions import has_capability, PAGE_CUSTOMERS
+from app.permissions import ADMIN_ROLE, has_capability, PAGE_CUSTOMERS
 
 from app.invoices.routes import DEFAULT_TERMS, _project_ctx
 from app.expenses.routes import CATEGORIES, _estimate_costs_by_category, _expense_category
@@ -893,6 +893,7 @@ def _compose_estimates(conn, entity_id):
 
     accepted, pending, needs_review = [], [], 0
     first_accepted = True
+    _lodging_net = None
     for e in ests:
         if e["status"] == "pending":
             pending.append({"qbo_id": e["qbo_id"], "doc": e["doc_number"], "value": e["value"]})
@@ -913,6 +914,9 @@ def _compose_estimates(conn, entity_id):
         if not e["confirmed"]:
             needs_review += 1
         cs, cinsts = crew_map.get(e["qbo_id"], (None, []))
+        if _lodging_net is None:   # 2026-12-04 (#32): Lodging budget per estimate, once
+            from app.expenses.routes import _estimate_costs_by_estimate
+            _lodging_net = {k: float(v.get("Lodging") or 0) for k, v in (_estimate_costs_by_estimate(conn, entity_id) or {}).items()}
         h_paid = round(sum(mo["paid"] for mo in milestones), 2)
         h_sent_ar = round(sum(mo["covered"] - mo["paid"] for mo in milestones), 2)
         h_tobill = round(sum(mo["remaining"] for mo in milestones), 2)
@@ -942,6 +946,10 @@ def _compose_estimates(conn, entity_id):
             "crew_schedule_id": (cs["id"] if cs else None),
             "crew_dates_confirmed": (bool(cs.get("dates_confirmed", 1)) if cs else True),
             "crew_installments": cinsts,
+            # 2026-12-04 (#32): housing paid inside the crew's payments, and the
+            # estimate's whole Lodging budget it comes out of
+            "crew_housing": (cs.get("housing") or 0.0) if cs else 0.0,
+            "lodging_budget": round(_lodging_net.get(str(e["qbo_id"]), 0.0) + ((cs.get("housing") or 0.0) if cs else 0.0), 2),
             # 2026-11-24 (owner): labor vs what this estimate's own rows add up to
             "crew_scheduled": round(sum(float(i.get("amount") or 0) for i in cinsts), 2),
             "crew_covered_by": crew_covered.get(str(e["qbo_id"])),
@@ -1954,8 +1962,11 @@ def regenerate(entity_id: str, force: bool = False, user=Depends(get_current_use
     detects drift, so the office rarely has to think about it.
 
     force=true (Rebuild all): discard everything and rebuild from scratch.
+    2026-12-04 (#36): admins only - it wipes the office's edits.
     """
     _require(user)
+    if force and (user or {}).get("role") != ADMIN_ROLE:
+        raise HTTPException(status_code=403, detail="Only an admin can discard and rebuild every schedule")
     with engine.begin() as conn:
         ctx = _project_ctx(conn, entity_id)
         if not ctx:
@@ -2053,11 +2064,21 @@ def build_crew_schedule(entity_id: str, estimate_qbo_id: str, user=Depends(get_c
         sid = conn.execute(text(
             "SELECT id FROM project_payment_schedules WHERE entity_id=:e AND estimate_qbo_id=:q"),
             {"e": entity_id, "q": estimate_qbo_id}).scalar()
+        housing = None
         if sid:
             if conn.execute(text("SELECT COUNT(*) FROM project_payment_installments WHERE schedule_id=:s"), {"s": sid}).scalar():
                 raise HTTPException(status_code=409, detail="This schedule already has payments: clear them first")
+            housing = conn.execute(text("SELECT lodging_included, lodging_note FROM project_payment_schedules WHERE id=:s"),
+                                   {"s": sid}).first()
             conn.execute(text("DELETE FROM project_payment_schedules WHERE id=:s"), {"s": sid})
         _ensure_crew_schedules(conn, entity_id, ctx, _project_meta(conn, entity_id) or {}, only_estimate=estimate_qbo_id)
+        if housing and housing[0]:
+            # 2026-12-04 (#32): the rebuilt schedule keeps its housing (payments = labor + housing)
+            from app.payments.routes import set_housing
+            nsid = conn.execute(text("SELECT id FROM project_payment_schedules WHERE entity_id=:e AND estimate_qbo_id=:q"),
+                                {"e": entity_id, "q": estimate_qbo_id}).scalar()
+            if nsid:
+                set_housing(conn, nsid, float(housing[0]), housing[1])
         new = conn.execute(text("""SELECT s.id, COUNT(i.id), COALESCE(SUM(i.amount), 0) FROM project_payment_schedules s
                                    LEFT JOIN project_payment_installments i ON i.schedule_id = s.id
                                    WHERE s.entity_id=:e AND s.estimate_qbo_id=:q GROUP BY s.id"""),
@@ -2068,36 +2089,9 @@ def build_crew_schedule(entity_id: str, estimate_qbo_id: str, user=Depends(get_c
     return get_bundle(entity_id, user)
 
 
-@router.post("/project/{entity_id}/mark-complete")
-def mark_complete(entity_id: str, user=Depends(get_current_user)):
-    """Office confirms the project is done: mark every schedule item complete,
-    which flips the canonical status to 'complete' and closes the books (figures
-    reconcile to actuals). Reachable from the "appears complete" review banner."""
-    _require(user)
-    from app.projects.history import record_item_history
-    with engine.begin() as conn:
-        if not _project_ctx(conn, entity_id):
-            raise HTTPException(status_code=404, detail="Project not found")
-        before = conn.execute(text("""
-            SELECT psi.id, psi.status
-            FROM project_schedule_items psi
-            JOIN projects p ON p.id = psi.project_id
-            JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
-            WHERE qc.qbo_id = :e
-        """), {"e": entity_id}).mappings().all()
-        conn.execute(text("""
-            UPDATE project_schedule_items psi
-            JOIN projects p ON p.id = psi.project_id
-            JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
-            SET psi.status = 'completed'
-            WHERE qc.qbo_id = :e
-        """), {"e": entity_id})
-        # Assignment-line history (CR1): record each item's status flip.
-        for it in before:
-            if it["status"] != "completed":
-                record_item_history(conn, int(it["id"]), "updated", int(user["id"]),
-                                    {"status": [it["status"], "completed"]})
-    return get_bundle(entity_id, user)
+# 2026-12-04 (#36): "Mark complete" retired. It set every line (canceled ones
+# too) to completed with no audit; jobs are now finished from their dates and
+# closed out on Project Closeout.
 
 
 @router.post("/project/{entity_id}/estimate/{estimate_qbo_id}/confirm")
@@ -2115,29 +2109,10 @@ def confirm_estimate(entity_id: str, estimate_qbo_id: str, user=Depends(get_curr
     return get_bundle(entity_id, user)
 
 
-class EstimateCrewAssign(BaseModel):
-    crew_id: Optional[int] = None
-
-
-@router.post("/project/{entity_id}/estimate/{estimate_qbo_id}/crew")
-def assign_estimate_crew(entity_id: str, estimate_qbo_id: str, body: EstimateCrewAssign,
-                         user=Depends(get_current_user)):
-    """Assign an estimate to a work crew — the rollup key. Updates the billing
-    header and the estimate's payment schedule so it regroups into that crew's
-    rollup (this is how the 3-and-1 split is created)."""
-    _require(user)
-    with engine.begin() as conn:
-        n = conn.execute(text("""
-            UPDATE project_estimate_billing SET crew_id=:c
-            WHERE entity_id=:e AND estimate_qbo_id=:eq
-        """), {"c": body.crew_id, "e": entity_id, "eq": estimate_qbo_id}).rowcount
-        if not n:
-            raise HTTPException(status_code=404, detail="Estimate billing header not found")
-        conn.execute(text("""
-            UPDATE project_payment_schedules SET crew_id=:c
-            WHERE entity_id=:e AND estimate_qbo_id=:eq
-        """), {"c": body.crew_id, "e": entity_id, "eq": estimate_qbo_id})
-    return get_bundle(entity_id, user)
+# 2026-12-04 (#36): the Billing crew picker (POST .../estimate/{q}/crew) is
+# retired. The crew is picked per estimate on Project Setup
+# (POST /api/packages/{eid}/estimate/{q}/crew), which checks dates, re-syncs the
+# lines and audits.
 
 
 class CrewAllocation(BaseModel):
@@ -2282,8 +2257,10 @@ def update_terms(entity_id: str, body: TermsUpdate, user=Depends(get_current_use
                                     terms_net_days=VALUES(terms_net_days)
         """), {"e": entity_id, "p": percents_str, "n": net_days})
 
-        start, end = _pd(ctx.get("start_date")), _pd(ctx.get("job_end"))
-        date_for = {"po": start, "start": start, "end": end}
+        # 2026-12-04 (#36): each estimate's milestones use ITS package dates
+        # (the same window the invoice schedules are built with), not the
+        # project's overall span.
+        win = _est_windows(conn, entity_id, ctx)
         lines = _terms_lines(percents)
         terms_note = f"{' / '.join(_fmt_pct(p) + '%' for p in percents)}, net-{net_days}"
         # locked = invoiced/paid by stored status OR by the QBO burn-down tier
@@ -2294,9 +2271,11 @@ def update_terms(entity_id: str, body: TermsUpdate, user=Depends(get_current_use
                         or m.get("tier") in ("realized", "committed", "retainage") or m.get("qbo_invoice_id")):
                     locked_ids.add(m["id"])
         scheds = conn.execute(text(
-            "SELECT id, contract_value FROM project_invoice_schedules WHERE entity_id=:e"),
+            "SELECT id, contract_value, estimate_qbo_id FROM project_invoice_schedules WHERE entity_id=:e"),
             {"e": entity_id}).mappings().all()
         for s in scheds:
+            start, end = win(s["estimate_qbo_id"])
+            date_for = {"po": start, "start": start, "end": end}
             ms = conn.execute(text("""
                 SELECT id, seq, amount FROM project_invoice_milestones
                 WHERE schedule_id=:s ORDER BY seq, id
@@ -2463,7 +2442,9 @@ def get_bundle(entity_id: str, user=Depends(get_current_user)):
     # "Looks complete" review flag: fully invoiced AND fully paid, but not yet
     # marked complete. Office reviews + confirms (late bills / under-runs mean we
     # never auto-close).
-    appears_complete = (op_status != "complete" and inv["invoiced_qbo"] > 0
+    # 2026-12-04 (#36): "not closed out yet" (the old check compared against
+    # "complete", which no status ever is, so the banner showed on finished jobs).
+    appears_complete = (not books_closed and inv["invoiced_qbo"] > 0
                         and inv["summary"]["ar"] < 1 and inv["summary"]["scheduled"] < 1)
 
     out = {

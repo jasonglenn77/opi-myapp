@@ -142,46 +142,8 @@ def get_invoice_schedule(entity_id: str, user=Depends(get_current_user)):
     }
 
 
-class GenerateReq(BaseModel):
-    contract_value: float
-    start_date: Optional[str] = None
-    end_date: Optional[str] = None
-    net_days: int = 30
-
-
-@router.post("/project/{entity_id}/generate")
-def generate(entity_id: str, req: GenerateReq, user=Depends(get_current_user)):
-    _require(user)
-    start, end, today = _pd(req.start_date), _pd(req.end_date), date.today()
-    contract = float(req.contract_value or 0)
-    terms = f"35% at PO / 35% at start / 30% at end, net-{req.net_days}"
-    date_for = {"po": start or today, "start": start, "end": end}
-    with engine.begin() as conn:
-        if not _project_ctx(conn, entity_id):
-            raise HTTPException(status_code=404, detail="Project not found")
-        sid = conn.execute(text(
-            "SELECT id FROM project_invoice_schedules WHERE entity_id = :e"), {"e": entity_id}).scalar()
-        if sid:
-            conn.execute(text("UPDATE project_invoice_schedules SET contract_value=:c, terms_note=:t, net_days=:n WHERE id=:id"),
-                         {"c": contract, "t": terms, "n": req.net_days, "id": sid})
-            conn.execute(text("DELETE FROM project_invoice_milestones WHERE schedule_id=:id"), {"id": sid})
-        else:
-            sid = conn.execute(text("INSERT INTO project_invoice_schedules (entity_id, contract_value, terms_note, net_days) VALUES (:e,:c,:t,:n)"),
-                               {"e": entity_id, "c": contract, "t": terms, "n": req.net_days}).lastrowid
-        n = len(DEFAULT_TERMS)
-        acc = 0.0
-        for idx, (seq, label, pct, key) in enumerate(DEFAULT_TERMS):
-            amt = round(contract * pct / 100.0, 2) if idx < n - 1 else round(contract - acc, 2)
-            if idx < n - 1:
-                acc += amt
-            inv_d = date_for.get(key)
-            due_d = (inv_d + timedelta(days=req.net_days)) if inv_d else None
-            conn.execute(text("""
-                INSERT INTO project_invoice_milestones
-                  (schedule_id, seq, label, pct, invoice_date, due_date, amount, status, note)
-                VALUES (:s, :seq, :l, :p, :iv, :du, :a, 'pending', NULL)
-            """), {"s": sid, "seq": seq, "l": label, "p": pct, "iv": inv_d, "du": due_d, "a": amt})
-    return get_invoice_schedule(entity_id, user)
+# 2026-12-04 (#36): POST /project/{entity_id}/generate retired with the old
+# Invoices screen; schedules are built by Billing (billing/routes.py).
 
 
 def req_via(req):

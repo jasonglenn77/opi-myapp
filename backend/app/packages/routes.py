@@ -146,6 +146,9 @@ def _write_crew(conn, eid, est, crew_id):
                      {"c": crew_id, "e": eid, "q": q})
     conn.execute(text("UPDATE project_payment_schedules SET crew_id = :c WHERE entity_id = :e AND estimate_qbo_id = :q"),
                  {"c": crew_id, "e": eid, "q": q})
+    # 2026-12-04 (#36): picking one crew replaces a split across crews
+    return conn.execute(text("DELETE FROM project_estimate_crew_allocations WHERE entity_id = :e AND estimate_qbo_id = :q"),
+                        {"e": eid, "q": q}).rowcount
 
 
 @router.post("/{eid}/estimate/{q}/crew")
@@ -162,9 +165,10 @@ def set_crew(eid: str, q: str, req: CrewReq, user=Depends(get_current_user)):
         pk = next((p for p in b["packages"] if p["id"] == est["package_id"]), None)
         if req.crew_id and not (pk and pk["has_dates"]):
             raise HTTPException(400, "Set the package's start and end dates first: a crew is picked for dates")
-        _write_crew(conn, eid, est, req.crew_id)
+        cleared = _write_crew(conn, eid, est, req.crew_id)
     S.sync_lines(eid, int(user["id"]), package_ids={est["package_id"]})
-    record_audit(user, "packages.crew", "project", eid, proj["display_name"], {"estimate": q, "crew_id": req.crew_id, "was": est["crew_id"]})
+    record_audit(user, "packages.crew", "project", eid, proj["display_name"],
+                 {"estimate": q, "crew_id": req.crew_id, "was": est["crew_id"], **({"split_cleared": est.get("crew_split")} if cleared else {})})
     return _out(eid)
 
 

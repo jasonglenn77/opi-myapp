@@ -531,9 +531,12 @@ def _row(o, d, today):
         "comments": _comment_counts(o, d).get("", 0),
         **_contract(o, d),
     }
-    # To do: won jobs, plus a project with no won pipeline row only while a
-    # change has it open for re-review (as the To do list always did)
+    # To do: won jobs; a live project with no won pipeline row too (2026-12-04,
+    # owner) when it has an estimate and steps left, or a change has it open for
+    # re-review. Placeholder customers with no estimate ("1000 - Unassigned
+    # Project Costs") stay out.
     row["in_todo"] = _visible(row, today) and (not o.get("no_pipeline")
+                                               or (row.get("estimates_n") or 0) > 0
                                                or str(o["project_qbo_id"]) in d.get("reviews", {}))
     return row
 
@@ -572,10 +575,10 @@ def queue(include_all: bool = False, scope: str = "todo", user=Depends(require_c
     progress, or anything with a re-review open), set up or not, to edit in place."""
     today = date.today()
     with engine.connect() as conn:
-        extra = None
-        if scope == "all":
-            from app.projects import lifecycle as LC
-            extra = [e for e, v in LC.statuses(conn).items() if v["status"] in LIVE or v["needs_review"]]
+        # every live project is a candidate for To do too (2026-12-04: one with
+        # no won pipeline row counts when it still has steps left)
+        from app.projects import lifecycle as LC
+        extra = [e for e, v in LC.statuses(conn).items() if v["status"] in LIVE or v["needs_review"]]
         reviewed = [str(r[0]) for r in conn.execute(text(
             "SELECT DISTINCT entity_id FROM project_setup_reviews WHERE resolved_at IS NULL")).all()]
         opps, d = _gather(conn, extra_eids=sorted(set((extra or []) + reviewed)))

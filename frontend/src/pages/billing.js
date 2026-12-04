@@ -4,7 +4,7 @@
 // into per-crew rollups (single lump per pay date; reassigning an estimate's
 // crew splits the rollup), a pending-estimate tray, and shared project expenses
 // (est-vs-actual by category + a weekly cash-out schedule).
-import { api } from "../api.js";
+import { api, getMe } from "../api.js";
 import { escapeHtml } from "../utils/html.js";
 import { mountConsistencyChip } from "../utils/crew-consistency.js";
 import { timeOffRangeLabel } from "../utils/crew-editor.js";
@@ -274,11 +274,6 @@ function render(container, entityId, d) {
   // Rosales Jr."); leads stay in the list only so legacy child assignments
   // resolve to a readable "MTY · Gustavo Ramirez" label.
   const crewName = (id) => { const c = crews.find((x) => String(x.id) === String(id)); return c ? (c.label || c.name) : null; };
-  const crewOpts = (sel) => {
-    const selected = crews.find((c) => String(c.id) === String(sel));
-    const opts = crews.filter((c) => c.is_company || (selected && String(c.id) === String(sel)));
-    return `<option value="">Unassigned</option>` + opts.map((c) => `<option value="${c.id}" ${String(c.id) === String(sel) ? "selected" : ""}>${escapeHtml((c.label || c.name) + (c.is_company ? "" : " (legacy lead)"))}</option>`).join("");
-  };
   // Multi-crew split (item #3): estimate_qbo_id -> ordered allocations
   // [{company_crew_id, name, pct}]. Absent/empty = single-crew mode.
   const splits = d.crew_splits || {};
@@ -331,13 +326,13 @@ function render(container, entityId, d) {
   const banner = est.needs_review > 0 ? `
     <div class="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex items-center gap-3">
       <span class="w-6 h-6 rounded-md bg-amber-500 text-white flex items-center justify-center font-extrabold shrink-0">!</span>
-      <div class="text-[13px] text-amber-900"><b>${est.needs_review} estimate${est.needs_review > 1 ? "s" : ""} need${est.needs_review > 1 ? "" : "s"} review</b> (${reviewList.map((a) => "#" + escapeHtml(a.doc)).join(", ")}): accepted in QuickBooks after the job was set up, usually a change order. Check ${est.needs_review > 1 ? "their" : "its"} invoice schedule and crew below, then press Confirm on the estimate, or mark <b>Invoice schedule reviewed</b> on Project Setup.</div>
+      <div class="text-[13px] text-amber-900"><b>${est.needs_review} estimate${est.needs_review > 1 ? "s" : ""} need${est.needs_review > 1 ? "" : "s"} review</b> (${reviewList.map((a) => "#" + escapeHtml(a.doc)).join(", ")}): accepted in QuickBooks after the job was set up, usually a change order. Check ${est.needs_review > 1 ? "their" : "its"} invoice schedule below, then mark <b>Invoice schedule reviewed</b> on Project Setup${container.dataset.blOnly ? "" : ` (<a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(entityId)}">open it</a>)`}.</div>
     </div>` : "";
   const completePrompt = p.appears_complete ? `
     <div class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 flex items-center gap-3">
       <span class="w-6 h-6 rounded-md bg-emerald-600 text-white flex items-center justify-center font-extrabold shrink-0">✓</span>
-      <div class="text-[13px] text-emerald-900 flex-1"><b>This project looks complete</b> — every invoice is billed and paid. Review, then mark it complete to close the books.</div>
-      <button data-complete class="text-[12px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg px-3 py-1.5 whitespace-nowrap">Mark complete</button>
+      <div class="text-[13px] text-emerald-900 flex-1"><b>This project looks complete</b>: every invoice is billed and paid. Close the books on Project Closeout when its last bills are in.</div>
+      <a href="#/closeout" class="text-[12px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg px-3 py-1.5 whitespace-nowrap">Open Project Closeout</a>
     </div>` : "";
   const driftPrompt = (p.drift && p.drift.length) ? `
     <div class="rounded-xl border border-blue-300 bg-blue-50 px-4 py-3 flex items-center gap-3">
@@ -348,7 +343,7 @@ function render(container, entityId, d) {
   const needsDates = !p.has_dates ? `
     <div class="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex items-center gap-3">
       <span class="w-6 h-6 rounded-md bg-amber-500 text-white flex items-center justify-center font-extrabold shrink-0">!</span>
-      <div class="text-[13px] text-amber-900"><b>No assignment dates yet.</b> Add a start/end on the <b>Assignment</b> tab and the crew &amp; invoice schedules will generate automatically.</div>
+      <div class="text-[13px] text-amber-900"><b>No dates yet.</b> Set the start and end on <b>Project Setup</b>${container.dataset.blOnly ? "" : ` (<a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(entityId)}">open it</a>)`} and the crew &amp; invoice schedules build from them.</div>
     </div>` : "";
 
   // collapsible actuals disclosure
@@ -418,7 +413,7 @@ function render(container, entityId, d) {
         <span class="text-sm font-bold text-ink-900">Estimate <span class="text-blue-700">#${escapeHtml(a.doc || "—")}</span></span>
         <span class="text-[11.5px] text-black/50 tabular-nums" title="${escapeHtml(`Estimate dated ${shortDate(a.txn_date)}${a.accepted_date ? `; marked accepted in QuickBooks on ${shortDate(a.accepted_date)}` : "; QuickBooks has no accepted date on it"}`)}">${a.accepted_date ? `Accepted ${shortDate(a.accepted_date)}` : "Accepted (no date in QuickBooks)"}</span>
         ${statusPill}
-        ${nr ? `<button type="button" data-confirm-est data-eq="${escapeHtml(a.qbo_id)}" class="text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg px-2.5 py-0.5" title="You've checked this estimate's invoice schedule and crew. Marking Invoice schedule reviewed on Project Setup confirms every estimate on the job too.">Confirm</button>` : ""}
+        ${nr ? `<span class="text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5" title="Accepted after the job was set up. Mark Invoice schedule reviewed on Project Setup once it's checked.">Needs review</span>` : ""}
         <span class="ml-auto flex items-center gap-2.5 text-[11.5px] tabular-nums flex-wrap justify-end">
           ${a.paid > 0.5 ? `<span class="text-emerald-700 font-semibold">${money(a.paid)} paid</span>` : ""}
           ${a.sent_ar > 0.5 ? `<span class="text-ink-900 font-semibold">${money(a.sent_ar)} sent · A/R</span>` : ""}
@@ -522,14 +517,25 @@ function render(container, entityId, d) {
   // 2026-11-24 (owner, 5184): labor vs what this estimate's own payment rows add
   // up to, so a schedule that doesn't balance shows without opening it.
   const balanceOf = (a) => {
-    const lab = Number(a.labor) || 0, held = coveredLabor(a.qbo_id);
+    const lab = (Number(a.labor) || 0) + (Number(a.crew_housing) || 0), held = coveredLabor(a.qbo_id);   // #32: + housing paid with the crew
     const sched = a.crew_scheduled != null ? Number(a.crew_scheduled) : (a.crew_installments || []).reduce((x, i) => x + (Number(i.amount) || 0), 0);
     const covered = a.crew_covered_by && sched < 0.5;
     return { lab, held, target: lab + held, sched, off: Math.round((sched - lab - held) * 100) / 100, covered };
   };
+  // 2026-12-04 (#32): who pays for housing. Usually OPI books it (the Lodging
+  // plan); now and then the crew's payments include it, itemized on the offer.
+  const housingLine = (a, complete) => {
+    const hz = Number(a.crew_housing) || 0, lb = Number(a.lodging_budget) || 0;
+    if (!a.crew_schedule_id || (!hz && lb < 0.5)) return "";
+    if (complete) return hz ? `<div class="px-4 pb-1 text-[11.5px] text-black/55">Includes ${money(hz)} housing (from the ${money(lb)} lodging budget).</div>` : "";
+    return `<div class="bl-housing mx-3 mb-2" data-housing-box="${a.crew_schedule_id}" data-lb="${lb}" data-hz="${hz}">${hz
+      ? `<span><b>Housing: ${money(hz)} is paid with the crew</b>, inside these payments. It comes out of the ${money(lb)} lodging budget, so the Lodging plan is ${money(Math.max(0, lb - hz))}.</span> <button type="button" class="su-linkbtn" data-housing-edit>Change</button>`
+      : `<span>Housing: OPI books it (lodging budget ${money(lb)}).</span> <button type="button" class="su-linkbtn" data-housing-edit>Crew pays for its own housing? Include it in the payments</button>`}</div>`;
+  };
   const balanceSummary = (a) => {
     const b = balanceOf(a);
-    const figs = `<span class="tabular-nums text-[12px] text-black/55">Labor <b class="text-ink-900">${money(b.lab)}</b> · Scheduled <b class="text-ink-900">${money(b.sched)}</b></span>`;
+    const hz = Number(a.crew_housing) || 0;
+    const figs = `<span class="tabular-nums text-[12px] text-black/55">Labor <b class="text-ink-900">${money(b.lab - hz)}</b>${hz ? ` + housing <b class="text-ink-900">${money(hz)}</b>` : ""} · Scheduled <b class="text-ink-900">${money(b.sched)}</b></span>`;
     if (b.covered) return `${figs}<span class="text-[10.5px] font-bold px-2 py-0.5 rounded-full text-indigo-700 bg-indigo-50 border border-indigo-200" title="Its labor is paid in the job's Drive Payment Schedule${a.crew_covered_by.file ? ` (${escapeHtml(a.crew_covered_by.file)})` : ""}">Covered by #${escapeHtml(a.crew_covered_by.doc || "?")}'s schedule</span>`;
     if (b.held) {
       const n = est.accepted.filter((x) => x.crew_covered_by && String(x.crew_covered_by.doc) === String(a.doc) && (Number(x.labor) || 0) - (Number(x.crew_scheduled) || 0) > 0.5).length;
@@ -563,7 +569,7 @@ function render(container, entityId, d) {
     const insts = (a.crew_installments || []).map((i) => `
       <tr class="${split ? "" : "border-b border-black/5"}">
         <td class="py-1 pl-3 pr-1">${complete ? `<span class="tabular-nums text-black/60">${shortDate(i.pay_date)}</span>` : eInput("installment", i.id, "pay_date", i.pay_date, "date")}</td>
-        <td class="py-1 px-1 text-right">${complete ? `<span class="tabular-nums font-semibold">${money(i.amount)}</span>` : eInput("installment", i.id, "amount", Math.round(i.amount * 100) / 100, "number", "ml-auto")}</td>
+        <td class="py-1 px-1 text-right">${complete ? `<span class="tabular-nums font-semibold">${money(i.amount)}</span>` : eInput("installment", i.id, "amount", Math.round(i.amount * 100) / 100, "number", "ml-auto")}${i.housing ? `<div class="text-[10px] text-black/45 tabular-nums pr-1.5" title="This payment's share of the housing paid with the crew">incl. ${money(i.housing)} housing</div>` : ""}</td>
         <td class="py-1 px-1">${complete ? `<span class="tabular-nums text-black/60">${shortDate(sendOf(i))}</span>` : eInput("installment", i.id, "send_invoice_date", sendOf(i), "date", i.send_invoice_date ? "" : "text-black/45")}</td>
         <td class="py-1 px-1 w-full">${complete ? `<span class="text-black/60">${escapeHtml(i.note || "")}</span>` : eInput("installment", i.id, "note", i.note || "", "text", "min-w-[8rem]")}</td>
         <td class="py-1 pl-1 pr-3 text-right whitespace-nowrap">${i.status === "paid" ? pill("Paid") : ""}${i.amount_edited ? `<span class="bl-typed" title="Amount typed by hand: kept when the schedule re-balances">typed</span>` : ""}${complete ? "" : delBtn("installment", i.id)}</td>
@@ -583,17 +589,7 @@ function render(container, entityId, d) {
     // handler (a stopPropagation in the summary was swallowing them).
     const assignRow = complete
       ? `<div class="px-4 py-1.5 text-[11.5px] text-black/55">Crew assigned: <b class="text-ink-900">${escapeHtml(split ? splitLabel(split) : (crewName(a.crew_id) || "—"))}</b> · books closed <span class="text-black/40">(actual payments may differ — see rollup + Other crews above)</span></div>`
-      : container.dataset.blOnly
-        ? `<div class="px-4 py-1.5 text-[11.5px] text-black/55">Crew: <b class="text-ink-900">${escapeHtml(split ? splitLabel(split) : (crewName(a.crew_id) || "not picked yet"))}</b> <span class="text-black/40">(picked per estimate under Assignment)</span></div>`
-      : split
-        ? `<div class="px-4 py-1.5 flex items-center gap-1.5 text-[11.5px] flex-wrap"><span class="text-black/55">Crew</span>
-            <span class="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">${escapeHtml(splitLabel(split))}</span>
-            <button data-crew-split data-eq="${a.qbo_id}" class="text-[11px] font-semibold text-blue-600 hover:underline">Edit split…</button>
-            <button data-crew-split-revert data-eq="${a.qbo_id}" class="text-[11px] font-semibold text-black/45 hover:underline hover:text-red-600">Revert to single crew</button></div>`
-        : `<div class="px-4 py-1.5 flex items-center gap-1.5 text-[11.5px] flex-wrap"><span class="text-black/55">Crew</span>
-            <select data-assign-crew data-eq="${a.qbo_id}" class="${EDIT_BASE} border-black/15">${crewOpts(a.crew_id)}</select>
-            <button data-crew-browse data-eq="${a.qbo_id}" class="text-[11px] font-semibold text-blue-600 hover:underline">browse crews →</button>
-            <button data-crew-split data-eq="${a.qbo_id}" class="text-[11px] font-semibold text-indigo-700 hover:underline" title="Split this estimate's crew payments across 2+ crew companies — one schedule, each payment divided by percentage">Split across crews…</button></div>`;
+      : `<div class="px-4 py-1.5 text-[11.5px] text-black/55">Crew: <b class="text-ink-900">${escapeHtml(split ? splitLabel(split) : (crewName(a.crew_id) || "not picked yet"))}</b> <span class="text-black/40">(picked per estimate on Project Setup${container.dataset.blOnly ? ", under Crew" : ""})</span>${container.dataset.blOnly ? "" : ` <a class="text-[11px] font-semibold text-blue-600 hover:underline" href="#/setup?job=${encodeURIComponent(entityId)}">change it there →</a>`}</div>`;
     // where the installments came from — the Payment Schedule file opens in the viewer
     const cs = a.crew_source || {};
     const srcLine = cs.source && String(cs.source).startsWith("sheet")
@@ -622,17 +618,20 @@ function render(container, entityId, d) {
         if (bal.held) return Math.abs(bal.off) <= 1
           ? `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/50">Total ${money(tot)} = ${money(bal.lab)} labor on #${escapeHtml(a.doc || "")} + ${money(bal.held)} on the estimates this schedule covers.</div>`
           : `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-amber-700 font-semibold">Total ${money(tot)}, but #${escapeHtml(a.doc || "")} and the estimates this schedule covers have ${money(bal.target)} labor (${bal.off > 0 ? "over" : "short"} by ${money(Math.abs(bal.off))}). Fix the rows here; Re-balance isn't offered because it would fit them to #${escapeHtml(a.doc || "")}'s labor alone.</div>`;
-        const off = tot - (Number(a.labor) || 0);
+        const hz = Number(a.crew_housing) || 0, tgt = (Number(a.labor) || 0) + hz;   // #32
+        const tgtTxt = hz ? `${money(a.labor)} labor + ${money(hz)} housing` : `${money(a.labor)} contract labor`;
+        const off = tot - tgt;
         const kept = a.crew_sum_ok_total != null && Math.abs(Number(a.crew_sum_ok_total) - tot) < 0.5;
-        if (Math.abs(off) <= 1) return `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/50">Total ${money(tot)} of ${money(a.labor)} contract labor. Adding or removing a payment re-balances the payments nobody typed.</div>`;
-        if (kept) return `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/55">Total ${money(tot)} of ${money(a.labor)} contract labor: ${off > 0 ? "over" : "short"} by ${money(Math.abs(off))}, kept that way on purpose. <button type="button" class="su-linkbtn" data-crew-rebal="${a.crew_schedule_id}">Re-balance instead</button></div>`;
-        return complete ? `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-rose-700 font-semibold">Total ${money(tot)} of ${money(a.labor)} contract labor (${off > 0 ? "over" : "short"} by ${money(Math.abs(off))})</div>`
-          : `<div class="bl-sum-warn mx-3 mb-2"><span class="bl-sum-ico">!</span><div><b>The payments ${off > 0 ? "come to more than" : "come to less than"} the contract labor: ${money(tot)} of ${money(a.labor)} (${off > 0 ? "over" : "short"} by ${money(Math.abs(off))}).</b> Re-balance the open payments, or keep it this way if you are paying the crew ${off > 0 ? "more" : "less"} on purpose.</div>
+        if (Math.abs(off) <= 1) return `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/50">Total ${money(tot)} of ${tgtTxt}. Adding or removing a payment re-balances the payments nobody typed.</div>`;
+        if (kept) return `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/55">Total ${money(tot)} of ${tgtTxt}: ${off > 0 ? "over" : "short"} by ${money(Math.abs(off))}, kept that way on purpose. <button type="button" class="su-linkbtn" data-crew-rebal="${a.crew_schedule_id}">Re-balance instead</button></div>`;
+        return complete ? `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-rose-700 font-semibold">Total ${money(tot)} of ${tgtTxt} (${off > 0 ? "over" : "short"} by ${money(Math.abs(off))})</div>`
+          : `<div class="bl-sum-warn mx-3 mb-2"><span class="bl-sum-ico">!</span><div><b>The payments ${off > 0 ? "come to more than" : "come to less than"} the contract ${hz ? "labor + housing" : "labor"}: ${money(tot)} of ${money(tgt)} (${off > 0 ? "over" : "short"} by ${money(Math.abs(off))}).</b> Re-balance the open payments, or keep it this way if you are paying the crew ${off > 0 ? "more" : "less"} on purpose.</div>
               <span class="flex gap-1.5 flex-wrap"><button type="button" class="bl-sum-btn" data-crew-rebal="${a.crew_schedule_id}">Re-balance</button><button type="button" class="bl-sum-btn" data-crew-keep="${a.crew_schedule_id}">Keep it</button></span></div>`;
       })() : ""}
       ${!complete && a.crew_schedule_id && a.crew_dates_confirmed === false ? `<div class="mx-4 mb-2 flex items-center gap-2 flex-wrap text-[11.5px] rounded-lg border border-amber-200 bg-amber-50 text-amber-800 px-2.5 py-1.5">
           <b>Check and confirm the payment dates.</b> The first payment is the second payday after the PO (the estimate's accepted date), then every other Friday.
           <button type="button" class="ml-auto pd-btn" data-confirm-dates="${a.crew_schedule_id}">Dates are right</button></div>` : ""}
+      ${housingLine(a, complete)}
       ${splitTotals}
       ${!complete && a.crew_schedule_id ? addBtn("installment", a.crew_schedule_id, "Add payment") : ""}
       ${complete ? "" : crewPlanBtns(a)}
@@ -721,6 +720,7 @@ function render(container, entityId, d) {
       </summary>
       <div class="bg-black/[0.012]">
         ${c.timing_note ? `<div class="px-6 pt-2 pb-1 text-[11.5px] text-sky-900">${escapeHtml(c.timing_note)}</div>` : ""}
+        ${c.category === "Lodging" && est.accepted.some((x) => Number(x.crew_housing) > 0) ? `<div class="px-6 pt-1 pb-1 text-[11.5px] text-sky-900">${est.accepted.filter((x) => Number(x.crew_housing) > 0).map((x) => `${money(x.crew_housing)} of #${escapeHtml(x.doc || "")}'s lodging budget is paid with the crew, inside its crew payments`).join("; ")}. This plan covers the rest.</div>` : ""}
         ${(c.by_estimate || []).length > 1 || (c.by_estimate || [])[0]?.doc ? `<div class="px-6 pt-2 pb-1 text-[11.5px] text-black/60 flex flex-wrap gap-x-3 gap-y-1"><span class="font-bold text-black/45 uppercase text-[10px] tracking-wide">Planned per estimate</span>${c.by_estimate.map((b) => `<span class="tabular-nums">${b.doc ? `#${escapeHtml(b.doc)}` : "Whole project"} <b class="text-ink-900">${money(b.planned)}</b>${b.target && Math.abs(b.planned - b.target) > 1 ? ` <span class="text-black/45">of ${money(b.target)}</span>` : ""}</span>`).join("")}</div>` : ""}
         ${["Materials", "Propane", "Rentals", "Travel"].includes(c.category) ? `<div class="px-6 pt-1 text-[11.5px] text-sky-900">Billed at the end of each month: the estimate is split evenly over the month-ends the work runs, each paid that month-end.</div>` : ""}
         <div class="overflow-x-auto"><table class="w-full text-[12.5px]"><thead><tr class="text-[10px] font-bold uppercase tracking-wide text-black/40 border-b border-black/10"><th class="py-1.5 pl-6 text-left bl-th-exp0" title="When the vendor's bill is expected (an estimate unless a person edited it)">Expected bill date</th><th class="py-1.5 px-2 text-left bl-th-in" title="When the cash is expected to leave the bank. The Cash Flow forecast uses this date (blank = the bill date)">Expected paid</th><th class="py-1.5 px-2 text-right bl-th-inr">Amount</th><th class="py-1.5 pl-2 pr-4 text-right">Status</th></tr></thead><tbody>${weekly || `<tr><td colspan="4" class="px-6 py-2 text-black/40 text-[12px]">No schedule — add dates + estimate.</td></tr>`}</tbody></table></div>
@@ -771,7 +771,7 @@ function render(container, entityId, d) {
         </div>
         <div class="ml-auto flex items-center gap-3 text-[11.5px] text-black/45">
           <button data-refresh class="text-[11.5px] font-bold text-black/60 bg-white border border-black/20 rounded-lg px-3 py-1.5 hover:border-black/40 hover:text-ink-900" title="Rebuild untouched schedules from the current estimates + dates, keeping your edits">↻ Refresh</button>
-          <button data-rebuild class="text-[11px] text-black/40 hover:text-red-600 underline decoration-dotted" title="Discard all schedules and rebuild from scratch">rebuild all</button>
+          ${getMe()?.role === "admin" ? `<button data-rebuild class="text-[11px] text-black/40 hover:text-red-600 underline decoration-dotted" title="Admins only: discard all schedules, including the office's edits, and rebuild from scratch">rebuild all</button>` : ""}
         </div>
       </div>
 
@@ -887,10 +887,6 @@ function render(container, entityId, d) {
     if (!confirm("Discard ALL schedules (including your edits) and rebuild from the estimates + assignment dates?")) return;
     post(`/billing/project/${encodeURIComponent(entityId)}/regenerate?force=true`, "rebuilding…", e.currentTarget);
   });
-  container.querySelector("[data-complete]")?.addEventListener("click", (e) => {
-    if (!confirm("Mark this project complete? This closes the books — figures will reconcile to actual QuickBooks amounts.")) return;
-    post(`/billing/project/${encodeURIComponent(entityId)}/mark-complete`, "Completing…", e.currentTarget);
-  });
 
   const reload = async () => {
     const restore = scrollState(container);
@@ -926,15 +922,6 @@ function render(container, entityId, d) {
   });
 
   root?.addEventListener("change", async (e) => {
-    // per-estimate crew reassignment (the rollup key / split)
-    const cr = e.target.closest("[data-assign-crew]");
-    if (cr) {
-      const eq = cr.getAttribute("data-eq");
-      cr.disabled = true;
-      try { await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(eq)}/crew`, { method: "POST", body: JSON.stringify({ crew_id: cr.value ? Number(cr.value) : null }) }); await reload(); }
-      catch (err) { cr.disabled = false; panelNote(container, "Reassign failed: " + (err?.message || "error")); }
-      return;
-    }
     // inline field edits (invoice milestones / expense items)
     const el = e.target.closest("[data-edit]");
     if (!el) return;
@@ -1007,41 +994,6 @@ function render(container, entityId, d) {
       openTermsEditor(entityId, d, terms, container);
       return;
     }
-    const confirmEst = e.target.closest("[data-confirm-est]");
-    if (confirmEst) {
-      e.preventDefault();
-      e.stopPropagation();
-      const eq = confirmEst.getAttribute("data-eq");
-      post(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(eq)}/confirm`, "Confirming…", confirmEst);
-      return;
-    }
-    // multi-crew split (item #3): open the allocation editor / revert to single
-    const splitBtn = e.target.closest("[data-crew-split]");
-    if (splitBtn) {
-      const eq = splitBtn.getAttribute("data-eq");
-      openCrewSplitEditor(entityId, eq, crews, splitOf(eq), container);
-      return;
-    }
-    const splitRevert = e.target.closest("[data-crew-split-revert]");
-    if (splitRevert) {
-      splitRevert.disabled = true;
-      try {
-        const fresh = await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(splitRevert.getAttribute("data-eq"))}/crew-split`,
-          { method: "POST", body: JSON.stringify({ allocations: [] }) });
-        render(container, entityId, fresh);
-      } catch (err) { splitRevert.disabled = false; panelNote(container, "Revert failed: " + (err?.message || "error")); }
-      return;
-    }
-    // browse crews (availability picker) for one estimate → assign on pick
-    const browse = e.target.closest("[data-crew-browse]");
-    if (browse) {
-      const eq = browse.getAttribute("data-eq");
-      openCrewRoster(entityId, p.start_date, p.end_date, async (crewId) => {
-        try { await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(eq)}/crew`, { method: "POST", body: JSON.stringify({ crew_id: crewId ? Number(crewId) : null }) }); await reload(); }
-        catch (err) { panelNote(container, "Reassign failed: " + (err?.message || "error")); }
-      });
-      return;
-    }
     // record a sent offer as accepted (office-side)
     const oAccept = e.target.closest("[data-offer-accept]");
     if (oAccept) {
@@ -1052,22 +1004,6 @@ function render(container, entityId, d) {
         await reload();
       }
       catch (err) { oAccept.disabled = false; panelNote(container, "Failed: " + (err?.message || "error")); }
-      return;
-    }
-    const script = e.target.closest("[data-offer-script]");
-    if (script) {
-      const cid = script.getAttribute("data-crew");
-      const g = roll.rollups.find((x) => String(x.crew_id) === String(cid));
-      if (g) openOfferScriptModal(rollupScript(g, p, d.offer_scope));
-      return;
-    }
-    const oSend = e.target.closest("[data-offer-send]");
-    if (oSend) {
-      const crewId = oSend.getAttribute("data-crew"), labor = oSend.getAttribute("data-labor");
-      if (!crewId) { panelNote(container, "Assign a crew first"); return; }
-      oSend.disabled = true;
-      try { await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({ crew_id: Number(crewId), labor_amount: Number(labor || 0) }) }); await reload(); }
-      catch (err) { oSend.disabled = false; panelNote(container, "Send failed: " + (err?.message || "error")); }
       return;
     }
     const oWithdraw = e.target.closest("[data-offer-withdraw]");
@@ -1103,6 +1039,36 @@ function render(container, entityId, d) {
       cb.disabled = true;
       try { await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(cb.dataset.crewBuild)}/crew-schedule/build`, { method: "POST" }); await reload(); }
       catch (err) { cb.disabled = false; panelNote(container, "Couldn't build: " + (err?.message || "error")); }
+      return;
+    }
+    // 2026-12-04 (#32): housing in the crew's payments (inline, no pop-up)
+    const hzEdit = e.target.closest("[data-housing-edit]");
+    if (hzEdit) {
+      const box = hzEdit.closest("[data-housing-box]");
+      const lb = Number(box.dataset.lb) || 0, hz = Number(box.dataset.hz) || 0;
+      box.innerHTML = `<div class="flex flex-col gap-1.5 w-full">
+        <b>Who pays for housing on this estimate?</b>
+        <label class="flex items-center gap-2"><input type="radio" name="hz-${box.dataset.housingBox}" value="opi" ${hz ? "" : "checked"}> OPI books it (the usual way: the Lodging plan pays the hotel bills)</label>
+        <label class="flex items-center gap-2 flex-wrap"><input type="radio" name="hz-${box.dataset.housingBox}" value="crew" ${hz ? "checked" : ""}> Included in the crew's payments:
+          <input data-hz-amt type="text" inputmode="decimal" class="${EDIT_BASE} border-black/20 bg-white w-[7rem] text-right tabular-nums" value="${fmtNum(hz || lb)}">
+          <span class="text-black/50">of the ${money(lb)} lodging budget</span></label>
+        <span class="text-black/55">Included: the open payments re-balance to labor + housing, the offer itemizes Labor / Housing / Total, and the Lodging plan drops by the same amount.</span>
+        <span class="flex gap-1.5"><button type="button" class="bl-sum-btn" data-hz-save>Save</button><button type="button" class="bl-sum-btn" data-hz-cancel>Cancel</button></span></div>`;
+      return;
+    }
+    if (e.target.closest("[data-hz-cancel]")) { await reload(); return; }
+    const hzSave = e.target.closest("[data-hz-save]");
+    if (hzSave) {
+      const box = hzSave.closest("[data-housing-box]");
+      const crew = box.querySelector('input[type=radio][value="crew"]').checked;
+      let amount = null;
+      if (crew) {
+        try { amount = parseNumInput(box.querySelector("[data-hz-amt]").value); } catch (err) { panelNote(container, err.message); return; }
+        if (!(amount > 0)) { panelNote(container, "Type the housing amount the crew is paid"); return; }
+      }
+      hzSave.disabled = true;
+      try { await api(`/payments/schedule/${box.dataset.housingBox}/housing`, { method: "PUT", body: JSON.stringify({ amount }) }); await reload(); }
+      catch (err) { hzSave.disabled = false; panelNote(container, "Couldn't save the housing: " + (err?.message || "error")); }
       return;
     }
     const rb = e.target.closest("[data-crew-rebal],[data-crew-keep]");
@@ -1273,13 +1239,18 @@ function openTermsEditor(entityId, d, terms, container) {
 // allocation list (server re-validates: parents only, sum 100 ±0.1); the
 // header crew becomes the FIRST allocation's company. "Revert to single"
 // posts an empty list — back to today's single-crew behavior.
-function openCrewSplitEditor(entityId, estimateQboId, crews, existing, container) {
+// 2026-12-04 (#36): opened from Project Setup's Crew card (the crew is picked
+// there); onSaved gets the fresh billing bundle.
+export function openCrewSplitEditor(entityId, estimateQboId, crews, existing, onSaved) {
   const companies = (crews || []).filter((c) => c.is_company);
   const fmtPct = (p) => (Number(p) === Math.round(Number(p)) ? String(Math.round(Number(p))) : String(Math.round(Number(p) * 100) / 100));
   let rows = (existing && existing.length >= 2)
     ? existing.map((a) => ({ company_crew_id: a.company_crew_id, pct: a.pct }))
-    : [{ company_crew_id: companies[0] ? companies[0].id : "", pct: 50 },
-       { company_crew_id: companies[1] ? companies[1].id : "", pct: 50 }];
+    : (() => {   // start from the estimate's current crew when there is one
+        const first = (existing && existing[0] && existing[0].company_crew_id) || (companies[0] ? companies[0].id : "");
+        const other = companies.find((c) => String(c.id) !== String(first));
+        return [{ company_crew_id: first, pct: 50 }, { company_crew_id: other ? other.id : "", pct: 50 }];
+      })();
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
   overlay.style.zIndex = "100";   // above the Cash Flow project drawer
@@ -1291,7 +1262,7 @@ function openCrewSplitEditor(entityId, estimateQboId, crews, existing, container
     <div data-split-sum class="text-[12px] font-semibold mt-2"></div>
     <div data-split-err class="text-[11.5px] text-red-600 font-semibold mt-1 hidden"></div>
     <div class="mt-4 flex items-center justify-end gap-2 flex-wrap">
-      ${existing && existing.length ? `<button data-split-revert class="mr-auto text-[12px] font-semibold text-black/45 hover:text-red-600 hover:underline">Revert to single crew</button>` : ""}
+      ${existing && existing.length >= 2 ? `<button data-split-revert class="mr-auto text-[12px] font-semibold text-black/45 hover:text-red-600 hover:underline">Revert to single crew</button>` : ""}
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Cancel</button>
       <button data-split-save class="btn-primary text-sm px-4 py-1.5">Save split</button>
     </div></div>`;
@@ -1336,7 +1307,7 @@ function openCrewSplitEditor(entityId, estimateQboId, crews, existing, container
       const fresh = await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(estimateQboId)}/crew-split`,
         { method: "POST", body: JSON.stringify({ allocations }) });
       close();
-      render(container, entityId, fresh);
+      if (onSaved) onSaved(fresh);
     } catch (err) {
       btn.disabled = false; btn.textContent = orig;
       errEl.textContent = "Save failed: " + (err?.message || "error");
@@ -1383,45 +1354,6 @@ function dowOf(iso) {
   return DOW[new Date(iso.slice(0, 10) + "T00:00:00").getDay()];
 }
 
-// Build the OPI crew job-offer email. Mirrors the format OPI sends:
-// boilerplate terms, the offer line (company: location - Day M/D - $labor),
-// scope of work (from the estimate's Installation (Labor) description), and the
-// payment schedule (send-invoice date + pay date + amount, on Fridays).
-function rollupScript(g, project, scope) {
-  const { company, location } = parseProjectName(project?.name);
-  const start = project?.start_date;
-  const offerLine = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : ""} - ${money(g.labor)}`;
-  const L = [];
-  L.push(`Please see the official offer below. The Payment Schedule below shows you when to send an invoice for payment and when it's expected to pay. This is subject to change.`);
-  L.push("");
-  L.push("Offer is based on a 5 man crew, working 7am-7pm");
-  L.push("Offer is based on a lump sum");
-  L.push("");
-  L.push("Please note we will need your daily updates submitted to the designated PM no later than 5pm each day.");
-  L.push("Work outside of the scope below needs to be approved/reported to the PM before work is performed.");
-  L.push("Delays, changes or issues related to the customer or equipment needs to be reported to the PM ASAP.");
-  L.push("");
-  L.push(offerLine);
-  L.push("");
-  L.push("Scope of work:");
-  L.push((scope && scope.trim()) ? scope.trim() : "[Add the Installation (Labor) scope from the estimate]");
-  L.push("");
-  L.push("Payment Schedule:");
-  const insts = g.installments || [];
-  if (!insts.length) {
-    L.push("  (no schedule yet — add assignment dates)");
-  } else {
-    L.push("  Send Invoice   Payment Date   Amount");
-    insts.forEach((i) => {
-      const pay = i.pay_date ? i.pay_date.slice(0, 10) : null;
-      const send = pay ? new Date(new Date(pay + "T00:00:00").getTime() - 7 * 864e5).toISOString().slice(0, 10) : null;
-      L.push(`  ${(send ? longDate(send) : "—").padEnd(13)}  ${(pay ? longDate(pay) : "—").padEnd(13)}  ${money(i.amount)}`);
-    });
-  }
-  L.push(`  Total: ${money(g.labor)}`);
-  return L.join("\n");
-}
-
 // 2026-11-22 (owner): who QuickBooks paid vs the app's paid crew vs the crews on
 // the Job Schedule sheet (backend app/crewcheck.py), called out when they differ.
 function crewCheckBanner(cc) {
@@ -1446,7 +1378,10 @@ function estimateOffer(a, project, crewLabel) {
   const sendOf = (i) => i.send_invoice_date || addDaysIso(i.pay_date, -lead);
   const total = insts.reduce((t, i) => t + (Number(i.amount) || 0), 0);
   const paid = insts.filter((i) => i.status === "paid").reduce((t, i) => t + (Number(i.amount) || 0), 0);
-  const labor = Number(a.labor) || total;
+  // 2026-12-04 (#32): housing paid inside the crew's payments: the offer shows
+  // Labor / Housing / Total per payment; "labor" here is the contract value.
+  const hz = Number(a.crew_housing) || 0;
+  const labor = (Number(a.labor) + hz) || total;
   // 2026-12-03 (#21): the estimate's own package dates (a change order's, not
   // the project's); a package with no dates yet shows TBD.
   const start = a.est_start || null;
@@ -1454,7 +1389,7 @@ function estimateOffer(a, project, crewLabel) {
   const md = (iso) => { if (!iso) return "TBD"; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${Number(m)}/${Number(d)}/${y}`; };
   const m2 = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const scope = (a.offer_scope || "").trim() || "[Add the Installation (Labor) scope from the estimate]";
-  const head = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : " - start TBD"} - ${money(labor)}${a.doc ? ` (estimate #${a.doc})` : ""}`;
+  const head = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : " - start TBD"} - ${money(labor)}${hz ? ` (${money(labor - hz)} labor + ${money(hz)} housing)` : ""}${a.doc ? ` (estimate #${a.doc})` : ""}`;
   // 2026-12-03 (#28): a daily-rate estimate says so instead of "lump sum".
   const dr = a.offer_daily;
   const intro = [
@@ -1463,37 +1398,54 @@ function estimateOffer(a, project, crewLabel) {
     "Offer is based on a 5 man crew, working 7am-7pm",
     dr ? `Offer is based on a daily rate of ${m2(dr.rate)}/day, estimated (${dr.days}) days = ${m2(dr.total)}; paid for the days actually worked.`
       : "Offer is based on a lump sum",
+    hz ? `The payments include ${m2(hz)} for housing: the crew books and pays for its own housing. Each payment shows its labor and housing parts.` : "",
     "",
     "Please note we will need your daily updates submitted to the designated PM no later than 5pm each day.",
     "Work outside of the scope below needs to be approved/reported to the PM before work is performed.",
     "Delays, changes or issues related to the customer or equipment needs to be reported to the PM ASAP.",
   ];
   // plain text (pastes anywhere)
-  const L = [...intro, "", head, "", "Scope of work:", scope, "", "Payment Schedule:"];
+  const L = [...intro.filter((x, k) => k !== 4 || x), "", head, "", "Scope of work:", scope, "", "Payment Schedule:"];
   L.push(`  Project: ${company}${num ? " #" + num : ""}   Start ${md(start)}   End ${md(end)}`);
-  L.push(`  Contract value ${m2(labor)}   Paid to date ${m2(paid)}   Remaining ${m2(labor - paid)}`);
-  L.push("  #   Payment date   Amount          Send invoice   Comments");
-  insts.forEach((i, k) => L.push(`  ${String(k + 1).padEnd(3)} ${md(i.pay_date).padEnd(14)} ${m2(i.amount).padEnd(15)} ${md(sendOf(i)).padEnd(14)} ${i.note || ""}`));
-  L.push(`      Total          ${m2(total)}`);
+  L.push(`  Contract value ${m2(labor)}${hz ? ` (labor ${m2(labor - hz)} + housing ${m2(hz)})` : ""}   Paid to date ${m2(paid)}   Remaining ${m2(labor - paid)}`);
+  if (hz) {
+    L.push("  #   Payment date   Labor           Housing         Total           Send invoice   Comments");
+    insts.forEach((i, k) => L.push(`  ${String(k + 1).padEnd(3)} ${md(i.pay_date).padEnd(14)} ${m2(i.labor ?? i.amount).padEnd(15)} ${m2(i.housing || 0).padEnd(15)} ${m2(i.amount).padEnd(15)} ${md(sendOf(i)).padEnd(14)} ${i.note || ""}`));
+    L.push(`      Total          ${m2(total - hz).padEnd(15)} ${m2(hz).padEnd(15)} ${m2(total)}`);
+  } else {
+    L.push("  #   Payment date   Amount          Send invoice   Comments");
+    insts.forEach((i, k) => L.push(`  ${String(k + 1).padEnd(3)} ${md(i.pay_date).padEnd(14)} ${m2(i.amount).padEnd(15)} ${md(sendOf(i)).padEnd(14)} ${i.note || ""}`));
+    L.push(`      Total          ${m2(total)}`);
+  }
   const text = L.join("\n");
   // HTML (inline styles: Outlook keeps them)
   const B = "border:1px solid #BFBFBF;padding:4px 8px;";
   const H = `${B}background:#A9C4EB;font-weight:bold;text-align:center;`;
   const C = `${B}text-align:center;`;
   const esc = escapeHtml;
-  const info = [[["Project Name", company], ["Contract Value", m2(labor)]], [["Project Number", num], ["Paid to Date", m2(paid)]],
-    [["Project Start Date", md(start)], ["Remaining Value", m2(labor - paid)]], [["Estimated End Date", md(end)], ["", ""]]];
+  const info = hz
+    ? [[["Project Name", company], ["Labor", m2(labor - hz)]], [["Project Number", num], ["Housing", m2(hz)]],
+      [["Project Start Date", md(start)], ["Contract Value", m2(labor)]], [["Estimated End Date", md(end)], ["Paid to Date", m2(paid)]],
+      [["", ""], ["Remaining Value", m2(labor - paid)]]]
+    : [[["Project Name", company], ["Contract Value", m2(labor)]], [["Project Number", num], ["Paid to Date", m2(paid)]],
+      [["Project Start Date", md(start)], ["Remaining Value", m2(labor - paid)]], [["Estimated End Date", md(end)], ["", ""]]];
+  const nc = hz ? 7 : 6;
+  const hzSum = (f) => insts.reduce((t, i) => t + (Number(f(i)) || 0), 0);
   const grid = `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:10.5pt;">
-    <tr><td colspan="6" style="${H}">Estimated Contract Payment Schedule</td></tr>
-    ${info.map(([[k1, v1], [k2, v2]]) => `<tr><td style="${B}">${esc(k1)}</td><td style="${C}">${esc(String(v1 || ""))}</td><td style="${B}"></td><td style="${B}"></td><td style="${B}">${esc(k2)}</td><td style="${B}text-align:right;">${esc(v2)}</td></tr>`).join("")}
-    <tr><td colspan="6" style="${B}height:8px;"></td></tr>
-    <tr><td style="${H}">Payment Number</td><td style="${H}">Payment Date</td><td style="${H}">Payment Amount</td><td style="${H}">Send Invoice Date</td><td style="${H}">Comments</td><td style="${H}"></td></tr>
+    <tr><td colspan="${nc}" style="${H}">Estimated Contract Payment Schedule</td></tr>
+    ${info.map(([[k1, v1], [k2, v2]]) => `<tr><td style="${B}">${esc(k1)}</td><td style="${C}">${esc(String(v1 || ""))}</td><td style="${B}"></td><td style="${B}"></td>${hz ? `<td style="${B}"></td>` : ""}<td style="${B}">${esc(k2)}</td><td style="${B}text-align:right;">${esc(v2)}</td></tr>`).join("")}
+    <tr><td colspan="${nc}" style="${B}height:8px;"></td></tr>
+    ${hz
+      ? `<tr><td style="${H}">Payment Number</td><td style="${H}">Payment Date</td><td style="${H}">Labor</td><td style="${H}">Housing</td><td style="${H}">Payment Amount</td><td style="${H}">Send Invoice Date</td><td style="${H}">Comments</td></tr>
+    ${insts.map((i, k) => `<tr><td style="${C}">${k + 1}</td><td style="${C}">${md(i.pay_date)}</td><td style="${C}">${m2(i.labor ?? i.amount)}</td><td style="${C}">${m2(i.housing || 0)}</td><td style="${C}">${m2(i.amount)}</td><td style="${C}">${md(sendOf(i))}</td><td style="${C}">${esc(i.note || "")}</td></tr>`).join("")}
+    <tr><td style="${B}"></td><td style="${C}font-weight:bold;">Total</td><td style="${C}font-weight:bold;">${m2(hzSum((i) => i.labor ?? i.amount))}</td><td style="${C}font-weight:bold;">${m2(hzSum((i) => i.housing))}</td><td style="${C}font-weight:bold;">${m2(total)}</td><td style="${B}"></td><td style="${B}"></td></tr>`
+      : `<tr><td style="${H}">Payment Number</td><td style="${H}">Payment Date</td><td style="${H}">Payment Amount</td><td style="${H}">Send Invoice Date</td><td style="${H}">Comments</td><td style="${H}"></td></tr>
     ${insts.map((i, k) => `<tr><td style="${C}">${k + 1}</td><td style="${C}">${md(i.pay_date)}</td><td style="${C}">${m2(i.amount)}</td><td style="${C}">${md(sendOf(i))}</td><td style="${C}">${esc(i.note || "")}</td><td style="${B}"></td></tr>`).join("")}
-    <tr><td style="${B}"></td><td style="${C}font-weight:bold;">Total</td><td style="${C}font-weight:bold;">${m2(total)}</td><td style="${B}"></td><td style="${B}"></td><td style="${B}"></td></tr>
+    <tr><td style="${B}"></td><td style="${C}font-weight:bold;">Total</td><td style="${C}font-weight:bold;">${m2(total)}</td><td style="${B}"></td><td style="${B}"></td><td style="${B}"></td></tr>`}
   </table>`;
   const P = (t) => `<p style="margin:0 0 10px 0;">${t}</p>`;
   const html = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#111;">
-    ${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}`)}${P(`${esc(intro[5])}<br>${esc(intro[6])}<br>${esc(intro[7])}`)}
+    ${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}${intro[4] ? `<br>${esc(intro[4])}` : ""}`)}${P(`${esc(intro[6])}<br>${esc(intro[7])}<br>${esc(intro[8])}`)}
     ${P(`<b>${esc(head)}</b>`)}
     ${P(`<b>Scope of work:</b><br>${esc(scope).replace(/\n/g, "<br>")}`)}
     ${P("<b>Payment Schedule:</b>")}<div data-grid contenteditable="false">${grid}</div></div>`;
@@ -1537,17 +1489,18 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
     const g = pv.querySelector("[data-grid]");
     if (g) g.innerHTML = estimateOffer(cur, project, crewLabel).grid;
   };
-  const refetch = async () => {
+  const refetch = async (whole = false) => {
     const d = await api(`/billing/project/${encodeURIComponent(entityId)}`);
     const fresh = ((d && d.estimates && d.estimates.accepted) || []).find((x) => String(x.qbo_id) === String(a.qbo_id));
     if (fresh) cur = fresh;
     changed = true;
     drawEditor();
-    redrawGrid();
+    // housing changes the offer line and wording too (#32): redraw the whole email
+    if (whole) pv.innerHTML = estimateOffer(cur, project, crewLabel).html; else redrawGrid();
   };
-  const save = async (fn, okText) => {
+  const save = async (fn, okText, whole = false) => {
     msg.className = "text-xs font-semibold text-black/50 mr-auto"; msg.textContent = "Saving…";
-    try { await fn(); await refetch(); msg.className = "text-xs font-semibold text-emerald-700 mr-auto"; msg.textContent = okText || "Saved to the crew pay schedule."; }
+    try { await fn(); await refetch(whole); msg.className = "text-xs font-semibold text-emerald-700 mr-auto"; msg.textContent = okText || "Saved to the crew pay schedule."; }
     catch (err) { msg.className = "text-xs font-semibold text-red-700 mr-auto"; msg.textContent = "Couldn't save: " + (err?.message || "error"); await refetch().catch(() => {}); }
   };
 
@@ -1555,7 +1508,8 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
     const sid = cur.crew_schedule_id;
     const insts = (cur.crew_installments || []).slice().sort((x, y) => String(x.pay_date || "9").localeCompare(String(y.pay_date || "9")) || (x.seq - y.seq));
     const total = insts.reduce((t, i) => t + (Number(i.amount) || 0), 0);
-    const labor = Number(cur.labor) || 0;
+    const hz = Number(cur.crew_housing) || 0, lb = Number(cur.lodging_budget) || 0;   // #32
+    const labor = (Number(cur.labor) || 0) + hz;
     const off = Math.round((total - labor) * 100) / 100;
     sumEl.textContent = sid ? `· ${insts.length} payment${insts.length === 1 ? "" : "s"} · ${m2(total)}` : "· none yet";
     if (!sid) {
@@ -1563,7 +1517,16 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
       return;
     }
     const lead = Number(cur.crew_invoice_lead_days ?? 7);
-    box.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-[12px] tabular-nums">
+    // 2026-12-04 (#32): ask who pays for housing when the estimate has a lodging budget
+    const hzRow = (lb > 0.5 || hz) ? `<div class="rounded-lg border border-sky-200 bg-sky-50 text-sky-950 px-2.5 py-2 mb-2 text-[12px] flex flex-col gap-1">
+        <b>Who pays for housing?</b>
+        <label class="flex items-center gap-2"><input type="radio" name="ofhz" value="opi" ${hz ? "" : "checked"}> OPI books it (usual: the ${m2(lb)} lodging budget pays the hotel bills)</label>
+        <label class="flex items-center gap-2 flex-wrap"><input type="radio" name="ofhz" value="crew" ${hz ? "checked" : ""}> Included in the crew's payments:
+          <input type="number" step="0.01" min="0" data-hz-amt value="${(hz || lb).toFixed(2)}" class="w-28 rounded border border-black/15 px-1 py-0.5 bg-white text-right">
+          <button type="button" data-hz-apply class="rounded-lg border border-black/15 bg-white px-2 py-0.5 font-semibold hover:bg-slate-100">Apply</button></label>
+        ${hz ? `<span class="text-black/60">The payments add up to labor + housing; the offer shows Labor / Housing / Total, and the Lodging plan is ${m2(Math.max(0, lb - hz))}.</span>` : ""}
+      </div>` : "";
+    box.innerHTML = `${hzRow}<div class="overflow-x-auto"><table class="w-full text-[12px] tabular-nums">
       <thead><tr class="text-left text-black/50"><th class="py-1 pr-2">#</th><th class="pr-2">Payment date</th><th class="pr-2">Amount</th><th class="pr-2">Send invoice</th><th class="pr-2">Comment</th><th></th></tr></thead>
       <tbody>${insts.map((i, k) => {
         const paid = i.status === "paid";
@@ -1572,14 +1535,14 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
         return `<tr data-inst="${i.id}" class="${paid ? "text-black/45" : ""}">
           <td class="py-0.5 pr-2">${k + 1}</td>
           <td class="pr-2"><input type="date" data-f="pay_date" value="${escapeHtml(i.pay_date || "")}" ${dis} class="rounded border border-black/15 px-1 py-0.5 bg-white"></td>
-          <td class="pr-2"><input type="number" step="0.01" min="0" data-f="amount" value="${Number(i.amount || 0).toFixed(2)}" ${dis} class="w-28 rounded border border-black/15 px-1 py-0.5 bg-white text-right"></td>
+          <td class="pr-2"><input type="number" step="0.01" min="0" data-f="amount" value="${Number(i.amount || 0).toFixed(2)}" ${dis} class="w-28 rounded border border-black/15 px-1 py-0.5 bg-white text-right">${i.housing ? `<div class="text-[10px] text-black/45">incl. ${m2(i.housing)} housing</div>` : ""}</td>
           <td class="pr-2"><input type="date" data-f="send_invoice_date" value="${escapeHtml(send)}" ${dis} class="rounded border border-black/15 px-1 py-0.5 bg-white"></td>
           <td class="pr-2"><input type="text" data-f="note" value="${escapeHtml(i.note || "")}" ${dis} class="w-full min-w-[8rem] rounded border border-black/15 px-1 py-0.5 bg-white"></td>
           <td>${paid ? `<span class="text-[11px] font-semibold text-emerald-700">Paid</span>` : `<button type="button" data-del="${i.id}" class="text-[11px] text-red-700 hover:underline" title="Remove this payment">Remove</button>`}</td></tr>`;
       }).join("")}</tbody></table></div>
       <div class="flex items-center gap-3 flex-wrap mt-2 text-[12px]">
         <button type="button" data-add class="rounded-lg border border-black/15 bg-white px-2.5 py-1 font-semibold hover:bg-slate-100">+ Add payment</button>
-        <span class="text-black/60">Total ${m2(total)} of ${m2(labor)} labor${Math.abs(off) > 0.5 ? ` · <b class="text-amber-700">${off > 0 ? "over" : "short"} by ${m2(Math.abs(off))}</b> <button type="button" data-rebal class="ml-1 underline decoration-dotted">Re-balance the open payments</button>` : ""}</span>
+        <span class="text-black/60">Total ${m2(total)} of ${hz ? `${m2(labor - hz)} labor + ${m2(hz)} housing` : `${m2(labor)} labor`}${Math.abs(off) > 0.5 ? ` · <b class="text-amber-700">${off > 0 ? "over" : "short"} by ${m2(Math.abs(off))}</b> <button type="button" data-rebal class="ml-1 underline decoration-dotted">Re-balance the open payments</button>` : ""}</span>
       </div>
       <div class="text-[11px] text-black/45 mt-1">Changes save to this estimate's crew pay schedule as you make them (the same rows as the crew card and Cash Flow). Paid payments can't be changed here.</div>`;
   }
@@ -1593,11 +1556,22 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
     if ((f === "pay_date" || f === "send_invoice_date") && v && Number(v.slice(0, 4)) < 2000) return;   // half-typed year
     save(() => api(`/payments/installment/${row.dataset.inst}`, { method: "PATCH", body: JSON.stringify({ [f]: v }) }));
   });
+  box.addEventListener("change", (e) => {
+    if (e.target.matches('input[name="ofhz"][value="opi"]') && Number(cur.crew_housing))
+      save(() => api(`/payments/schedule/${cur.crew_schedule_id}/housing`, { method: "PUT", body: JSON.stringify({ amount: null }) }), "Housing: OPI books it. The payments are labor only again.", true);
+  });
   box.addEventListener("click", (e) => {
+    if (e.target.closest("[data-hz-apply]")) {
+      const v = Number(box.querySelector("[data-hz-amt]").value);
+      if (!(v > 0)) { msg.textContent = "Enter the housing amount the crew is paid."; return; }
+      box.querySelector('input[name="ofhz"][value="crew"]').checked = true;
+      save(() => api(`/payments/schedule/${cur.crew_schedule_id}/housing`, { method: "PUT", body: JSON.stringify({ amount: v }) }), "Housing included: the open payments now add up to labor + housing, and the email was redrawn.", true);
+      return;
+    }
     const del = e.target.closest("[data-del]");
     if (del) { save(() => api(`/payments/installment/${del.dataset.del}`, { method: "DELETE" }), "Payment removed; the open payments were re-balanced."); return; }
     if (e.target.closest("[data-add]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/installment`, { method: "POST", body: JSON.stringify({}) }), "Payment added; set its date. The open payments were re-balanced."); return; }
-    if (e.target.closest("[data-rebal]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/rebalance`, { method: "POST" }), "Open payments re-balanced to the labor total."); }
+    if (e.target.closest("[data-rebal]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/rebalance`, { method: "POST" }), `Open payments re-balanced to the ${Number(cur.crew_housing) ? "labor + housing" : "labor"} total.`); }
   });
   drawEditor();
 
@@ -1618,7 +1592,7 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
   overlay.querySelector("[data-send]")?.addEventListener("click", async (e) => {
     const b = e.currentTarget; b.disabled = true; msg.textContent = "Saving…";
     try {
-      const labor = Number(cur.labor) || off.labor;
+      const labor = ((Number(cur.labor) || 0) + (Number(cur.crew_housing) || 0)) || off.labor;   // #32: the offer's total
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
         crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
         script_html: pv.innerHTML, script_text: pv.innerText }) });
@@ -1628,107 +1602,6 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
       close();
     } catch (err) { b.disabled = false; msg.textContent = ""; panelNote(null, "Couldn't record the offer: " + (err?.message || "error")); }
   });
-}
-
-function openOfferScriptModal(text) {
-  const overlay = document.createElement("div");
-  overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
-  overlay.style.zIndex = "100";   // above the Cash Flow project drawer
-  overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-lg p-5">
-    <div class="text-base font-bold text-ink-900 mb-1">Crew job offer</div>
-    <div class="text-[12px] text-black/50 mb-3">Copy this to send the crew — edit first if you like.</div>
-    <textarea data-script class="w-full h-64 rounded-xl border border-black/15 p-3 text-[12.5px] tabular-nums" style="font-family:ui-monospace,Consolas,monospace">${escapeHtml(text)}</textarea>
-    <div class="mt-3 flex items-center justify-end gap-2"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
-      <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
-      <button data-copy class="btn-primary text-sm px-4 py-1.5">Copy</button></div></div>`;
-  document.body.appendChild(overlay);
-  const close = () => overlay.remove();
-  overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
-  overlay.querySelector("[data-close]").addEventListener("click", close);
-  overlay.querySelector("[data-copy]").addEventListener("click", async () => {
-    const ta = overlay.querySelector("[data-script]");
-    try { await navigator.clipboard.writeText(ta.value); } catch (_) { ta.select(); document.execCommand("copy"); }
-    overlay.querySelector("[data-msg]").textContent = "Copied to clipboard.";
-  });
-}
-
-// Crew Model v2 (CR3) browse-crews slide-over — ONE CARD PER COMPANY:
-// "MTY · Jesse Rosales Jr. · 2 of 3 crews available" + the occupied-slot list
-// ("JR1 · Gustavo Ramirez — 6304 DHL thru 10/09"; lead-less = "JR1 · lead
-// TBD"). Assign = COMPANY assign with an optional lead pick — onPick gets the
-// lead's crew id when one is chosen, else the company id (same backend path).
-function openCrewRoster(entityId, start, end, onPick) {
-  const wrap = document.createElement("div");
-  wrap.className = "fixed inset-0 z-[100]";
-  wrap.style.zIndex = "100";   // above the Cash Flow project drawer
-  wrap.innerHTML = `<div data-backdrop class="absolute inset-0 bg-black/30"></div>
-    <div class="absolute top-0 right-0 h-full w-full max-w-md bg-white shadow-xl overflow-y-auto">
-      <div class="sticky top-0 bg-white border-b border-black/10 px-4 py-3 flex items-center justify-between z-10">
-        <div><div class="text-sm font-bold text-ink-900">Crew companies</div>
-          <div class="text-[11px] text-black/45">${start && end ? "availability " + shortDate(start) + "–" + shortDate(end) + " · " : ""}$ paid &amp; jobs, last 365 days</div></div>
-        <button data-close class="text-black/40 hover:text-black/70 text-lg leading-none">✕</button>
-      </div>
-      <div data-roster class="p-3 text-sm text-black/50">Loading…</div>
-    </div>`;
-  document.body.appendChild(wrap);
-  const close = () => wrap.remove();
-  wrap.querySelector("[data-backdrop]").addEventListener("click", close);
-  wrap.querySelector("[data-close]").addEventListener("click", close);
-  (async () => {
-    let d;
-    try {
-      const q = start && end ? `&start=${start.slice(0, 10)}&end=${end.slice(0, 10)}` : "";
-      d = await api(`/offers/crew-roster?project_qbo_id=${encodeURIComponent(entityId)}${q}`);
-    } catch (e) { wrap.querySelector("[data-roster]").innerHTML = `<div class="text-red-600 p-2">Failed to load crews.</div>`; return; }
-    const availBadge = (co) => co.available === null
-      ? `<span class="text-[10px] font-bold text-black/45 bg-black/[0.04] border border-black/10 rounded-full px-2 py-0.5">${co.capacity} crew${co.capacity === 1 ? "" : "s"} · add dates for availability</span>`
-      : co.available > 0
-        ? `<span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">${co.available} of ${co.capacity} crews available</span>`
-        : `<span class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">0 of ${co.capacity} crews available</span>`;
-    const thruShort = (s) => { if (!s) return "—"; const p = String(s).slice(0, 10).split("-"); return `${Number(p[1])}/${Number(p[2])}`; };
-    wrap.querySelector("[data-roster]").innerHTML = (d.companies || []).map((co, i) => {
-      const occ = (co.occupied || []).map((o) => `
-        <div class="flex items-baseline gap-1.5 px-2 py-1 text-[12px] border-t border-black/[0.05]">
-          <span class="font-bold tabular-nums text-ink-900">${escapeHtml(o.slot || "—")}</span>
-          <span class="${o.lead ? "text-black/70" : "text-amber-700 font-semibold"}">· ${escapeHtml(o.lead || "lead TBD")}</span>
-          <span class="text-black/45 truncate ml-auto text-right">— ${escapeHtml(o.project || "")} thru ${thruShort(o.thru)}</span>
-        </div>`).join("");
-      const leadOpts = `<option value="">— lead TBD —</option>` + (co.leads || []).map((l) =>
-        `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join("");
-      // 0063 CREW TIME-OFF: company-level = the whole company is unavailable
-      // for the overlap ("Unavailable Oct 10-14 · vacation"); lead-level =
-      // that lead is off (availability already minus 1 server-side).
-      const offNotes = (co.time_off || []).map((t) => {
-        const range = timeOffRangeLabel(t.start_date, t.end_date);
-        const tail = t.reason ? ` · ${escapeHtml(t.reason)}` : "";
-        return t.level === "company"
-          ? `<span class="cto-note">Unavailable ${escapeHtml(range)}${tail}</span>`
-          : `<span class="cto-note">${escapeHtml(t.name)} off ${escapeHtml(range)}${tail}</span>`;
-      }).join("");
-      return `<div class="mb-3 rounded-xl border border-black/10 overflow-hidden">
-        <div class="flex justify-between items-center gap-2 px-3 py-2 bg-black/[0.03] flex-wrap">
-          <span class="font-bold text-[13px] text-ink-900">${escapeHtml(co.name)}${co.boss_name ? ` <span class="font-semibold text-black/55">· ${escapeHtml(co.boss_name)}</span>` : ""}</span>
-          ${availBadge(co)}
-        </div>
-        ${offNotes}
-        <div class="px-3 py-1 text-[11px] text-black/45 tabular-nums">${money(co.earned_365 || 0)} paid · ${co.jobs_365 || 0} job${co.jobs_365 === 1 ? "" : "s"} · 365d</div>
-        ${occ ? `<div class="pb-1">${occ}</div>` : `<div class="px-3 pb-1.5 text-[11.5px] text-black/35">No crews booked in this window.</div>`}
-        <div class="flex items-center gap-2 px-3 py-2 border-t border-black/[0.06] bg-black/[0.01]">
-          <select data-lead-pick="${i}" class="flex-1 min-w-0 text-[12px] border border-black/15 rounded px-1.5 py-1 bg-white text-black/70">${leadOpts}</select>
-          <button data-pick-co="${i}" data-cid="${co.id}" data-name="${escapeHtml(co.name)}"
-            class="text-[12px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg px-3 py-1 whitespace-nowrap">Assign</button>
-        </div>
-      </div>`;
-    }).join("") || `<div class="text-black/40 p-2">No crew companies found.</div>`;
-    wrap.querySelectorAll("[data-pick-co]").forEach((b) => b.addEventListener("click", () => {
-      const i = b.getAttribute("data-pick-co");
-      const leadSel = wrap.querySelector(`[data-lead-pick="${i}"]`);
-      const leadId = leadSel && leadSel.value ? leadSel.value : null;
-      // company assign; a picked lead narrows it to that lead's crew id
-      onPick(leadId || b.getAttribute("data-cid"), b.getAttribute("data-name"));
-      close();
-    }));
-  })();
 }
 
 // Build a compact weekly strip of upcoming unpaid cash (in green / out red).

@@ -197,6 +197,13 @@ def estimates(conn, eid):
         FROM qbo_sales_transaction_lines sl JOIN qbo_transactions t ON t.id = sl.transaction_id
         WHERE t.entity_type = 'Estimate' AND sl.item_name LIKE 'Contract Labor%' AND sl.project_customer_qbo_id = :e
         GROUP BY t.qbo_id"""), {"e": eid}).all()}
+    # 2026-12-04 (#36): the crew split is set on Project Setup now
+    splits = {}
+    for r in conn.execute(text("""SELECT a.estimate_qbo_id, a.company_crew_id, a.pct, wc.name
+                                  FROM project_estimate_crew_allocations a JOIN work_crews wc ON wc.id = a.company_crew_id
+                                  WHERE a.entity_id = :e ORDER BY a.estimate_qbo_id, a.sort_order, a.id"""), {"e": eid}).mappings().all():
+        splits.setdefault(str(r["estimate_qbo_id"]), []).append(
+            {"company_crew_id": int(r["company_crew_id"]), "name": r["name"], "pct": float(r["pct"] or 0)})
     out = []
     for r in rows:
         off = by_est.get(str(r["qbo_id"])) or offers.get(r["crew_id"]) or offers.get(r["crew_company_id"])
@@ -206,6 +213,7 @@ def estimates(conn, eid):
                     "change_order": str(r["qbo_id"]) in cos, "package_id": r["package_id"],
                     "placed": bool(r["placed"]), "pm_id": r["pm_id"], "crew_id": r["crew_id"], "crew_name": r["crew_name"],
                     "crew_company_id": r["crew_company_id"], "contract_labor": labor.get(str(r["qbo_id"])),
+                    "crew_split": splits.get(str(r["qbo_id"])) if len(splits.get(str(r["qbo_id"])) or []) >= 2 else None,
                     "offer": ({"status": off["status"], "sent_at": _iso(off["sent_at"]), "responded_at": _iso(off["responded_at"])}
                               if off else None)})
     return out

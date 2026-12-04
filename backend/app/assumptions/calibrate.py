@@ -202,7 +202,7 @@ def measure_estimate_accuracy(conn):
     """), {"fin": FINISHED_AFTER_DAYS, "since": since}).all()]
     est, act, ratios, zero = defaultdict(float), defaultdict(float), defaultdict(list), defaultdict(int)
     for e in ids:
-        ec = _estimate_costs_by_category(conn, e)
+        ec = _estimate_costs_by_category(conn, e, net_housing=False)   # the estimate as quoted
         if not ec:
             continue
         ac = defaultdict(float)

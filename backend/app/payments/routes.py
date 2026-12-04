@@ -178,6 +178,7 @@ def _load_schedules(conn, entity_id):
     scheds = conn.execute(text("""
         SELECT s.id, s.estimate_qbo_id, s.estimate_doc_number, s.crew_id, s.contract_labor, s.start_date, s.end_date, s.invoice_lead_days,
                s.source, s.source_file_id, s.source_file_name, s.source_modified, s.dates_confirmed, s.sum_ok_total,
+               s.lodging_included, s.lodging_note,
                -- the app's copy of the Drive file the schedule was read from (documents viewer)
                (SELECT d.id FROM documents d WHERE d.source_drive_id = s.source_file_id
                  ORDER BY d.entity_id = s.entity_id DESC, d.id DESC LIMIT 1) AS source_doc_id,
@@ -209,6 +210,10 @@ def _load_schedules(conn, entity_id):
             "source_doc_id": sched["source_doc_id"],
             "dates_confirmed": sched["dates_confirmed"],
             "sum_ok_total": float(sched["sum_ok_total"]) if sched["sum_ok_total"] is not None else None,
+            # 2026-12-04 (#32): housing paid inside the crew's payments (counts
+            # against the estimate's Lodging budget). 0/None = OPI books it.
+            "housing": round(float(sched["lodging_included"] or 0), 2),
+            "housing_note": sched["lodging_note"],
         }
         installments = [{
             "id": r["id"], "seq": r["seq"],
@@ -218,8 +223,63 @@ def _load_schedules(conn, entity_id):
             "status": r["status"], "note": r["note"], "edited": bool(r["edited"]),
             "amount_edited": bool(r["amount_edited"]),
         } for r in inst]
+        _itemize_housing(installments, schedule["housing"])
         out[sched["estimate_qbo_id"]] = (schedule, installments)
     return out
+
+
+def _itemize_housing(installments, housing):
+    """Each payment's housing and labor parts (2026-12-04, #32): the housing is
+    spread over the payments in proportion to their amounts; the last payment
+    takes the cents. Adds "housing" and "labor" to every row."""
+    housing = round(float(housing or 0), 2)
+    total = sum(float(i["amount"] or 0) for i in installments)
+    run = 0.0
+    for n, i in enumerate(installments):
+        amt = float(i["amount"] or 0)
+        if housing <= 0 or abs(total) < 0.005:
+            h = 0.0
+        elif n == len(installments) - 1:
+            h = round(housing - run, 2)
+        else:
+            h = round(housing * amt / total, 2)
+        run = round(run + h, 2)
+        i["housing"] = h
+        i["labor"] = round(amt - h, 2)
+    return installments
+
+
+def set_housing(conn, sid, amount, note=None):
+    """2026-12-04 (#32): housing paid inside a crew schedule's payments.
+    The schedule's payments re-balance to labor + housing, and the estimate's
+    Lodging plan drops by the same amount (it's the same budget; the hotel
+    bills OPI no longer pays). Returns (entity_id, estimate_qbo_id, old) or None."""
+    row = conn.execute(text("""SELECT entity_id, estimate_qbo_id, lodging_included FROM project_payment_schedules
+                               WHERE id = :s"""), {"s": sid}).mappings().first()
+    if not row:
+        return None
+    amount = round(float(amount), 2) if amount else None
+    conn.execute(text("""UPDATE project_payment_schedules SET lodging_included = :a, lodging_note = :n, sum_ok_total = NULL
+                         WHERE id = :s"""), {"a": amount, "n": (note or "").strip()[:255] or None, "s": sid})
+    _rebalance(conn, sid)
+    eid, q = row["entity_id"], row["estimate_qbo_id"]
+    from app.expenses.routes import _group_target, rebalance_group
+    # the estimate's own Lodging plan, else the job's whole-project plan (most
+    # jobs planned before 2026-11-18 have one)
+    grp = q if q and conn.execute(text("""SELECT COUNT(*) FROM project_expense_installments WHERE entity_id = :e
+                                           AND category = 'Lodging' AND estimate_qbo_id = :q"""), {"e": eid, "q": q}).scalar() else None
+    if grp is None and not conn.execute(text("""SELECT COUNT(*) FROM project_expense_installments WHERE entity_id = :e
+                                                AND category = 'Lodging' AND estimate_qbo_id IS NULL"""), {"e": eid}).scalar():
+        grp = q      # no plan yet: it's built at the reduced amount
+    target = round(_group_target(conn, eid, "Lodging", grp), 2)
+    if target <= 0.004:
+        # all of the lodging budget is in the crew's pay: no hotel bills to
+        # plan (rows someone typed an amount into stay)
+        conn.execute(text("""DELETE FROM project_expense_installments WHERE entity_id = :e AND category = 'Lodging'
+                             AND estimate_qbo_id <=> :q AND amount_edited = 0"""), {"e": eid, "q": grp})
+    else:
+        rebalance_group(conn, eid, "Lodging", grp)
+    return eid, q, (float(row["lodging_included"]) if row["lodging_included"] is not None else None)
 
 
 @router.get("/project/{entity_id}")
@@ -281,57 +341,8 @@ def _even_split(contract, start, end, lead_days):
     return out
 
 
-class GenerateReq(BaseModel):
-    estimate_qbo_id: str
-    estimate_doc_number: Optional[str] = None
-    contract_labor: float
-    start_date: str
-    end_date: str
-    invoice_lead_days: Optional[int] = 7
-    crew_id: Optional[int] = None
-
-
-@router.post("/project/{entity_id}/generate")
-def generate(entity_id: str, body: GenerateReq, user=Depends(get_current_user)):
-    """Create/replace one estimate's schedule with an even-split set of installments."""
-    _require(user)
-    if not body.estimate_qbo_id:
-        raise HTTPException(status_code=400, detail="estimate_qbo_id required")
-    start, end = _parse_d(body.start_date), _parse_d(body.end_date)
-    if not start or not end or end < start:
-        raise HTTPException(status_code=400, detail="valid start/end dates required (end on/after start)")
-    lead = max(0, int(body.invoice_lead_days or 0))
-    rows = _even_split(float(body.contract_labor or 0), start, end, lead)
-    with engine.begin() as conn:
-        if not _project_meta(conn, entity_id):
-            raise HTTPException(status_code=404, detail="Project not found")
-        exists = conn.execute(text("SELECT id FROM project_payment_schedules WHERE entity_id=:e AND estimate_qbo_id=:eq"),
-                              {"e": entity_id, "eq": body.estimate_qbo_id}).scalar()
-        if exists:
-            conn.execute(text("""UPDATE project_payment_schedules SET crew_id=:c, contract_labor=:cl,
-                                 estimate_doc_number=:dn, start_date=:s, end_date=:en, invoice_lead_days=:l WHERE id=:id"""),
-                         {"c": body.crew_id, "cl": body.contract_labor, "dn": body.estimate_doc_number,
-                          "s": start, "en": end, "l": lead, "id": exists})
-            sid = exists
-            conn.execute(text("DELETE FROM project_payment_installments WHERE schedule_id=:sid"), {"sid": sid})
-        else:
-            res = conn.execute(text("""INSERT INTO project_payment_schedules
-                                 (entity_id, estimate_qbo_id, estimate_doc_number, crew_id, contract_labor,
-                                  start_date, end_date, invoice_lead_days, created_by_user_id)
-                                 VALUES (:e,:eq,:dn,:c,:cl,:s,:en,:l,:u)"""),
-                               {"e": entity_id, "eq": body.estimate_qbo_id, "dn": body.estimate_doc_number,
-                                "c": body.crew_id, "cl": body.contract_labor, "s": start, "en": end, "l": lead, "u": user.get("id")})
-            sid = res.lastrowid
-        for r in rows:
-            conn.execute(text("""INSERT INTO project_payment_installments
-                                 (schedule_id, seq, pay_date, amount, send_invoice_date, status, note)
-                                 VALUES (:sid,:seq,:pd,:amt,:inv,:st,:nt)"""),
-                         {"sid": sid, "seq": r["seq"], "pd": r["pay_date"], "amt": r["amount"],
-                          "inv": r["send_invoice_date"], "st": r["status"], "nt": r["note"]})
-    record_audit(user, "crew_schedule.generate", "crew_schedule", sid, body.estimate_doc_number,
-                 {"entity_id": entity_id, "contract_labor": body.contract_labor, "crew_id": body.crew_id,
-                  "rows": len(rows), "replaced": bool(exists)})
-    return {"ok": True}
+# 2026-12-04 (#36): POST /project/{entity_id}/generate retired with the old
+# Payments screen; crew schedules are built from dates (Billing / Setup).
 
 
 class SchedulePatch(BaseModel):
@@ -464,6 +475,10 @@ def _rebalance(conn, sid):
         total = round(float(sch[0]), 2)
     else:
         return None
+    # 2026-12-04 (#32): housing paid with the crew is part of what they're paid
+    housing = conn.execute(text("SELECT COALESCE(lodging_included, 0) FROM project_payment_schedules WHERE id = :sid"),
+                           {"sid": sid}).scalar()
+    total = round(total + float(housing or 0), 2)
     rows = conn.execute(text("""SELECT id, amount, status, amount_edited FROM project_payment_installments
                                 WHERE schedule_id=:sid ORDER BY seq, id"""), {"sid": sid}).mappings().all()
     if not rows:
@@ -503,6 +518,29 @@ def rebalance_now(sid: int, user=Depends(get_current_user)):
         conn.execute(text("UPDATE project_payment_schedules SET sum_ok_total = NULL, sum_ok_by = NULL WHERE id=:sid"), {"sid": sid})
         total = _rebalance(conn, sid)
     record_audit(user, "crew_payment.rebalance", "payment_schedule", str(sid), None, {"schedule_id": sid, "to": total})
+    return {"ok": True}
+
+
+class HousingBody(BaseModel):
+    amount: Optional[float] = None      # None / 0 = OPI books the housing
+    note: Optional[str] = None
+
+
+@router.put("/schedule/{sid}/housing")
+def put_housing(sid: int, body: HousingBody, user=Depends(get_current_user)):
+    """2026-12-04 (#32): housing included in the crew's payments (rare; usually
+    OPI books it). The open payments re-balance to labor + housing and the
+    estimate's Lodging plan drops by the same amount."""
+    _require(user)
+    if body.amount is not None and body.amount < 0:
+        raise HTTPException(status_code=400, detail="Housing can't be negative")
+    with engine.begin() as conn:
+        r = set_housing(conn, sid, body.amount, body.note)
+        if not r:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+    record_audit(user, "crew_schedule.housing", "payment_schedule", str(sid), None,
+                 {"schedule_id": sid, "entity_id": r[0], "estimate_qbo_id": r[1],
+                  "changes": {"housing": [r[2], round(float(body.amount), 2) if body.amount else None]}})
     return {"ok": True}
 
 

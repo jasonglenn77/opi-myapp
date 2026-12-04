@@ -43,7 +43,7 @@ def _d(v):
 
 def schedule_data(conn, entity_id, estimate_qbo_id):
     proj = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :e"), {"e": entity_id}).scalar()
-    s = conn.execute(text("""SELECT id, estimate_doc_number, contract_labor, start_date, end_date, invoice_lead_days
+    s = conn.execute(text("""SELECT id, estimate_doc_number, contract_labor, start_date, end_date, invoice_lead_days, lodging_included
                              FROM project_payment_schedules WHERE entity_id = :e AND estimate_qbo_id = :q"""),
                      {"e": entity_id, "q": estimate_qbo_id}).mappings().first()
     rows = []
@@ -57,8 +57,12 @@ def schedule_data(conn, entity_id, estimate_qbo_id):
             r["send_invoice_date"] = _d(r["pay_date"]).fromordinal(_d(r["pay_date"]).toordinal() - lead)
     paid = sum(float(r["amount"] or 0) for r in rows if r["status"] == "paid")
     start, end = _estimate_dates(conn, entity_id, estimate_qbo_id)
+    # 2026-12-04 (#32): housing paid inside the payments, itemized per payment
+    housing = round(float((s or {}).get("lodging_included") or 0), 2)
+    from app.payments.routes import _itemize_housing
+    _itemize_housing(rows, housing)
     return {"project": proj or entity_id, "doc": (s or {}).get("estimate_doc_number"),
-            "labor": float((s or {}).get("contract_labor") or 0), "start": start or "TBD",
+            "labor": float((s or {}).get("contract_labor") or 0), "housing": housing, "start": start or "TBD",
             "end": end or "TBD", "rows": rows, "paid": paid}
 
 
@@ -93,7 +97,10 @@ def schedule_xlsx(sd):
     money = '"$"#,##0.00'
     left = [("Project Name", name), ("Project Number", int(num) if num else ""),
             ("Project Start Date", sd["start"]), ("Estimated End Date", sd["end"])]
-    right = [("Contract Value", sd["labor"]), ("Paid to Date", sd["paid"]), ("Remaining Value", sd["labor"] - sd["paid"])]
+    hz = float(sd.get("housing") or 0) > 0
+    value = sd["labor"] + (sd.get("housing") or 0)
+    right = ([("Labor", sd["labor"]), ("Housing", sd["housing"]), ("Contract Value", value)] if hz
+             else [("Contract Value", value)]) + [("Paid to Date", sd["paid"]), ("Remaining Value", value - sd["paid"])]
     for i, (k, v) in enumerate(left, start=2):
         ws.cell(i, 1, k)
         c = ws.cell(i, 2, v)
@@ -108,24 +115,34 @@ def schedule_xlsx(sd):
     if sd["doc"]:
         ws.cell(6, 1, "Estimate")
         ws.cell(6, 2, f"#{sd['doc']}").alignment = center
-    heads = ["Payment Number", "Payment Date", "Payment Amount", "Send Invoice Date", "Comments", ""]
+    hr = 7                        # header row (facts in rows 2-6)
+    if hz:
+        heads = ["Payment Number", "Payment Date", "Labor", "Housing", "Payment Amount", "Send Invoice Date", "Comments"]
+        money_cols, date_cols = (3, 4, 5), (2, 6)
+    else:
+        heads = ["Payment Number", "Payment Date", "Payment Amount", "Send Invoice Date", "Comments", ""]
+        money_cols, date_cols = (3,), (2, 4)
     for j, h in enumerate(heads, start=1):
-        c = ws.cell(7, j, h)
+        c = ws.cell(hr, j, h)
         c.font, c.fill, c.alignment, c.border = bold, blue, center, box
-    for i, r in enumerate(sd["rows"], start=8):
-        vals = [i - 7, _d(r["pay_date"]), round(float(r["amount"] or 0), 2), _d(r["send_invoice_date"]), r["note"] or "", ""]
+    for i, r in enumerate(sd["rows"], start=hr + 1):
+        amt = round(float(r["amount"] or 0), 2)
+        vals = ([i - hr, _d(r["pay_date"]), r.get("labor", amt), r.get("housing", 0.0), amt, _d(r["send_invoice_date"]), r["note"] or ""] if hz
+                else [i - hr, _d(r["pay_date"]), amt, _d(r["send_invoice_date"]), r["note"] or "", ""])
         for j, v in enumerate(vals, start=1):
             c = ws.cell(i, j, v)
             c.alignment, c.border = center, box
-            if j in (2, 4) and v:
+            if j in date_cols and v:
                 c.number_format = "m/d/yyyy"
-            if j == 3:
+            if j in money_cols:
                 c.number_format = money
-    end = 8 + len(sd["rows"])
+    end = hr + 1 + len(sd["rows"])
     ws.cell(end, 2, "Total").font = bold
-    t = ws.cell(end, 3, round(sum(float(r["amount"] or 0) for r in sd["rows"]), 2))
-    t.number_format, t.font = money, bold
-    for col, w in zip("ABCDEF", (20, 18, 18, 20, 26, 14)):
+    sums = ([sum(float(r.get("labor", 0)) for r in sd["rows"]), sum(float(r.get("housing", 0)) for r in sd["rows"])] if hz else [])         + [sum(float(r["amount"] or 0) for r in sd["rows"])]
+    for k, v in enumerate(sums):
+        t = ws.cell(end, 3 + k, round(v, 2))
+        t.number_format, t.font = money, bold
+    for col, w in zip("ABCDEFG", (20, 18, 16, 16, 18, 20, 26) if hz else (20, 18, 18, 20, 26, 14)):
         ws.column_dimensions[col].width = w
     buf = io.BytesIO()
     wb.save(buf)
