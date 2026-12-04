@@ -949,6 +949,8 @@ def _compose_estimates(conn, entity_id):
             # 2026-12-04 (#32): housing paid inside the crew's payments, and the
             # estimate's whole Lodging budget it comes out of
             "crew_housing": (cs.get("housing") or 0.0) if cs else 0.0,
+            # #39: how much of it is typed on the payment lines so far
+            "crew_housing_placed": (cs.get("housing_placed") or 0.0) if cs else 0.0,
             "lodging_budget": round(_lodging_net.get(str(e["qbo_id"]), 0.0) + ((cs.get("housing") or 0.0) if cs else 0.0), 2),
             # 2026-11-24 (owner): labor vs what this estimate's own rows add up to
             "crew_scheduled": round(sum(float(i.get("amount") or 0) for i in cinsts), 2),
@@ -2073,7 +2075,7 @@ def build_crew_schedule(entity_id: str, estimate_qbo_id: str, user=Depends(get_c
             conn.execute(text("DELETE FROM project_payment_schedules WHERE id=:s"), {"s": sid})
         _ensure_crew_schedules(conn, entity_id, ctx, _project_meta(conn, entity_id) or {}, only_estimate=estimate_qbo_id)
         if housing and housing[0]:
-            # 2026-12-04 (#32): the rebuilt schedule keeps its housing (payments = labor + housing)
+            # 2026-12-04 (#32/#39): the rebuilt schedule keeps its housing amount (typed on the new lines)
             from app.payments.routes import set_housing
             nsid = conn.execute(text("SELECT id FROM project_payment_schedules WHERE entity_id=:e AND estimate_qbo_id=:q"),
                                 {"e": entity_id, "q": estimate_qbo_id}).scalar()

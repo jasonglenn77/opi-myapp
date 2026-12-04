@@ -517,7 +517,7 @@ function render(container, entityId, d) {
   // 2026-11-24 (owner, 5184): labor vs what this estimate's own payment rows add
   // up to, so a schedule that doesn't balance shows without opening it.
   const balanceOf = (a) => {
-    const lab = (Number(a.labor) || 0) + (Number(a.crew_housing) || 0), held = coveredLabor(a.qbo_id);   // #32: + housing paid with the crew
+    const lab = (Number(a.labor) || 0) + (Number(a.crew_housing_placed) || 0), held = coveredLabor(a.qbo_id);   // #32/#39: + housing typed on the payments
     const sched = a.crew_scheduled != null ? Number(a.crew_scheduled) : (a.crew_installments || []).reduce((x, i) => x + (Number(i.amount) || 0), 0);
     const covered = a.crew_covered_by && sched < 0.5;
     return { lab, held, target: lab + held, sched, off: Math.round((sched - lab - held) * 100) / 100, covered };
@@ -528,23 +528,33 @@ function render(container, entityId, d) {
     const hz = Number(a.crew_housing) || 0, lb = Number(a.lodging_budget) || 0;
     if (!a.crew_schedule_id || (!hz && lb < 0.5)) return "";
     if (complete) return hz ? `<div class="px-4 pb-1 text-[11.5px] text-black/55">Includes ${money(hz)} housing (from the ${money(lb)} lodging budget).</div>` : "";
+    // 2026-12-04 (#39): the housing is typed on the payment lines; the next open
+    // payment nobody typed takes the rest, so the lines add up to the amount
+    const placed = Number(a.crew_housing_placed) || 0, left = Math.round((hz - placed) * 100) / 100;
+    const state = !hz ? "" : Math.abs(left) <= 0.5
+      ? ` <span class="text-emerald-700 font-semibold">All ${money(hz)} is on the payments.</span>`
+      : left > 0 ? ` <b class="text-amber-700">${money(left)} left to place: type it in the Housing column.</b>`
+      : ` <b class="text-rose-700">The payments have ${money(-left)} more housing than ${money(hz)}: lower a line or change the amount.</b>`;
     return `<div class="bl-housing mx-3 mb-2" data-housing-box="${a.crew_schedule_id}" data-lb="${lb}" data-hz="${hz}">${hz
-      ? `<span><b>Housing: ${money(hz)} is paid with the crew</b>, inside these payments. It comes out of the ${money(lb)} lodging budget, so the Lodging plan is ${money(Math.max(0, lb - hz))}.</span> <button type="button" class="su-linkbtn" data-housing-edit>Change</button>`
+      ? `<span><b>Housing: ${money(hz)} is paid with the crew</b> (from the ${money(lb)} lodging budget, so the Lodging plan is ${money(Math.max(0, lb - hz))}). Type each payment's housing in the Housing column; the next open payment you haven't typed takes the rest, so they add up to ${money(hz)}.${state}</span> <button type="button" class="su-linkbtn" data-housing-edit>Change the amount</button>`
       : `<span>Housing: OPI books it (lodging budget ${money(lb)}).</span> <button type="button" class="su-linkbtn" data-housing-edit>Crew pays for its own housing? Include it in the payments</button>`}</div>`;
   };
   const balanceSummary = (a) => {
     const b = balanceOf(a);
     const hz = Number(a.crew_housing) || 0;
-    const figs = `<span class="tabular-nums text-[12px] text-black/55">Labor <b class="text-ink-900">${money(b.lab - hz)}</b>${hz ? ` + housing <b class="text-ink-900">${money(hz)}</b>` : ""} · Scheduled <b class="text-ink-900">${money(b.sched)}</b></span>`;
+    const figs = `<span class="tabular-nums text-[12px] text-black/55">Labor <b class="text-ink-900">${money(Number(a.labor) || 0)}</b>${hz ? ` + housing <b class="text-ink-900">${money(hz)}</b>` : ""} · Scheduled <b class="text-ink-900">${money(b.sched)}</b></span>`;
+    // #39: housing not yet typed on the payments
+    const hzLeft = hz ? Math.round((hz - (Number(a.crew_housing_placed) || 0)) * 100) / 100 : 0;
+    const hzChip = Math.abs(hzLeft) > 0.5 && !p.books_closed ? `<span class="text-[10.5px] font-bold px-2 py-0.5 rounded-full text-amber-700 bg-amber-50 border border-amber-200">Housing ${hzLeft > 0 ? `${money(hzLeft)} to place` : `over by ${money(-hzLeft)}`}</span>` : "";
     if (b.covered) return `${figs}<span class="text-[10.5px] font-bold px-2 py-0.5 rounded-full text-indigo-700 bg-indigo-50 border border-indigo-200" title="Its labor is paid in the job's Drive Payment Schedule${a.crew_covered_by.file ? ` (${escapeHtml(a.crew_covered_by.file)})` : ""}">Covered by #${escapeHtml(a.crew_covered_by.doc || "?")}'s schedule</span>`;
     if (b.held) {
       const n = est.accepted.filter((x) => x.crew_covered_by && String(x.crew_covered_by.doc) === String(a.doc) && (Number(x.labor) || 0) - (Number(x.crew_scheduled) || 0) > 0.5).length;
       const note = `<span class="text-[11px] text-black/45 tabular-nums">holds the Drive schedule for ${n} more estimate${n === 1 ? "" : "s"} (${money(b.held)} labor)</span>`;
       return `${figs}${note}${Math.abs(b.off) > 1 ? `<span class="text-[10.5px] font-bold px-2 py-0.5 rounded-full text-amber-700 bg-amber-50 border border-amber-200">Doesn't balance · ${b.off > 0 ? "over" : "short"} ${money(Math.abs(b.off))}</span>` : ""}`;
     }
-    if (Math.abs(b.off) <= 1 || (!b.lab && !b.sched)) return figs;
+    if (Math.abs(b.off) <= 1 || (!b.lab && !b.sched)) return figs + hzChip;
     const none = b.sched < 0.5;
-    return `${figs}<span class="text-[10.5px] font-bold px-2 py-0.5 rounded-full ${none ? "text-amber-700 bg-amber-50 border border-amber-200" : "text-rose-700 bg-rose-50 border border-rose-200"}">${none ? "Not scheduled" : `Doesn't balance · ${b.off > 0 ? "over" : "short"} ${money(Math.abs(b.off))}`}</span>`;
+    return `${figs}${hzChip}<span class="text-[10.5px] font-bold px-2 py-0.5 rounded-full ${none ? "text-amber-700 bg-amber-50 border border-amber-200" : "text-rose-700 bg-rose-50 border border-rose-200"}">${none ? "Not scheduled" : `Doesn't balance · ${b.off > 0 ? "over" : "short"} ${money(Math.abs(b.off))}`}</span>`;
   };
   const crewEstimateRow = (a) => {
     const complete = p.books_closed;
@@ -562,14 +572,20 @@ function render(container, entityId, d) {
         const cls = paidUp ? "text-emerald-700 bg-emerald-50 border border-emerald-200" : "text-indigo-700 bg-indigo-50 border border-indigo-200";
         return `<span class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${cls}" title="${escapeHtml(se.name)} · ${fmtPct(se.pct)}% — ${paidUp ? "paid" : money(se.remaining) + " remaining"}">${escapeHtml(se.name)} · ${fmtPct(se.pct)}% · ${money(se.amount)}${paidUp ? " ✓" : ""}</span>`;
       }).join("");
-      return `<tr class="border-b border-black/5"><td colspan="3" class="pb-1.5 pl-6 pr-4"><span class="flex flex-wrap gap-1.5">${chips}</span></td></tr>`;
+      return `<tr class="border-b border-black/5"><td colspan="${hzCol ? 4 : 3}" class="pb-1.5 pl-6 pr-4"><span class="flex flex-wrap gap-1.5">${chips}</span></td></tr>`;
     };
     const lead = Number(a.crew_invoice_lead_days ?? 7);
     const sendOf = (i) => i.send_invoice_date || (i.pay_date ? addDaysIso(i.pay_date, -lead) : null);
+    // 2026-12-04 (#39): housing paid with the crew is typed per payment
+    const hzCol = (Number(a.crew_housing) || 0) > 0 || (a.crew_installments || []).some((i) => Number(i.housing) > 0);
+    const hzCell = (i) => !hzCol ? "" : `<td class="py-1 px-1 text-right">${complete
+      ? `<span class="tabular-nums text-black/60">${i.housing ? money(i.housing) : ""}</span>`
+      : `${eInput("installment", i.id, "housing", i.housing ? Math.round(i.housing * 100) / 100 : null, "number", `ml-auto ${i.housing_typed ? "" : "text-black/45 font-normal"}`)}${i.housing && !i.housing_typed ? `<div class="text-[10px] text-black/45 pr-1.5" title="Nobody typed this line's housing: it takes what's left of the housing amount">the rest</div>` : ""}`}</td>`;
     const insts = (a.crew_installments || []).map((i) => `
       <tr class="${split ? "" : "border-b border-black/5"}">
         <td class="py-1 pl-3 pr-1">${complete ? `<span class="tabular-nums text-black/60">${shortDate(i.pay_date)}</span>` : eInput("installment", i.id, "pay_date", i.pay_date, "date")}</td>
-        <td class="py-1 px-1 text-right">${complete ? `<span class="tabular-nums font-semibold">${money(i.amount)}</span>` : eInput("installment", i.id, "amount", Math.round(i.amount * 100) / 100, "number", "ml-auto")}${i.housing ? `<div class="text-[10px] text-black/45 tabular-nums pr-1.5" title="This payment's share of the housing paid with the crew">incl. ${money(i.housing)} housing</div>` : ""}</td>
+        <td class="py-1 px-1 text-right">${complete ? `<span class="tabular-nums font-semibold">${money(i.amount)}</span>` : eInput("installment", i.id, "amount", Math.round(i.amount * 100) / 100, "number", "ml-auto")}${hzCol && i.housing ? `<div class="text-[10px] text-black/45 tabular-nums pr-1.5" title="This payment's labor: the amount minus its housing">${money(i.labor ?? (i.amount - i.housing))} labor</div>` : ""}</td>
+        ${hzCell(i)}
         <td class="py-1 px-1">${complete ? `<span class="tabular-nums text-black/60">${shortDate(sendOf(i))}</span>` : eInput("installment", i.id, "send_invoice_date", sendOf(i), "date", i.send_invoice_date ? "" : "text-black/45")}</td>
         <td class="py-1 px-1 w-full">${complete ? `<span class="text-black/60">${escapeHtml(i.note || "")}</span>` : eInput("installment", i.id, "note", i.note || "", "text", "min-w-[8rem]")}</td>
         <td class="py-1 pl-1 pr-3 text-right whitespace-nowrap">${i.status === "paid" ? pill("Paid") : ""}${i.amount_edited ? `<span class="bl-typed" title="Amount typed by hand: kept when the schedule re-balances">typed</span>` : ""}${complete ? "" : delBtn("installment", i.id)}</td>
@@ -607,7 +623,7 @@ function render(container, entityId, d) {
       </summary>
       ${assignRow}
       ${srcLine}
-      <div class="overflow-x-auto px-1 pb-1"><table class="w-full text-[12px] bl-crew"><thead><tr class="text-[10px] font-bold uppercase tracking-wide text-black/40 text-left"><th class="py-1 pl-3 pr-1 bl-th-c">Pay date</th><th class="py-1 px-1 text-right bl-th-cr">Amount</th><th class="py-1 px-1 bl-th-c" title="The date the crew sends its invoice for this payment (pay date minus ${lead} days unless changed)">Send invoice</th><th class="py-1 px-1 bl-th-c">Comment</th><th></th></tr></thead><tbody>${insts || `<tr><td colspan="5" class="px-4 py-2 text-black/40">No schedule — add dates.</td></tr>`}</tbody></table></div>
+      <div class="overflow-x-auto px-1 pb-1"><table class="w-full text-[12px] bl-crew"><thead><tr class="text-[10px] font-bold uppercase tracking-wide text-black/40 text-left"><th class="py-1 pl-3 pr-1 bl-th-c">Pay date</th><th class="py-1 px-1 text-right bl-th-cr">Amount</th>${hzCol ? `<th class="py-1 px-1 text-right bl-th-cr" title="This payment's housing part (included in the amount). Type it on the payments you choose.">Housing</th>` : ""}<th class="py-1 px-1 bl-th-c" title="The date the crew sends its invoice for this payment (pay date minus ${lead} days unless changed)">Send invoice</th><th class="py-1 px-1 bl-th-c">Comment</th><th></th></tr></thead><tbody>${insts || `<tr><td colspan="${hzCol ? 6 : 5}" class="px-4 py-2 text-black/40">No schedule — add dates.</td></tr>`}</tbody></table></div>
       ${(a.crew_installments || []).length ? (() => {
         const tot = Math.round((a.crew_installments || []).reduce((x, i) => x + (Number(i.amount) || 0), 0) * 100) / 100;
         const bal = balanceOf(a);
@@ -618,8 +634,8 @@ function render(container, entityId, d) {
         if (bal.held) return Math.abs(bal.off) <= 1
           ? `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/50">Total ${money(tot)} = ${money(bal.lab)} labor on #${escapeHtml(a.doc || "")} + ${money(bal.held)} on the estimates this schedule covers.</div>`
           : `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-amber-700 font-semibold">Total ${money(tot)}, but #${escapeHtml(a.doc || "")} and the estimates this schedule covers have ${money(bal.target)} labor (${bal.off > 0 ? "over" : "short"} by ${money(Math.abs(bal.off))}). Fix the rows here; Re-balance isn't offered because it would fit them to #${escapeHtml(a.doc || "")}'s labor alone.</div>`;
-        const hz = Number(a.crew_housing) || 0, tgt = (Number(a.labor) || 0) + hz;   // #32
-        const tgtTxt = hz ? `${money(a.labor)} labor + ${money(hz)} housing` : `${money(a.labor)} contract labor`;
+        const hz = Number(a.crew_housing_placed) || 0, tgt = (Number(a.labor) || 0) + hz;   // #32/#39: + the housing typed on the payments
+        const tgtTxt = hz ? `${money(a.labor)} labor + ${money(hz)} housing on the payments` : `${money(a.labor)} contract labor`;
         const off = tot - tgt;
         const kept = a.crew_sum_ok_total != null && Math.abs(Number(a.crew_sum_ok_total) - tot) < 0.5;
         if (Math.abs(off) <= 1) return `<div class="px-4 pb-1 text-[11.5px] tabular-nums text-black/50">Total ${money(tot)} of ${tgtTxt}. Adding or removing a payment re-balances the payments nobody typed.</div>`;
@@ -1052,7 +1068,7 @@ function render(container, entityId, d) {
         <label class="flex items-center gap-2 flex-wrap"><input type="radio" name="hz-${box.dataset.housingBox}" value="crew" ${hz ? "checked" : ""}> Included in the crew's payments:
           <input data-hz-amt type="text" inputmode="decimal" class="${EDIT_BASE} border-black/20 bg-white w-[7rem] text-right tabular-nums" value="${fmtNum(hz || lb)}">
           <span class="text-black/50">of the ${money(lb)} lodging budget</span></label>
-        <span class="text-black/55">Included: the open payments re-balance to labor + housing, the offer itemizes Labor / Housing / Total, and the Lodging plan drops by the same amount.</span>
+        <span class="text-black/55">Included: the Lodging plan drops by this amount and a Housing column opens on the payments. Type each payment's housing there (the next payment you haven't typed takes the rest). The offer itemizes Labor / Housing / Total.</span>
         <span class="flex gap-1.5"><button type="button" class="bl-sum-btn" data-hz-save>Save</button><button type="button" class="bl-sum-btn" data-hz-cancel>Cancel</button></span></div>`;
       return;
     }
@@ -1453,24 +1469,26 @@ function estimateOffer(a, project, crewLabel) {
 }
 
 // 2026-12-03 (owner): the payment grid in the email is drawn from the job's crew
-// payment schedule, and is changed in the "Payment schedule" editor above it
-// (saved to the schedule right away), so the email, the Payment Schedule .xlsx
-// saved in 7 Notes, the crew pay rows and Cash Flow all show the same payments.
-// The rest of the email stays freely editable.
+// payment schedule, so the email, the Payment Schedule .xlsx saved in 7 Notes,
+// the crew pay rows and Cash Flow all show the same payments.
+// 2026-12-04 (owner #40): the payments and housing are changed on the
+// estimate's crew card (the schedule), not in this window. The wording of the
+// email stays freely editable.
 function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
-  let cur = a;
+  const cur = a;
   let changed = false;
   const off = estimateOffer(cur, project, crewLabel);
+  const n = (cur.crew_installments || []).length;
+  const hzLeft = Math.round(((Number(cur.crew_housing) || 0) - (Number(cur.crew_housing_placed) || 0)) * 100) / 100;   // #39
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
   overlay.style.zIndex = "100";
   overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
     <div class="text-base font-bold text-ink-900">Crew offer · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
-    <div class="text-[12px] text-black/50 mb-2">Change the payments in <b>Payment schedule</b> (saved to the job's crew pay schedule), edit the wording in the email if you like, then <b>Copy for email</b> and paste into Outlook: the payment schedule pastes as a table.${canSend ? " <b>Mark offer as sent</b> records it and saves the email and the payment schedule in the job's 7 Notes folder." : ""}</div>
-    <details data-sched-box class="rounded-xl border border-black/10 bg-slate-50 mb-2" open>
-      <summary class="cursor-pointer select-none px-3 py-2 text-[13px] font-bold text-ink-900">Payment schedule <span data-sched-sum class="font-normal text-black/55"></span></summary>
-      <div data-sched class="px-3 pb-3"></div>
-    </details>
+    <div class="text-[12px] text-black/50 mb-2">Edit the wording in the email if you like, then <b>Copy for email</b> and paste into Outlook: the payment schedule pastes as a table.${canSend ? " <b>Mark offer as sent</b> records it and saves the email and the payment schedule in the job's 7 Notes folder." : ""}</div>
+    <div data-sched-note class="rounded-lg border border-black/10 bg-slate-50 px-3 py-2 mb-2 text-[12px] text-black/65">${cur.crew_schedule_id
+      ? `The payment schedule in the email is the estimate's crew payment schedule (${n} payment${n === 1 ? "" : "s"}). To change the payments or the housing, close this and edit them on the estimate's crew card, then open the offer again.${hzLeft > 0.5 ? ` <b class="text-amber-700">${money(hzLeft)} of the ${money(cur.crew_housing)} housing isn't on the payments yet: type it in the Housing column first.</b>` : ""}`
+      : `This estimate has no crew payment schedule yet. Close this, use <b>Build from dates</b> on the estimate's crew card (it needs the estimate's dates), then open the offer again.`}</div>
     <div data-preview contenteditable="true" class="rounded-xl border border-black/15 p-4 overflow-auto bg-white text-ink-900" style="flex:1 1 auto;min-height:200px">${off.html}</div>
     <div class="mt-3 flex items-center justify-end gap-2 flex-wrap"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
@@ -1479,101 +1497,7 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
   document.body.appendChild(overlay);
   const pv = overlay.querySelector("[data-preview]");
   const msg = overlay.querySelector("[data-msg]");
-  const box = overlay.querySelector("[data-sched]");
-  const sumEl = overlay.querySelector("[data-sched-sum]");
   const close = () => { overlay.remove(); if (changed && onSent) onSent(); };
-  const m2 = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-  // redraw the email's grid from the schedule, keeping the wording the user typed
-  const redrawGrid = () => {
-    const g = pv.querySelector("[data-grid]");
-    if (g) g.innerHTML = estimateOffer(cur, project, crewLabel).grid;
-  };
-  const refetch = async (whole = false) => {
-    const d = await api(`/billing/project/${encodeURIComponent(entityId)}`);
-    const fresh = ((d && d.estimates && d.estimates.accepted) || []).find((x) => String(x.qbo_id) === String(a.qbo_id));
-    if (fresh) cur = fresh;
-    changed = true;
-    drawEditor();
-    // housing changes the offer line and wording too (#32): redraw the whole email
-    if (whole) pv.innerHTML = estimateOffer(cur, project, crewLabel).html; else redrawGrid();
-  };
-  const save = async (fn, okText, whole = false) => {
-    msg.className = "text-xs font-semibold text-black/50 mr-auto"; msg.textContent = "Saving…";
-    try { await fn(); await refetch(whole); msg.className = "text-xs font-semibold text-emerald-700 mr-auto"; msg.textContent = okText || "Saved to the crew pay schedule."; }
-    catch (err) { msg.className = "text-xs font-semibold text-red-700 mr-auto"; msg.textContent = "Couldn't save: " + (err?.message || "error"); await refetch().catch(() => {}); }
-  };
-
-  function drawEditor() {
-    const sid = cur.crew_schedule_id;
-    const insts = (cur.crew_installments || []).slice().sort((x, y) => String(x.pay_date || "9").localeCompare(String(y.pay_date || "9")) || (x.seq - y.seq));
-    const total = insts.reduce((t, i) => t + (Number(i.amount) || 0), 0);
-    const hz = Number(cur.crew_housing) || 0, lb = Number(cur.lodging_budget) || 0;   // #32
-    const labor = (Number(cur.labor) || 0) + hz;
-    const off = Math.round((total - labor) * 100) / 100;
-    sumEl.textContent = sid ? `· ${insts.length} payment${insts.length === 1 ? "" : "s"} · ${m2(total)}` : "· none yet";
-    if (!sid) {
-      box.innerHTML = `<div class="text-[12px] text-black/60">This estimate has no crew payment schedule yet. Close this, use <b>Build from dates</b> on the estimate's crew card (it needs the estimate's dates), then open the offer again.</div>`;
-      return;
-    }
-    const lead = Number(cur.crew_invoice_lead_days ?? 7);
-    // 2026-12-04 (#32): ask who pays for housing when the estimate has a lodging budget
-    const hzRow = (lb > 0.5 || hz) ? `<div class="rounded-lg border border-sky-200 bg-sky-50 text-sky-950 px-2.5 py-2 mb-2 text-[12px] flex flex-col gap-1">
-        <b>Who pays for housing?</b>
-        <label class="flex items-center gap-2"><input type="radio" name="ofhz" value="opi" ${hz ? "" : "checked"}> OPI books it (usual: the ${m2(lb)} lodging budget pays the hotel bills)</label>
-        <label class="flex items-center gap-2 flex-wrap"><input type="radio" name="ofhz" value="crew" ${hz ? "checked" : ""}> Included in the crew's payments:
-          <input type="number" step="0.01" min="0" data-hz-amt value="${(hz || lb).toFixed(2)}" class="w-28 rounded border border-black/15 px-1 py-0.5 bg-white text-right">
-          <button type="button" data-hz-apply class="rounded-lg border border-black/15 bg-white px-2 py-0.5 font-semibold hover:bg-slate-100">Apply</button></label>
-        ${hz ? `<span class="text-black/60">The payments add up to labor + housing; the offer shows Labor / Housing / Total, and the Lodging plan is ${m2(Math.max(0, lb - hz))}.</span>` : ""}
-      </div>` : "";
-    box.innerHTML = `${hzRow}<div class="overflow-x-auto"><table class="w-full text-[12px] tabular-nums">
-      <thead><tr class="text-left text-black/50"><th class="py-1 pr-2">#</th><th class="pr-2">Payment date</th><th class="pr-2">Amount</th><th class="pr-2">Send invoice</th><th class="pr-2">Comment</th><th></th></tr></thead>
-      <tbody>${insts.map((i, k) => {
-        const paid = i.status === "paid";
-        const dis = paid ? "disabled" : "";
-        const send = i.send_invoice_date || (i.pay_date ? addDaysIso(i.pay_date, -lead) : "");
-        return `<tr data-inst="${i.id}" class="${paid ? "text-black/45" : ""}">
-          <td class="py-0.5 pr-2">${k + 1}</td>
-          <td class="pr-2"><input type="date" data-f="pay_date" value="${escapeHtml(i.pay_date || "")}" ${dis} class="rounded border border-black/15 px-1 py-0.5 bg-white"></td>
-          <td class="pr-2"><input type="number" step="0.01" min="0" data-f="amount" value="${Number(i.amount || 0).toFixed(2)}" ${dis} class="w-28 rounded border border-black/15 px-1 py-0.5 bg-white text-right">${i.housing ? `<div class="text-[10px] text-black/45">incl. ${m2(i.housing)} housing</div>` : ""}</td>
-          <td class="pr-2"><input type="date" data-f="send_invoice_date" value="${escapeHtml(send)}" ${dis} class="rounded border border-black/15 px-1 py-0.5 bg-white"></td>
-          <td class="pr-2"><input type="text" data-f="note" value="${escapeHtml(i.note || "")}" ${dis} class="w-full min-w-[8rem] rounded border border-black/15 px-1 py-0.5 bg-white"></td>
-          <td>${paid ? `<span class="text-[11px] font-semibold text-emerald-700">Paid</span>` : `<button type="button" data-del="${i.id}" class="text-[11px] text-red-700 hover:underline" title="Remove this payment">Remove</button>`}</td></tr>`;
-      }).join("")}</tbody></table></div>
-      <div class="flex items-center gap-3 flex-wrap mt-2 text-[12px]">
-        <button type="button" data-add class="rounded-lg border border-black/15 bg-white px-2.5 py-1 font-semibold hover:bg-slate-100">+ Add payment</button>
-        <span class="text-black/60">Total ${m2(total)} of ${hz ? `${m2(labor - hz)} labor + ${m2(hz)} housing` : `${m2(labor)} labor`}${Math.abs(off) > 0.5 ? ` · <b class="text-amber-700">${off > 0 ? "over" : "short"} by ${m2(Math.abs(off))}</b> <button type="button" data-rebal class="ml-1 underline decoration-dotted">Re-balance the open payments</button>` : ""}</span>
-      </div>
-      <div class="text-[11px] text-black/45 mt-1">Changes save to this estimate's crew pay schedule as you make them (the same rows as the crew card and Cash Flow). Paid payments can't be changed here.</div>`;
-  }
-  box.addEventListener("change", (e) => {
-    const inp = e.target.closest("[data-f]");
-    const row = e.target.closest("[data-inst]");
-    if (!inp || !row) return;
-    const f = inp.dataset.f;
-    let v = inp.value;
-    if (f === "amount") { v = Number(v); if (!Number.isFinite(v) || v < 0) { msg.textContent = "Enter an amount of 0 or more."; return; } }
-    if ((f === "pay_date" || f === "send_invoice_date") && v && Number(v.slice(0, 4)) < 2000) return;   // half-typed year
-    save(() => api(`/payments/installment/${row.dataset.inst}`, { method: "PATCH", body: JSON.stringify({ [f]: v }) }));
-  });
-  box.addEventListener("change", (e) => {
-    if (e.target.matches('input[name="ofhz"][value="opi"]') && Number(cur.crew_housing))
-      save(() => api(`/payments/schedule/${cur.crew_schedule_id}/housing`, { method: "PUT", body: JSON.stringify({ amount: null }) }), "Housing: OPI books it. The payments are labor only again.", true);
-  });
-  box.addEventListener("click", (e) => {
-    if (e.target.closest("[data-hz-apply]")) {
-      const v = Number(box.querySelector("[data-hz-amt]").value);
-      if (!(v > 0)) { msg.textContent = "Enter the housing amount the crew is paid."; return; }
-      box.querySelector('input[name="ofhz"][value="crew"]').checked = true;
-      save(() => api(`/payments/schedule/${cur.crew_schedule_id}/housing`, { method: "PUT", body: JSON.stringify({ amount: v }) }), "Housing included: the open payments now add up to labor + housing, and the email was redrawn.", true);
-      return;
-    }
-    const del = e.target.closest("[data-del]");
-    if (del) { save(() => api(`/payments/installment/${del.dataset.del}`, { method: "DELETE" }), "Payment removed; the open payments were re-balanced."); return; }
-    if (e.target.closest("[data-add]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/installment`, { method: "POST", body: JSON.stringify({}) }), "Payment added; set its date. The open payments were re-balanced."); return; }
-    if (e.target.closest("[data-rebal]")) { save(() => api(`/payments/schedule/${cur.crew_schedule_id}/rebalance`, { method: "POST" }), `Open payments re-balanced to the ${Number(cur.crew_housing) ? "labor + housing" : "labor"} total.`); }
-  });
-  drawEditor();
 
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("[data-close]").addEventListener("click", close);

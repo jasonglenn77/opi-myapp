@@ -33,7 +33,7 @@ def _require(user):
 
 
 def _inst_row(conn, inst_id):
-    r = conn.execute(text("""SELECT i.schedule_id, i.seq, i.pay_date, i.amount, i.send_invoice_date, i.status, i.note,
+    r = conn.execute(text("""SELECT i.schedule_id, i.seq, i.pay_date, i.amount, i.housing, i.send_invoice_date, i.status, i.note,
                                     s.entity_id, s.source_file_name
                              FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
                              WHERE i.id = :id"""), {"id": inst_id}).mappings().first()
@@ -193,7 +193,7 @@ def _load_schedules(conn, entity_id):
     """), {"id": entity_id}).mappings().all()
     out = {}
     for sched in scheds:
-        inst = conn.execute(text("""SELECT id, seq, pay_date, amount, send_invoice_date, status, note, edited, amount_edited
+        inst = conn.execute(text("""SELECT id, seq, pay_date, amount, housing, housing_edited, send_invoice_date, status, note, edited, amount_edited
              FROM project_payment_installments WHERE schedule_id=:sid ORDER BY seq, id"""),
             {"sid": sched["id"]}).mappings().all()
         schedule = {
@@ -222,37 +222,75 @@ def _load_schedules(conn, entity_id):
             "send_invoice_date": str(r["send_invoice_date"]) if r["send_invoice_date"] else None,
             "status": r["status"], "note": r["note"], "edited": bool(r["edited"]),
             "amount_edited": bool(r["amount_edited"]),
+            "housing": float(r["housing"] or 0), "housing_typed": bool(r["housing_edited"]),
         } for r in inst]
-        _itemize_housing(installments, schedule["housing"])
+        _itemize_housing(installments)
+        schedule["housing_placed"] = round(sum(i["housing"] for i in installments), 2)
         out[sched["estimate_qbo_id"]] = (schedule, installments)
     return out
 
 
-def _itemize_housing(installments, housing):
-    """Each payment's housing and labor parts (2026-12-04, #32): the housing is
-    spread over the payments in proportion to their amounts; the last payment
-    takes the cents. Adds "housing" and "labor" to every row."""
-    housing = round(float(housing or 0), 2)
-    total = sum(float(i["amount"] or 0) for i in installments)
-    run = 0.0
-    for n, i in enumerate(installments):
-        amt = float(i["amount"] or 0)
-        if housing <= 0 or abs(total) < 0.005:
-            h = 0.0
-        elif n == len(installments) - 1:
-            h = round(housing - run, 2)
-        else:
-            h = round(housing * amt / total, 2)
-        run = round(run + h, 2)
-        i["housing"] = h
-        i["labor"] = round(amt - h, 2)
+def _itemize_housing(installments):
+    """Each payment's housing and labor parts. 2026-12-04 (#39): the housing is
+    typed on the payment lines (project_payment_installments.housing), not
+    spread by the app. Adds "labor" to every row."""
+    for i in installments:
+        i["housing"] = round(float(i.get("housing") or 0), 2)
+        i["labor"] = round(float(i["amount"] or 0) - i["housing"], 2)
     return installments
+
+
+def _place_housing(conn, sid, typed=None):
+    """2026-12-04 (owner #39): housing paid with the crew is typed on the payment
+    lines. Lines someone typed keep their housing (paid lines keep theirs too);
+    the next open line after the last typed one that nobody typed takes the rest,
+    so the lines add up to the schedule's chosen housing. Nothing is placed
+    until a line is typed. A line's labor part stays put: an open payment's
+    amount moves with its housing; a paid payment's amount never changes.
+    typed = {installment_id: amount or None} sets / clears a line first.
+    Returns the housing placed on the lines."""
+    H = conn.execute(text("SELECT COALESCE(lodging_included, 0) FROM project_payment_schedules WHERE id = :s"), {"s": sid}).scalar()
+    H = round(float(H or 0), 2)
+    rows = [dict(r) for r in conn.execute(text("""SELECT id, amount, status, housing, housing_edited FROM project_payment_installments
+                                                 WHERE schedule_id = :s ORDER BY seq, id"""), {"s": sid}).mappings()]
+    for r in rows:
+        r["old"] = round(float(r["housing"] or 0), 2)
+        r["new"] = r["old"]
+        r["typed"] = bool(r["housing_edited"])
+        if typed and r["id"] in typed:
+            v = typed[r["id"]]
+            r["typed"] = v is not None
+            r["new"] = round(float(v), 2) if v is not None else 0.0
+    if H <= 0.004:
+        for r in rows:
+            r["new"], r["typed"] = 0.0, False
+    else:
+        open_ = lambda r: r["status"] == "pending"
+        # paid lines keep the housing they were paid with
+        locked = [r for r in rows if r["typed"] or (not open_(r) and r["old"] > 0.004)]
+        free = [r for r in rows if open_(r) and not r["typed"]]
+        for r in free:
+            r["new"] = 0.0
+        if any(r["typed"] for r in rows) and free:
+            last_typed = max(k for k, r in enumerate(rows) if r["typed"])
+            after = [r for r in free if rows.index(r) > last_typed]
+            bal = after[0] if after else free[-1]
+            bal["new"] = max(0.0, round(H - sum(r["new"] for r in locked), 2))
+    placed = 0.0
+    for r in rows:
+        d = round(r["new"] - r["old"], 2)
+        amt = round(float(r["amount"] or 0) + (d if r["status"] == "pending" else 0), 2)
+        if abs(d) > 0.004 or bool(r["housing_edited"]) != r["typed"]:
+            conn.execute(text("""UPDATE project_payment_installments SET housing = :h, housing_edited = :t, amount = :a
+                                 WHERE id = :id"""), {"h": r["new"] or None, "t": 1 if r["typed"] else 0, "a": amt, "id": r["id"]})
+        placed += r["new"]
+    return round(placed, 2)
 
 
 def set_housing(conn, sid, amount, note=None):
     """2026-12-04 (#32): housing paid inside a crew schedule's payments.
-    The schedule's payments re-balance to labor + housing, and the estimate's
-    Lodging plan drops by the same amount (it's the same budget; the hotel
+    2026-12-04 (#39): the payments don't change until housing is typed on the
+    lines (_place_housing); the estimate's Lodging plan drops by the amount (it's the same budget; the hotel
     bills OPI no longer pays). Returns (entity_id, estimate_qbo_id, old) or None."""
     row = conn.execute(text("""SELECT entity_id, estimate_qbo_id, lodging_included FROM project_payment_schedules
                                WHERE id = :s"""), {"s": sid}).mappings().first()
@@ -261,7 +299,7 @@ def set_housing(conn, sid, amount, note=None):
     amount = round(float(amount), 2) if amount else None
     conn.execute(text("""UPDATE project_payment_schedules SET lodging_included = :a, lodging_note = :n, sum_ok_total = NULL
                          WHERE id = :s"""), {"a": amount, "n": (note or "").strip()[:255] or None, "s": sid})
-    _rebalance(conn, sid)
+    _place_housing(conn, sid)
     eid, q = row["entity_id"], row["estimate_qbo_id"]
     from app.expenses.routes import _group_target, rebalance_group
     # the estimate's own Lodging plan, else the job's whole-project plan (most
@@ -387,6 +425,7 @@ def delete_schedule(sid: int, user=Depends(get_current_user)):
 class InstallmentBody(BaseModel):
     pay_date: Optional[str] = None
     amount: Optional[float] = None
+    housing: Optional[float] = None      # #39: this payment's housing part; null clears it
     send_invoice_date: Optional[str] = None
     status: Optional[str] = None
     note: Optional[str] = None
@@ -409,13 +448,19 @@ def patch_installment(inst_id: int, body: InstallmentBody, user=Depends(get_curr
         sets.append("status=:st"); params["st"] = body.status
     if body.note is not None:
         sets.append("note=:nt"); params["nt"] = body.note
-    if not sets:
+    hz_set = "housing" in body.model_fields_set
+    if hz_set and body.housing is not None and body.housing < 0:
+        raise HTTPException(status_code=400, detail="Housing can't be negative")
+    if not sets and not hz_set:
         return {"ok": True}
     sets.append("edited=1")
     with engine.begin() as conn:
         old = _sheet_row(conn, inst_id)
         before = _inst_row(conn, inst_id)
         conn.execute(text(f"UPDATE project_payment_installments SET {', '.join(sets)} WHERE id=:id"), params)
+        if hz_set and before:
+            # #39: housing typed on this line; the next untyped open line takes the rest
+            _place_housing(conn, before["schedule_id"], {inst_id: (body.housing or None)})
         # 2026-11-19 (owner): an amount typed here stays as typed and the other
         # rows don't move; if the total is now off, the card says so and offers
         # "Re-balance the open payments" or "Keep it". Adding or removing a row
@@ -475,27 +520,30 @@ def _rebalance(conn, sid):
         total = round(float(sch[0]), 2)
     else:
         return None
-    # 2026-12-04 (#32): housing paid with the crew is part of what they're paid
-    housing = conn.execute(text("SELECT COALESCE(lodging_included, 0) FROM project_payment_schedules WHERE id = :sid"),
-                           {"sid": sid}).scalar()
-    total = round(total + float(housing or 0), 2)
-    rows = conn.execute(text("""SELECT id, amount, status, amount_edited FROM project_payment_installments
+    # 2026-12-04 (#32/#39): housing paid with the crew is typed on the lines;
+    # the labor parts (amount - housing) are what balance to the contract labor
+    _place_housing(conn, sid)
+    rows = conn.execute(text("""SELECT id, amount, COALESCE(housing, 0) AS housing, status, amount_edited FROM project_payment_installments
                                 WHERE schedule_id=:sid ORDER BY seq, id"""), {"sid": sid}).mappings().all()
     if not rows:
         return None
+    hz = {r["id"]: float(r["housing"] or 0) for r in rows}
+    labor_of = lambda r: float(r["amount"] or 0) - hz[r["id"]]
     fixed = [r for r in rows if r["status"] != "pending" or r["amount_edited"]]
     flex = [r for r in rows if r not in fixed]
-    left = round(total - sum(float(r["amount"] or 0) for r in fixed), 2)
+    left = round(total - sum(labor_of(r) for r in fixed), 2)
+    total = round(total + sum(hz.values()), 2)
     if flex:
         # keep the schedule's shape: a new (empty) row starts at the average of the
         # open rows, then the open rows are scaled together to what's left
-        amts = [float(r["amount"] or 0) for r in flex]
+        amts = [labor_of(r) for r in flex]
         nz = [a for a in amts if abs(a) > 0.004]
         avg = (sum(nz) / len(nz)) if nz else (left / len(flex))
         amts = [a if abs(a) > 0.004 else avg for a in amts]
         cur = sum(amts)
         new = [round(a * left / cur, 2) for a in amts] if abs(cur) > 0.004 else [round(left / len(flex), 2)] * len(flex)
         new[-1] = round(left - sum(new[:-1]), 2)
+        new = [round(a + hz[r["id"]], 2) for r, a in zip(flex, new)]
         for r, amt in zip(flex, new):
             if abs(float(r["amount"] or 0) - amt) > 0.004:
                 conn.execute(text("UPDATE project_payment_installments SET amount=:a WHERE id=:id"), {"a": amt, "id": r["id"]})

@@ -49,7 +49,7 @@ def schedule_data(conn, entity_id, estimate_qbo_id):
     rows = []
     if s:
         rows = [dict(r) for r in conn.execute(text("""
-            SELECT seq, pay_date, amount, send_invoice_date, status, note FROM project_payment_installments
+            SELECT seq, pay_date, amount, housing, send_invoice_date, status, note FROM project_payment_installments
             WHERE schedule_id = :s ORDER BY pay_date IS NULL, pay_date, seq, id"""), {"s": s["id"]}).mappings()]
     lead = int((s or {}).get("invoice_lead_days") or 7)
     for r in rows:
@@ -57,10 +57,10 @@ def schedule_data(conn, entity_id, estimate_qbo_id):
             r["send_invoice_date"] = _d(r["pay_date"]).fromordinal(_d(r["pay_date"]).toordinal() - lead)
     paid = sum(float(r["amount"] or 0) for r in rows if r["status"] == "paid")
     start, end = _estimate_dates(conn, entity_id, estimate_qbo_id)
-    # 2026-12-04 (#32): housing paid inside the payments, itemized per payment
-    housing = round(float((s or {}).get("lodging_included") or 0), 2)
+    # 2026-12-04 (#32/#39): housing paid inside the payments, as typed on each payment
     from app.payments.routes import _itemize_housing
-    _itemize_housing(rows, housing)
+    _itemize_housing(rows)
+    housing = round(sum(r["housing"] for r in rows), 2)
     return {"project": proj or entity_id, "doc": (s or {}).get("estimate_doc_number"),
             "labor": float((s or {}).get("contract_labor") or 0), "housing": housing, "start": start or "TBD",
             "end": end or "TBD", "rows": rows, "paid": paid}
