@@ -84,6 +84,7 @@ from app.margins.routes import router as margins_router
 from app.coregister.routes import router as coregister_router
 from app.sandbox.routes import router as sandbox_router
 from app.website.routes import router as website_router
+from app.schedule2.routes import router as schedule2_router
 
 app = FastAPI()
 
@@ -150,6 +151,7 @@ app.include_router(margins_router)
 app.include_router(coregister_router)
 app.include_router(sandbox_router)
 app.include_router(website_router)
+app.include_router(schedule2_router)
 
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 

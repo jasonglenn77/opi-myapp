@@ -6,6 +6,7 @@ import { dashboardPage } from "./pages/dashboard.js";
 import { projectsHubPage } from "./pages/projects-hub.js";
 import { projectsPage } from "./pages/projects.js";
 import { schedulePage } from "./pages/schedule.js";
+import { schedule2Page } from "./pages/schedule2.js";
 // assignment.js (the old Assignments sheet) is retired 2026-11-16 and no longer routed
 import { assignmentRetiredPage } from "./pages/assignment-retired.js";
 import { usersPage } from "./pages/users.js";
@@ -59,6 +60,7 @@ const ROUTE_CAPS = {
   "#/pipeline":   "page.estimate",
   "#/estimate":   "page.estimate",
   "#/schedule":   "page.schedule",
+  "#/schedule2":  "page.schedule",
   "#/assignment": "page.assignment",
   "#/setup":      "page.assignment",
   "#/closeout":   "page.assignment",
@@ -297,6 +299,7 @@ async function routePage() {
   // Backward-compat redirects for any old bookmarks; remove after a grace period.
   if (hash === "#/dashboard") { location.hash = "#/projects"; return; }
   if (hash === "#/schedule") return schedulePage(route);
+  if (hash === "#/schedule2") return schedule2Page(route);
   if (hash === "#/assignment") return assignmentRetiredPage(route);   // retired: points to Project Setup / All Projects
   if (hash.split("?")[0] === "#/setup") return setupPage(route);   // #/setup?job=<key> opens that job (bell alerts)
   if (hash === "#/closeout") return closeoutPage(route);
