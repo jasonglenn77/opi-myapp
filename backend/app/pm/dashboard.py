@@ -152,3 +152,54 @@ def dashboard(fresh: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
 def bust():
     """Drop the cached payload (after a step is ticked, so the page shows it)."""
     _cache["data"] = None
+
+
+# ── New & in setup (12/5) ─────────────────────────────────────────────────────
+# The same jobs as Project Setup's To do list, summarised for the dashboard: what
+# was won, how long it has waited, and which setup step is holding each job. The
+# work itself stays in Project Setup (the page links there).
+_scache = {"at": 0.0, "data": None}
+_slock = threading.Lock()
+
+
+def build_setup():
+    from app.setup import routes as SR
+    q = SR.queue(include_all=False, scope="todo", user=None)
+    rows = []
+    for r in q["jobs"]:
+        life = (r.get("life") or {}).get("status")
+        steps = r.get("steps") or []
+        rows.append({
+            "key": r["key"], "pid": r.get("project_qbo_id"),
+            "name": r.get("project_name") or r.get("title") or r["key"],
+            "cust": r.get("customer"), "won": r.get("won"),
+            "val": _f(r.get("contract") if r.get("contract") is not None else r.get("value")),
+            "pms": r.get("pms") or [], "crews": r.get("crews") or [],
+            "s": r.get("start"), "e": r.get("end"),
+            "done": r["done"], "total": r["total"],
+            # new: still being set up; review: a running job a change sent back
+            "kind": "new" if life in (None, "setup") or not r.get("project_qbo_id") else "review",
+            "life": (r.get("life") or {}).get("label"),
+            "steps": [{"k": x["key"], "st": x["state"]} for x in steps],
+            "next": next(({"k": x["key"], "label": x["label"], "st": x["state"]} for x in steps
+                          if x["state"] in ("todo", "waiting", "review")), None),
+            "flags": [{"tone": f["tone"], "text": f["text"]} for f in r.get("flags") or []],
+            "pt": bool(r.get("all_pass_through")),
+        })
+    return {"today": q["today"], "jobs": rows,
+            "steps": [{"k": s["key"], "stage": s["stage"], "label": s["label"]} for s in q["steps"]],
+            "built_at": time.time()}
+
+
+@router.get("/dashboard/setup")
+def dashboard_setup(fresh: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
+    with _slock:
+        if fresh or not _scache["data"] or time.time() - _scache["at"] > TTL:
+            _scache["data"] = build_setup()
+            _scache["at"] = time.time()
+        d = _scache["data"]
+    return {**d, "can_setup": has_capability(user, "page.assignment")}
+
+
+def bust_setup():
+    _scache["data"] = None

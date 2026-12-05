@@ -2556,3 +2556,43 @@ fieldset.ap-ro select, fieldset.ap-ro input { opacity: 1; color: inherit; }
 @media(max-width:1250px){.pdb-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.pdb-r2,.pdb-wcols{grid-template-columns:minmax(0,1fr)}.pdb-meters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:860px){.pdb-work{grid-template-columns:minmax(0,1fr)}.pdb-rail{position:static;flex-direction:row;overflow-x:auto;max-height:none}.pdb-rail .pdb-rg{display:none}.pdb-ri{min-width:210px}.pdb-back{flex:none}}
 @media(max-width:600px){.pdb-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.pdb-tlh,.pdb-tr,.pdb-tg{grid-template-columns:132px minmax(0,1fr)}.pdb-tr .nm .v,.pdb-tr .pdb-ini,.pdb-tlh .w{display:none}.pdb-hb{grid-template-columns:86px minmax(0,1fr) 56px}.pdb-search{width:100%}.pdb-jl{display:none}}
+
+/* Projects dashboard: Underway / New & in setup views (12/5) */
+.pdb-views{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.pdb-view{display:grid;grid-template-columns:auto auto;gap:0 10px;align-items:baseline;text-align:left;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:#fff;border-radius:12px;padding:8px 14px;cursor:pointer;min-width:min(260px,100%)}
+.pdb-view b{font-size:15px;font-weight:800}
+.pdb-view span{font-size:13px;font-weight:700;opacity:.85;font-variant-numeric:tabular-nums}
+.pdb-view small{grid-column:1/-1;font-size:12px;opacity:.6}
+.pdb-view:hover{background:rgba(255,255,255,.1)}
+.pdb-view[aria-selected=true]{background:#fff;color:#111827;border-color:#fff;box-shadow:inset 0 -4px 0 var(--pdb-brand)}
+.pdb-view:focus-visible,.pdb-sr:focus-visible{outline:2px solid var(--pdb-soon);outline-offset:2px}
+.pdb-hbw{grid-template-columns:132px minmax(0,1fr) 34px}
+.pdb-hb .vv{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
+.pdb-hb .tk i{display:block;height:100%}
+.pdb-hb button.sel .nm,.pdb-hb button:hover .nm{color:var(--pdb-soon)}
+.pdb-age .col{all:unset;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;cursor:pointer}
+.pdb-age .col i{display:block;width:58%;max-width:46px;border-radius:5px 5px 0 0;min-height:2px}
+.pdb-age .col em{font-style:normal;font-size:12px;font-weight:800;color:#111827;margin-bottom:3px;font-variant-numeric:tabular-nums}
+.pdb-age .col.sel i{outline:3px solid var(--pdb-soon);outline-offset:1px}
+.pdb-age .col:focus-visible{outline:2px solid var(--pdb-soon)}
+.pdb-fx{border:1px solid rgba(37,99,235,.35);background:#eff6ff;color:#1d4ed8;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:700;cursor:pointer}
+.pdb-sl{border-top:1px solid var(--pdb-line);max-height:min(70vh,760px);overflow:auto;color:#111827}
+.pdb-sr{display:grid;grid-template-columns:minmax(0,2.4fr) 32px 76px 48px 118px minmax(120px,1.1fr) minmax(0,1.6fr);gap:10px;align-items:center;padding:7px 8px;border-bottom:1px solid rgba(0,0,0,.05);color:inherit;text-decoration:none}
+.pdb-sr>*{min-width:0}
+a.pdb-sr:hover{background:#f6faff}
+.pdb-sr.hd{position:sticky;top:0;background:#fff;z-index:2;font-size:11.5px;font-weight:700;color:var(--pdb-mut);text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid rgba(0,0,0,.14)}
+.pdb-sr .nm{display:flex;flex-direction:column}
+.pdb-sr .nm b{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pdb-sr small{font-size:11.5px;color:var(--pdb-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pdb-sr .vl,.pdb-sr .ag{text-align:right;font-size:12.5px;font-variant-numeric:tabular-nums}
+.pdb-sr .sg{display:flex;gap:2px;align-items:center}
+.pdb-sr .sg i{flex:1;height:12px;border-radius:3px;max-width:14px}
+.pdb-sr .sg small{margin-left:6px;flex:none}
+.pdb-sr .nx{display:flex;flex-direction:column;font-size:12.5px;font-weight:600}
+.pdb-sr .nx small{background:none;font-weight:600}
+@media (max-width:860px){
+  .pdb-sr{grid-template-columns:minmax(0,1fr) 24px 62px auto;gap:8px}
+  .pdb-sr .ag,.pdb-sr .sg,.pdb-sr .nx{display:none}
+  .pdb-view{min-width:0;flex:1;grid-template-columns:1fr;padding:8px 10px}
+  .pdb-view span{font-size:12px}
+}

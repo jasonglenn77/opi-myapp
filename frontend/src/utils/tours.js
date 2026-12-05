@@ -153,6 +153,7 @@ export const TOURS = {
     title: "Projects dashboard",
     steps: [
       { title: "Projects dashboard", body: "Every open job in one place: what's on site, what's starting soon, what it's worth and what needs a hand. Executives see the whole business; a PM starts on their own jobs." },
+      { el: "#pdbViews", title: "Underway or new", body: "Underway is the jobs on site, starting and scheduled. New & in setup is the jobs won and still being set up: how long they've waited, which setup step holds each one, and the ones starting soon that aren't ready. A job there opens in Project Setup." },
       { el: "#pdbPm", title: "Filter by PM", body: "Pick a PM, or All PMs. PMs start on My projects and can look at anyone else's jobs here." },
       { el: "#pdbKpis", title: "The numbers", body: "On site now, starting in 30 days, open contract value (billed and left to bill), and jobs that need attention. Click a tile to filter the page to it." },
       { el: "#pdbTl", title: "Timeline", body: "Each dated job, coloured by stage, with its value on the bar. The white line inside a bar is how much has been billed. Click a job to work on it." },

@@ -8,14 +8,18 @@
 //                         charts (invoiced and won by month, each PM's plate,
 //                         crew pay coming up), crew forms to review, My work.
 //                         PM chips filter everything; a PM starts on "My projects".
+//                         "New & in setup" switches the page to the jobs still
+//                         being set up (Project Setup's To do list): won, how
+//                         long ago, start date, which setup step holds each one.
+//                         A job there opens in Project Setup, where the work is.
 //   #/pm/project/<id>     working mode: a rail of the jobs in the current filter
 //                         (switch jobs without going back), the job's header,
 //                         meters (crew-days, billed, spend vs budget, steps),
 //                         dates, and its working tabs (pages/pm.js mountPmJobTabs:
 //                         Steps one stage at a time, Work days, Checklists, Forms,
 //                         Money, Documents, Contacts, Crew).
-// Data: GET /api/pm/dashboard (backend/app/pm/dashboard.py), cached here so
-// moving between the two modes is instant.
+// Data: GET /api/pm/dashboard and /api/pm/dashboard/setup (backend/app/pm/
+// dashboard.py), cached here so moving between the views and modes is instant.
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
@@ -42,10 +46,20 @@ const PMC = ["#0f766e", "#1d4ed8", "#7c3aed", "#be185d", "#b45309", "#0369a1", "
 const chip = (t, k) => `<span class="pdb-st pdb-${k}">${esc(t)}</span>`;
 
 let D = null, loadedAt = 0, loading = null;
+let SD = null, sLoadedAt = 0, sLoading = null;
 let lastMode = null;
-const st = { pm: null, kf: null, q: "" };
-try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}"), { kf: null }); } catch (_) { /* fresh */ }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ pm: st.pm, q: st.q })); } catch (_) { /* private mode */ } };
+// v: "run" (jobs underway) or "setup" (new & in setup); sf: the setup view's tile, step and age filters
+const st = { pm: null, kf: null, q: "", v: "run", sf: { t: "new", s: null, a: null } };
+try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}"), { kf: null, sf: { t: "new", s: null, a: null } }); } catch (_) { /* fresh */ }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ pm: st.pm, q: st.q, v: st.v })); } catch (_) { /* private mode */ } };
+
+function loadSetup(fresh = false) {
+  if (!fresh && SD && Date.now() - sLoadedAt < 60000) return Promise.resolve(SD);
+  if (sLoading) return sLoading;
+  sLoading = api(`/pm/dashboard/setup${fresh ? "?fresh=1" : ""}`).then((d) => { SD = d; sLoadedAt = Date.now(); return d; })
+    .finally(() => { sLoading = null; });
+  return sLoading;
+}
 
 async function load(fresh = false) {
   if (!fresh && D && Date.now() - loadedAt < 60000) return D;
@@ -67,7 +81,8 @@ const hue = (j) => (j.stage === "finishing" ? ["var(--pdb-fin)", "var(--pdb-fin2
 const inPm = (j, p) => p === "all" || (p === "none" ? !j.pms.length : j.pms.includes(p));
 const scoped = () => D.jobs.filter((j) => inPm(j, st.pm) && (!st.q || `${j.name} ${j.cust}`.toLowerCase().includes(st.q.toLowerCase())));
 const filtered = () => scoped().filter((j) => !st.kf || (st.kf === "attn" ? j.alerts.length || j.od : st.kf === "open" ? true : j.g === st.kf));
-const activePms = () => D.pms.filter((p) => D.jobs.some((j) => j.pms.includes(p)));
+const activePms = (J = D.jobs) => D.pms.filter((p) => p === st.pm || J.some((j) => j.pms.includes(p)));
+const viewJobs = () => (st.v === "setup" ? (SD ? SD.jobs : []) : D.jobs);
 
 // ── the page ────────────────────────────────────────────────────────────────
 export async function projectsDashboardPage(routeFn, params = null) {
@@ -96,11 +111,27 @@ export async function projectsDashboardPage(routeFn, params = null) {
 // ── dashboard ───────────────────────────────────────────────────────────────
 function dashHtml() {
   return `
+    <div class="pdb-views" id="pdbViews" role="tablist" aria-label="Which jobs">${viewTabs()}</div>
     <div class="pdb-top">
       <div class="pdb-chips" id="pdbPm" aria-label="Filter by PM">${pmChips()}</div>
       <input id="pdbQ" class="input pdb-search" type="search" placeholder="Search job or customer" value="${esc(st.q)}">
       <button type="button" class="pd-btn" id="pdbRefresh" title="Rebuild from the latest data">Refresh</button>
     </div>
+    <div id="pdbBody">${st.v === "setup" ? setupBody() : runBody()}</div>
+    <div id="pdbForms" class="mt-4"></div>
+    <div id="pdbMyWork" class="mt-4"></div>`;
+}
+
+function viewTabs() {
+  const q = st.q.toLowerCase(), m = (j) => inPm(j, st.pm) && (!q || `${j.name} ${j.cust}`.toLowerCase().includes(q));
+  const run = D.jobs.filter(m), su = SD ? SD.jobs.filter((j) => m(j) && j.kind === "new") : null;
+  const v = (k, l, n, sub) => `<button type="button" role="tab" class="pdb-view" data-v="${k}" aria-selected="${st.v === k}"><b>${l}</b><span>${n}</span><small>${sub}</small></button>`;
+  return v("run", "Underway", `${run.length} jobs · ${m$(run.reduce((s, j) => s + j.val, 0))}`, "on site, starting, scheduled")
+    + v("setup", "New &amp; in setup", su ? `${su.length} jobs · ${m$(su.reduce((s, j) => s + j.val, 0))}` : "…", "won, being set up in Project Setup");
+}
+
+function runBody() {
+  return `
     <div class="pdb-kpis" id="pdbKpis">${kpis()}</div>
     <div class="pdb-r2">
       <div class="card pdb-c"><div class="pdb-hd"><h2>Timeline</h2><span class="pdb-sub" id="pdbTlSub"></span>
@@ -108,16 +139,15 @@ function dashHtml() {
         <div class="pdb-tl" id="pdbTl">${timeline()}</div><div id="pdbNod">${undated()}</div></div>
       <div class="card pdb-c"><div class="pdb-hd"><h2>Needs attention</h2><span class="pdb-sub" id="pdbAttSub"></span></div><div class="pdb-att" id="pdbAtt">${attention()}</div></div>
     </div>
-    <div class="pdb-r3" id="pdbCharts">${charts()}</div>
-    <div id="pdbForms" class="mt-4"></div>
-    <div id="pdbMyWork" class="mt-4"></div>`;
+    <div class="pdb-r3" id="pdbCharts">${charts()}</div>`;
 }
 
 function pmChips() {
-  const ps = activePms(), n = (p) => D.jobs.filter((j) => inPm(j, p)).length;
+  const J = st.v === "setup" ? viewJobs().filter((j) => j.kind === (st.sf.t === "review" ? "review" : "new")) : D.jobs;
+  const ps = activePms(J), n = (p) => J.filter((j) => inPm(j, p)).length;
   const me = D.me && ps.includes(D.me) ? D.me : null;
   const opts = me ? [[me, "My projects"], ["all", "All PMs"], ...ps.filter((p) => p !== me).map((p) => [p, p])] : [["all", "All PMs"], ...ps.map((p) => [p, p])];
-  if (D.jobs.some((j) => !j.pms.length)) opts.push(["none", "No PM yet"]);
+  if (J.some((j) => !j.pms.length) || st.pm === "none") opts.push(["none", "No PM yet"]);
   return `<span class="pdb-lab">PM</span>` + opts.map(([v, l]) => `<button type="button" class="pdb-chip" data-pm="${esc(v)}" aria-pressed="${v === st.pm}">${v !== "all" && v !== "none" ? `<span class="pdb-ini sm" style="--pmc:${pmColor(v)}">${esc(ini(v))}</span>` : ""}${esc(l)} <small>${n(v)}</small></button>`).join("");
 }
 
@@ -224,11 +254,106 @@ function charts() {
 
 function refreshDash() {
   const set = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
-  set("pdbPm", pmChips()); set("pdbKpis", kpis()); set("pdbTl", timeline()); set("pdbNod", undated());
+  set("pdbViews", viewTabs()); set("pdbPm", pmChips());
+  if (st.v === "setup") { set("pdbBody", setupBody()); return; }
+  if (!document.getElementById("pdbKpis")) set("pdbBody", runBody());
+  set("pdbKpis", kpis()); set("pdbTl", timeline()); set("pdbNod", undated());
   set("pdbAtt", attention()); set("pdbCharts", charts());
   const n = filtered().filter((j) => j.g !== "nodates").length, a = attItems().length;
   set("pdbTlSub", `${n} dated job${n === 1 ? "" : "s"}, 3 weeks back to 4 months ahead. The white line in a bar is how much is billed.`);
   set("pdbAttSub", a ? `${a} item${a === 1 ? "" : "s"}, worst first` : "");
+}
+
+// ── new & in setup ──────────────────────────────────────────────────────────
+const SHORT = { po: "Purchase order", qbo_project: "QuickBooks project", qbo_estimate: "Project estimate", first_invoice: "First invoice",
+  dates: "Dates", details: "Job details", pm: "PM", crew: "Crew company", invoice_schedule: "Invoice schedule",
+  crew_schedule: "Crew pay schedule", expense_schedule: "Expense schedule" };
+const STAGEC = { QuickBooks: "var(--pdb-soon)", Assignment: "var(--pdb-later)", Schedules: "var(--pdb-fin)" };
+const STATE = { done: ["Done", "#0d9488"], not_needed: ["Not needed", "#99d5cd"], todo: ["To do", "#e2e8f0"], waiting: ["Waiting on someone", "#fbbf24"], review: ["Back for re-review", "#fb7185"] };
+const OPEN = ["todo", "waiting", "review"];
+const AGE = [["a1", "0–7 days", 0, 7, "#fde68a"], ["a2", "8–14", 8, 14, "#fcd34d"], ["a3", "15–30", 15, 30, "#f59e0b"], ["a4", "31–60", 31, 60, "#d97706"], ["a5", "61+ days", 61, 1e9, "#b45309"]];
+const sAge = (j) => (j.won ? days(pd(j.won), pd(SD.today)) : null);
+const sTo = (j) => (j.s ? days(pd(SD.today), pd(j.s)) : null);
+const notReady = (j) => j.done < j.total;
+const STILE = {
+  new: (j) => j.kind === "new",
+  won30: (j) => j.kind === "new" && sAge(j) != null && sAge(j) <= 30,
+  soon: (j) => j.kind === "new" && sTo(j) != null && sTo(j) <= 14 && notReady(j),
+  old: (j) => j.kind === "new" && !j.s && sAge(j) != null && sAge(j) > 30,
+  review: (j) => j.kind === "review",
+};
+const sScoped = () => SD.jobs.filter((j) => inPm(j, st.pm) && (!st.q || `${j.name} ${j.cust}`.toLowerCase().includes(st.q.toLowerCase())));
+const sBase = () => sScoped().filter(STILE[st.sf.t] || STILE.new);
+const sList = () => sBase().filter((j) => (!st.sf.s || j.steps.some((x) => x.k === st.sf.s && OPEN.includes(x.st)))
+  && (!st.sf.a || ((b) => { const a = sAge(j); return a != null && a >= b[2] && a <= b[3]; })(AGE.find((b) => b[0] === st.sf.a))));
+const sOpen = (j) => (SD.can_setup ? `#/setup?job=${encodeURIComponent(j.key)}` : j.pid ? `#/pm/project/${encodeURIComponent(j.pid)}` : null);
+
+function setupBody() {
+  if (!SD) return `<div class="card pdb-c"><p class="pdb-sub">Loading the jobs being set up…</p></div>`;
+  return `<div class="pdb-kpis" id="pdbSKpis">${sKpis()}</div>
+    <div class="pdb-r3 pdb-s2">${sCharts()}</div>
+    <div class="card pdb-c" id="pdbSList">${sListHtml()}</div>`;
+}
+
+function sKpis() {
+  const J = sScoped(), sum = (a) => a.reduce((s, j) => s + (j.val || 0), 0), n = (a) => `${a.length} job${a.length === 1 ? "" : "s"}`;
+  const nw = J.filter(STILE.new), w30 = J.filter(STILE.won30), so = J.filter(STILE.soon), old = J.filter(STILE.old), rv = J.filter(STILE.review);
+  const started = so.filter((j) => sTo(j) < 0).length;
+  const steps = nw.reduce((s, j) => s + j.done, 0), tot = nw.reduce((s, j) => s + j.total, 0);
+  const T = [
+    ["new", "In setup", n(nw), `${m$(sum(nw))}<span class="pdb-mb"><i style="width:${pct(steps, tot)}%"></i></span>${steps} of ${tot} setup steps done`, "var(--pdb-brand)"],
+    ["won30", "Won in the last 30 days", n(w30), `${m$(sum(w30))} of new work`, "var(--pdb-on)"],
+    ["soon", "Starting within 2 weeks, not ready", n(so), so.length ? `${m$(sum(so))}${started ? ` · ${started} already started` : ""}: finish setup first` : "every job starting soon is set up", "#e11d48"],
+    ["old", "Won 30+ days ago, no dates", n(old), old.length ? `${m$(sum(old))} waiting on a start date` : "every older win has dates", "var(--pdb-fin)"],
+    ["review", "Running jobs to re-check", n(rv), "a change order, a date or crew pay that differs: back in Project Setup", "var(--pdb-later)"],
+  ];
+  return T.map(([k, l, v, c, h]) => `<button type="button" class="card pdb-kpi" data-sk="${k}" style="--hue:${h}" aria-pressed="${st.sf.t === k}">
+    <span class="k">${l}</span><span class="v${(k === "soon" && so.length) ? " bad" : ""}">${v}</span><span class="c">${c}</span></button>`).join("");
+}
+
+function sCharts() {
+  const B = sBase(), steps = SD.steps.map((x) => ({ ...x, n: B.filter((j) => j.steps.some((y) => y.k === x.k && OPEN.includes(y.st))).length }));
+  const mx = Math.max(1, ...steps.map((x) => x.n));
+  let h = `<div class="card pdb-c"><div class="pdb-hd"><h2>Where setup is held up</h2><span class="pdb-sub">jobs with each step still open; click to list them</span></div>
+    <div class="pdb-hb pdb-hbw">${steps.map((x) => `<button type="button" data-ss="${x.k}" class="${st.sf.s === x.k ? "sel" : ""}"><span class="nm">${esc(SHORT[x.k] || x.label)}</span><span class="tk" style="width:${Math.max(x.n ? 4 : 0, pct(x.n, mx))}%" data-tip="${esc(`${x.label}|${x.n} of ${B.length} job${B.length === 1 ? "" : "s"} still open`)}"><i style="width:100%;background:${STAGEC[x.stage]}"></i></span><span class="vv">${x.n || "–"}</span></button>`).join("")}</div>
+    <div class="pdb-leg" style="margin-top:8px">${Object.entries(STAGEC).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("")}</div></div>`;
+  const ag = AGE.map((b) => { const J = B.filter((j) => { const a = sAge(j); return a != null && a >= b[2] && a <= b[3]; }); return { b, n: J.length, v: J.reduce((s, j) => s + j.val, 0) }; });
+  const am = Math.max(1, ...ag.map((x) => x.n));
+  h += `<div class="card pdb-c"><div class="pdb-hd"><h2>Days since won</h2><span class="pdb-sub">how long these jobs have waited; click a column to list them</span></div>
+    <div class="pdb-cols pdb-age">${ag.map((x) => `<button type="button" class="col${st.sf.a === x.b[0] ? " sel" : ""}" data-sa="${x.b[0]}" data-tip="${esc(`${x.b[1]} since won|${x.n} job${x.n === 1 ? "" : "s"} · ${m$(x.v)}`)}"><em>${x.n || ""}</em><i style="height:${pct(x.n, am)}%;background:${x.b[4]}"></i></button>`).join("")}</div>
+    <div class="pdb-xl">${AGE.map((b) => `<span>${b[1]}</span>`).join("")}</div></div>`;
+  return h;
+}
+
+function sListHtml() {
+  const L = sList().sort((a, b) => (a.s || "9999").localeCompare(b.s || "9999") || (a.won || "").localeCompare(b.won || ""));
+  const labels = Object.fromEntries(SD.steps.map((x) => [x.k, x.label]));
+  const T = { new: "Jobs in setup", won30: "Won in the last 30 days", soon: "Starting within 2 weeks, not ready", old: "Won 30+ days ago, no dates", review: "Running jobs to re-check" }[st.sf.t];
+  const fl = [st.sf.s ? `<button type="button" class="pdb-fx" data-sx="s">Step open: ${esc(SHORT[st.sf.s])} ×</button>` : "",
+    st.sf.a ? `<button type="button" class="pdb-fx" data-sx="a">Won ${esc(AGE.find((b) => b[0] === st.sf.a)[1])} ago ×</button>` : ""].join("");
+  const startChip = (j) => {
+    const t = sTo(j);
+    if (t == null) return chip("No dates", "q");
+    if (t < 0) return chip(`Started ${fd(j.s)}`, notReady(j) ? "warn" : "good");
+    return chip(`Starts ${fd(j.s)}`, t <= 14 && notReady(j) ? "bad" : "info");
+  };
+  const rows = L.map((j) => {
+    const href = sOpen(j), tag = href ? "a" : "div", pm = j.pms[0], a = sAge(j);
+    const f = j.flags.find((x) => x.tone === "bad") || j.flags.find((x) => x.tone === "warn");
+    return `<${tag} class="pdb-sr"${href ? ` href="${href}"` : ""}>
+      <span class="nm"><b title="${esc(j.name)}">${esc(j.name)}</b><small>${esc(j.cust || "")}${j.crews.length ? " · " + esc(j.crews.join(", ")) : ""}</small></span>
+      <span class="pm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}</span>
+      <span class="vl">${m$(j.val)}</span>
+      <span class="ag" title="Won ${esc(fd(j.won))}">${a == null ? "—" : `${a} d`}</span>
+      <span class="sd">${startChip(j)}</span>
+      <span class="sg">${j.steps.map((x) => `<i style="background:${STATE[x.st]?.[1] || "#e2e8f0"}" data-tip="${esc(`${labels[x.k] || x.k}|${STATE[x.st]?.[0] || x.st}`)}"></i>`).join("")}<small>${j.done}/${j.total}</small></span>
+      <span class="nx">${j.next ? esc(SHORT[j.next.k] || j.next.label) + (j.next.st === "waiting" ? " (waiting)" : j.next.st === "review" ? " (re-review)" : "") : "Ready"}${f ? `<small class="pdb-${f.tone === "bad" ? "bad" : "warn"}">${esc(f.text)}</small>` : ""}</span>
+    </${tag}>`;
+  }).join("");
+  return `<div class="pdb-hd"><h2>${T}</h2><span class="pdb-sub">${L.length} job${L.length === 1 ? "" : "s"} · ${m$(L.reduce((s, j) => s + j.val, 0))}, soonest start first${SD.can_setup ? "; click one to work on it in Project Setup" : ""}</span>${fl}
+      <span class="pdb-r pdb-leg">${Object.values(STATE).map(([l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join("")}</span></div>
+    <div class="pdb-sl"><div class="pdb-sr hd"><span>Job</span><span>PM</span><span class="vl">Value</span><span class="ag">Won</span><span>Start</span><span class="sg">Setup steps</span><span class="nx">Next step</span></div>
+    ${rows || `<div class="pdb-empty">No jobs for this filter.</div>`}</div>`;
 }
 
 // ── working mode ────────────────────────────────────────────────────────────
@@ -345,8 +470,13 @@ function wire(routeFn, mode, id) {
   if (mode === "dash") {
     refreshDash();
     root.addEventListener("click", (e) => {
-      const t = e.target.closest("[data-j],[data-pm],[data-k]");
+      const t = e.target.closest("[data-j],[data-pm],[data-k],[data-v],[data-sk],[data-ss],[data-sa],[data-sx]");
       if (!t || !root.contains(t)) return;
+      if (t.dataset.v) { if (t.dataset.v !== st.v) showView(t.dataset.v); return; }
+      if (t.dataset.sk) { st.sf = { t: t.dataset.sk, s: null, a: null }; refreshDash(); return; }
+      if (t.dataset.ss) { st.sf.s = st.sf.s === t.dataset.ss ? null : t.dataset.ss; refreshDash(); return; }
+      if (t.dataset.sa) { st.sf.a = st.sf.a === t.dataset.sa ? null : t.dataset.sa; refreshDash(); return; }
+      if (t.dataset.sx) { st.sf[t.dataset.sx] = null; refreshDash(); return; }
       if (t.dataset.j) { location.hash = `#/pm/project/${encodeURIComponent(t.dataset.j)}`; return; }
       if (t.dataset.pm != null) { st.pm = st.pm === t.dataset.pm && t.closest(".pdb-hb") ? "all" : t.dataset.pm; save(); refreshDash(); mountQueues(); return; }
       if (t.dataset.k) { st.kf = st.kf === t.dataset.k ? null : t.dataset.k; refreshDash(); }
@@ -356,8 +486,20 @@ function wire(routeFn, mode, id) {
     document.getElementById("pdbQ")?.addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); save(); refreshDash(); }, 200); }, sig);
     document.getElementById("pdbRefresh")?.addEventListener("click", async (e) => {
       e.target.disabled = true;
-      try { await load(true); refreshDash(); } finally { e.target.disabled = false; }
+      try { await Promise.all([load(true), st.v === "setup" || SD ? loadSetup(true) : null]); refreshDash(); } finally { e.target.disabled = false; }
     }, sig);
+    const showView = (v) => {
+      st.v = v; save();
+      const go = () => {
+        refreshDash();
+        if (v === "setup" && !SD) loadSetup().then(() => { if (st.v === "setup" && document.getElementById("pdb")) refreshDash(); })
+          .catch((err) => { const b = document.getElementById("pdbBody"); if (b) b.innerHTML = `<div class="card pdb-c text-sm text-red-700">Couldn't load the jobs in setup: ${esc(err?.message || String(err))}</div>`; });
+      };
+      if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(go); else go();
+    };
+    // the setup view's count shows on its tab; fetch it in the background
+    if (st.v === "setup") showView("setup");
+    else loadSetup().then(() => { const e = document.getElementById("pdbViews"); if (e && document.getElementById("pdb")) e.innerHTML = viewTabs(); }).catch(() => {});
     const mountQueues = () => {
       mountFormsQueue(document.getElementById("pdbForms"), !(D.me && st.pm === D.me), () => {});
       mountMyWork(document.getElementById("pdbMyWork"), D.me && st.pm === D.me ? D.me : null);
