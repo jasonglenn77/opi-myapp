@@ -1,0 +1,394 @@
+// Projects dashboard (12/5): every open job for executives and PMs, then a
+// working mode for one job. Replaces the PM board home and job page.
+//
+//   #/pm                  the dashboard: tiles (on site, starting in 30 days,
+//                         open contract value, profit or open invoices, needs
+//                         attention), a timeline of dated jobs coloured by stage
+//                         with value and billed on every bar, "Needs attention",
+//                         charts (invoiced and won by month, each PM's plate,
+//                         crew pay coming up), crew forms to review, My work.
+//                         PM chips filter everything; a PM starts on "My projects".
+//   #/pm/project/<id>     working mode: a rail of the jobs in the current filter
+//                         (switch jobs without going back), the job's header,
+//                         meters (crew-days, billed, spend vs budget, steps),
+//                         dates, and its working tabs (pages/pm.js mountPmJobTabs:
+//                         Steps one stage at a time, Work days, Checklists, Forms,
+//                         Money, Documents, Contacts, Crew).
+// Data: GET /api/pm/dashboard (backend/app/pm/dashboard.py), cached here so
+// moving between the two modes is instant.
+import { api } from "../api.js";
+import { setShell } from "../shell.js";
+import { escapeHtml as esc } from "../utils/html.js";
+import { mountPmJobTabs, mountFormsQueue, mountMyWork } from "./pm.js";
+
+const DAY = 864e5;
+const KEY = "opi_pmdash";
+const pd = (s) => { if (!s) return null; const [y, m, d] = String(s).slice(0, 10).split("-").map(Number); return new Date(y, m - 1, d); };
+const days = (a, b) => Math.round((b - a) / DAY);
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const fd = (s) => { const d = typeof s === "string" ? pd(s) : s; return d ? `${MON[d.getMonth()]} ${d.getDate()}` : "—"; };
+const m$ = (v) => { v = Math.round(v || 0); const a = Math.abs(v), s = v < 0 ? "-$" : "$"; return a >= 1e6 ? s + (a / 1e6).toFixed(a >= 1e7 ? 1 : 2) + "M" : a >= 1e4 ? s + Math.round(a / 1e3) + "K" : s + a.toLocaleString("en-US"); };
+const pct = (a, b) => (b ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
+const sn = (n) => String(n || "").split(" - ").slice(0, 2).join(" ");
+const ini = (n) => (n ? n.split(" ").map((x) => x[0]).join("").slice(0, 2) : "?");
+const G = {
+  onsite: ["On site now", "var(--pdb-on)", "var(--pdb-on2)"],
+  soon: ["Starting in the next 30 days", "var(--pdb-soon)", "var(--pdb-soon2)"],
+  later: ["Later", "var(--pdb-later)", "var(--pdb-later2)"],
+  nodates: ["Won, no dates yet", "var(--pdb-nod)", "#94a3b8"],
+};
+const ORDER = ["onsite", "soon", "later", "nodates"];
+const PMC = ["#0f766e", "#1d4ed8", "#7c3aed", "#be185d", "#b45309", "#0369a1", "#4d7c0f", "#9f1239"];
+const chip = (t, k) => `<span class="pdb-st pdb-${k}">${esc(t)}</span>`;
+
+let D = null, loadedAt = 0, loading = null;
+let lastMode = null;
+const st = { pm: null, kf: null, q: "" };
+try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}"), { kf: null }); } catch (_) { /* fresh */ }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ pm: st.pm, q: st.q })); } catch (_) { /* private mode */ } };
+
+async function load(fresh = false) {
+  if (!fresh && D && Date.now() - loadedAt < 60000) return D;
+  if (loading) return loading;
+  loading = api(`/pm/dashboard${fresh ? "?fresh=1" : ""}`).then((d) => {
+    const today = pd(d.today), soon = new Date(+today + 30 * DAY);
+    for (const j of d.jobs) {
+      j.g = ["active", "finishing"].includes(j.stage) ? "onsite" : !j.s || !j.ranges.length ? "nodates" : pd(j.s) <= soon ? "soon" : "later";
+    }
+    D = d; loadedAt = Date.now();
+    if (st.pm == null || (st.pm !== "all" && st.pm !== "none" && !d.pms.includes(st.pm))) st.pm = d.me && d.jobs.some((j) => j.pms.includes(d.me)) ? d.me : "all";
+    return d;
+  }).finally(() => { loading = null; });
+  return loading;
+}
+
+const pmColor = (n) => PMC[Math.max(0, (D?.pms || []).indexOf(n)) % PMC.length];
+const hue = (j) => (j.stage === "finishing" ? ["var(--pdb-fin)", "var(--pdb-fin2)"] : [G[j.g][1], G[j.g][2]]);
+const inPm = (j, p) => p === "all" || (p === "none" ? !j.pms.length : j.pms.includes(p));
+const scoped = () => D.jobs.filter((j) => inPm(j, st.pm) && (!st.q || `${j.name} ${j.cust}`.toLowerCase().includes(st.q.toLowerCase())));
+const filtered = () => scoped().filter((j) => !st.kf || (st.kf === "attn" ? j.alerts.length || j.od : st.kf === "open" ? true : j.g === st.kf));
+const activePms = () => D.pms.filter((p) => D.jobs.some((j) => j.pms.includes(p)));
+
+// ── the page ────────────────────────────────────────────────────────────────
+export async function projectsDashboardPage(routeFn, params = null) {
+  const id = params && params.projectId ? String(params.projectId) : null;
+  const mode = id ? "work" : "dash";
+  const shell = (body) => setShell({
+    title: "Projects dashboard",
+    subtitle: id ? "Working on a job: switch jobs on the left, or go back to the dashboard" : "Every open job: what's on site, what's starting, what it's worth, and what needs a hand",
+    bodyHtml: `<div class="pdb" id="pdb">${body}</div>`, showLogout: true, routeFn,
+  });
+  if (!D) shell(`<div class="text-sm text-white/60">Loading the dashboard…</div>`);
+  try { await load(); }
+  catch (e) { shell(`<div class="card p-5 text-sm text-red-700">Couldn't load the dashboard: ${esc(e?.message || String(e))}</div>`); return; }
+  if ((location.hash.startsWith("#/pm/project/") ? "work" : location.hash === "#/pm" ? "dash" : null) !== mode) return;   // the user moved on
+
+  const draw = () => {
+    shell(mode === "work" ? workHtml(id) : dashHtml());
+    wire(routeFn, mode, id);
+  };
+  const flip = lastMode && lastMode !== mode && document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  lastMode = mode;
+  if (flip) document.startViewTransition(draw); else draw();
+  window.scrollTo({ top: 0 });
+}
+
+// ── dashboard ───────────────────────────────────────────────────────────────
+function dashHtml() {
+  return `
+    <div class="pdb-top">
+      <div class="pdb-chips" id="pdbPm" aria-label="Filter by PM">${pmChips()}</div>
+      <input id="pdbQ" class="input pdb-search" type="search" placeholder="Search job or customer" value="${esc(st.q)}">
+      <button type="button" class="pd-btn" id="pdbRefresh" title="Rebuild from the latest data">Refresh</button>
+    </div>
+    <div class="pdb-kpis" id="pdbKpis">${kpis()}</div>
+    <div class="pdb-r2">
+      <div class="card pdb-c"><div class="pdb-hd"><h2>Timeline</h2><span class="pdb-sub" id="pdbTlSub"></span>
+        <span class="pdb-r pdb-leg"><span><i style="background:var(--pdb-on)"></i>On site</span><span><i style="background:var(--pdb-fin)"></i>Finishing</span><span><i style="background:var(--pdb-soon)"></i>Next 30 days</span><span><i style="background:var(--pdb-later)"></i>Later</span></span></div>
+        <div class="pdb-tl" id="pdbTl">${timeline()}</div><div id="pdbNod">${undated()}</div></div>
+      <div class="card pdb-c"><div class="pdb-hd"><h2>Needs attention</h2><span class="pdb-sub" id="pdbAttSub"></span></div><div class="pdb-att" id="pdbAtt">${attention()}</div></div>
+    </div>
+    <div class="pdb-r3" id="pdbCharts">${charts()}</div>
+    <div id="pdbForms" class="mt-4"></div>
+    <div id="pdbMyWork" class="mt-4"></div>`;
+}
+
+function pmChips() {
+  const ps = activePms(), n = (p) => D.jobs.filter((j) => inPm(j, p)).length;
+  const me = D.me && ps.includes(D.me) ? D.me : null;
+  const opts = me ? [[me, "My projects"], ["all", "All PMs"], ...ps.filter((p) => p !== me).map((p) => [p, p])] : [["all", "All PMs"], ...ps.map((p) => [p, p])];
+  if (D.jobs.some((j) => !j.pms.length)) opts.push(["none", "No PM yet"]);
+  return `<span class="pdb-lab">PM</span>` + opts.map(([v, l]) => `<button type="button" class="pdb-chip" data-pm="${esc(v)}" aria-pressed="${v === st.pm}">${v !== "all" && v !== "none" ? `<span class="pdb-ini sm" style="--pmc:${pmColor(v)}">${esc(ini(v))}</span>` : ""}${esc(l)} <small>${n(v)}</small></button>`).join("");
+}
+
+function kpis() {
+  const J = scoped(), sum = (a, f) => a.reduce((s, j) => s + (f(j) || 0), 0);
+  const on = J.filter((j) => j.g === "onsite"), so = J.filter((j) => j.g === "soon");
+  const val = sum(J, (j) => j.val), bil = sum(J, (j) => j.billed);
+  const att = J.filter((j) => j.alerts.length || j.od), od = sum(J, (j) => j.od);
+  const soonBy = fd(new Date(+pd(D.today) + 30 * DAY));
+  const T = [
+    ["onsite", "On site now", `${on.length} job${on.length === 1 ? "" : "s"}`, `${m$(sum(on, (j) => j.val))} of work on site`, "var(--pdb-on)"],
+    ["soon", "Starting in 30 days", `${so.length} job${so.length === 1 ? "" : "s"}`, `${m$(sum(so, (j) => j.val))} starting by ${soonBy}`, "var(--pdb-soon)"],
+    ["open", "Open contract value", m$(val), `<span class="pdb-mb"><i style="width:${pct(bil, val)}%"></i></span>${m$(bil)} billed · ${m$(val - bil)} left to bill`, "var(--pdb-brand)"],
+    D.can_fin
+      ? ["open2", "Estimated profit", m$(sum(J, (j) => j.profit)), `${val ? Math.round((sum(J, (j) => j.profit) / val) * 100) : 0}% margin on these jobs (estimate cost)`, "#0891b2"]
+      : ["open2", "Open invoices", m$(sum(J, (j) => j.ar)), "billed, not yet paid by the customer", "#0891b2"],
+    ["attn", "Needs attention", `${att.length} job${att.length === 1 ? "" : "s"}`, `${od} steps overdue · ${sum(J, (j) => j.alerts.length)} alerts`, "#e11d48"],
+  ];
+  return T.map(([k, l, v, c, h]) => `<button type="button" class="card pdb-kpi" data-k="${k}" style="--hue:${h}" aria-pressed="${st.kf === k}">
+    <span class="k">${l}</span><span class="v${k === "attn" && att.length ? " bad" : ""}">${v}</span><span class="c">${c}</span></button>`).join("");
+}
+
+function timeline() {
+  const J = filtered(), dated = J.filter((j) => j.g !== "nodates");
+  const today = pd(D.today), t0 = new Date(+today - 21 * DAY), t1 = new Date(+today + 126 * DAY);
+  const span = days(t0, t1), X = (d) => pct(days(t0, d), span);
+  let ax = "", gl = "";
+  for (let d = new Date(t0); d <= t1; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+    if (d.getDay() === 1) { gl += `<i class="gl" style="left:${X(d)}%"></i>`; ax += `<span class="w" style="left:${X(d)}%">${d.getDate()}</span>`; }
+    if (d.getDate() === 1 || +d === +t0) ax += `<span class="m" style="left:calc(${X(d)}% + 3px)">${MON[d.getMonth()]}${d.getMonth() === 0 || +d === +t0 ? " " + d.getFullYear() : ""}</span>`;
+  }
+  const tod = `<i class="today" style="left:${X(today)}%"></i>`;
+  let h = `<div class="pdb-tlh"><div class="pdb-tlh-l">Job · PM · value</div><div class="ax">${ax}<i class="today" style="left:${X(today)}%;top:auto;height:8px"><span>Today</span></i></div></div>`;
+  for (const g of ["onsite", "soon", "later"]) {
+    const R = dated.filter((j) => j.g === g).sort((a, b) => (a.s || "").localeCompare(b.s || ""));
+    if (!R.length) continue;
+    h += `<div class="pdb-tg" style="--hue:${G[g][1]}"><div><i class="sw"></i>${G[g][0]} <span class="n">${R.length} · ${m$(R.reduce((s, j) => s + j.val, 0))}</span></div><div class="trk">${tod}</div></div>`;
+    for (const j of R) {
+      const [c1, c2] = hue(j);
+      let lab = 0;
+      const bars = j.ranges.map((r) => {
+        const a = pd(r.s), b = new Date(+pd(r.e) + DAY * (1 + (r.ov || 0)));
+        if (b < t0 || a > t1) return "";
+        const l = X(a < t0 ? t0 : a), w = Math.max(0.6, X(b > t1 ? t1 : b) - l);
+        const tip = `${j.name}|${r.pk || "Dates"}: ${fd(r.s)} – ${fd(r.e)}${r.ov ? ` + ${r.ov} overage days` : ""}|${m$(j.val)} · ${Math.round(pct(j.billed, j.val))}% billed`;
+        return `<span class="bar${a < t0 ? " cl" : ""}${b > t1 ? " cr" : ""}" style="left:${l}%;width:${w}%;--hue:${c1};--hue2:${c2}" data-tip="${esc(tip)}">${w > 9 && !lab++ ? esc(m$(j.val)) : ""}<span class="bf"><i style="width:${pct(j.billed, j.val)}%"></i></span></span>`;
+      }).join("");
+      const pm = j.pms[0];
+      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b><span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
+    }
+  }
+  if (!dated.length) h += `<div class="pdb-empty">No dated jobs for this filter.</div>`;
+  return h;
+}
+
+function undated() {
+  const nd = filtered().filter((j) => j.g === "nodates");
+  if (!nd.length) return "";
+  return `<div class="pdb-hd" style="margin:12px 0 0"><h2 style="font-size:13.5px">Won, no dates yet</h2><span class="pdb-sub">${nd.length} job${nd.length === 1 ? "" : "s"} · ${m$(nd.reduce((s, j) => s + j.val, 0))}: dates are set in Project Setup or Schedule2</span></div>
+    <div class="pdb-nod">${nd.sort((a, b) => b.val - a.val).map((j) => `<button type="button" data-j="${esc(j.id)}">${esc(j.name)} · <b>${m$(j.val)}</b></button>`).join("")}</div>`;
+}
+
+function attItems() {
+  const it = [];
+  for (const j of filtered()) {
+    for (const a of j.alerts) it.push({ j, sev: a.sev, t: a.text, w: a.sev === "bad" ? 5 : 3 });
+    if (j.next && ["overdue", "due_today"].includes(j.next.state) && j.next.who !== "office")
+      it.push({ j, sev: j.next.state === "overdue" ? "warn" : "info", t: `${j.next.state === "overdue" ? "Overdue" : "Due today"}: ${j.next.label}`, w: 2, step: 1 });
+    if (j.today && j.today.daily === "missing") it.push({ j, sev: "bad", t: "No Daily Update from the crew today", w: 4 });
+  }
+  return it.sort((a, b) => b.w - a.w || b.j.att - a.j.att);
+}
+function attention() {
+  const it = attItems();
+  return it.length ? it.slice(0, 50).map((x) => `<button type="button" class="pdb-ai" data-j="${esc(x.j.id)}"><span class="ic pdb-${x.sev === "bad" ? "bad" : x.sev === "warn" ? "warn" : "info"}">${x.sev === "bad" ? "!" : x.step ? "→" : "i"}</span><span class="t">${esc(x.t)}</span><span class="j">${esc(x.j.name)}${x.j.pms[0] ? " · " + esc(x.j.pms[0]) : ""}</span></button>`).join("")
+    : `<p class="pdb-sub">Nothing needs attention for this filter.</p>`;
+}
+
+function charts() {
+  let h = "";
+  if (D.company) {
+    const c = D.company, mo = [...new Set([...c.invoiced, ...c.won].map((r) => r.ym))].sort().slice(-13);
+    const g = (a, ym) => (a.find((r) => r.ym === ym) || {}).amt || 0, mx = Math.max(1, ...mo.map((m) => Math.max(g(c.invoiced, m), g(c.won, m))));
+    const lab = (ym) => { const [y, m] = ym.split("-"); return MON[m - 1] + (m === "01" ? " " + y.slice(2) : ""); };
+    const cur = D.today.slice(0, 7);
+    h += `<div class="card pdb-c"><div class="pdb-hd"><h2>Invoiced and won, by month</h2><span class="pdb-r pdb-leg"><span><i style="background:var(--pdb-on)"></i>Invoiced</span><span><i style="background:var(--pdb-later)"></i>Won (estimates accepted)</span></span></div>
+      <div class="pdb-cols">${mo.map((m) => `<div class="col" data-tip="${esc(`${lab(m)}${m === cur ? " (to date)" : ""}|Invoiced ${m$(g(c.invoiced, m))}|Won ${m$(g(c.won, m))}`)}"><i style="height:${pct(g(c.invoiced, m), mx)}%;background:var(--pdb-on)${m === cur ? ";opacity:.5" : ""}"></i><i style="height:${pct(g(c.won, m), mx)}%;background:var(--pdb-later)${m === cur ? ";opacity:.5" : ""}"></i></div>`).join("")}</div>
+      <div class="pdb-xl">${mo.map((m) => `<span>${lab(m)}</span>`).join("")}</div>
+      <p class="pdb-sub" style="margin:8px 0 0">All of OPI from QuickBooks (the PM filter doesn't apply here). Open invoices ${m$(c.open_ar)}.</p></div>`;
+  }
+  const rows = activePms().map((p) => { const J = D.jobs.filter((j) => j.pms.includes(p)); return { p, J, v: J.reduce((s, j) => s + j.val, 0) }; }).sort((a, b) => b.v - a.v);
+  const mv = Math.max(1, ...rows.map((r) => r.v));
+  h += `<div class="card pdb-c"><div class="pdb-hd"><h2>Work on each PM's plate</h2><span class="pdb-sub">open contract value; click to filter</span></div><div class="pdb-hb">${rows.map((r) => `<button type="button" data-pm="${esc(r.p)}" class="${st.pm === r.p ? "sel" : ""}"><span class="nm">${esc(r.p)}</span><span class="tk" style="width:${Math.max(4, pct(r.v, mv))}%">${ORDER.map((k) => { const v = r.J.filter((j) => j.g === k).reduce((s, j) => s + j.val, 0); return v ? `<i style="width:${pct(v, r.v)}%;background:${G[k][1]}" data-tip="${esc(`${r.p}|${G[k][0]}: ${m$(v)}`)}"></i>` : ""; }).join("")}</span><span class="vv">${m$(r.v)}</span></button>`).join("")}</div>
+    <div class="pdb-leg" style="margin-top:8px">${ORDER.map((k) => `<span><i style="background:${G[k][1]}"></i>${G[k][0].replace("Starting in the next", "Next")}</span>`).join("")}</div></div>`;
+  const cpm = {}, cnt = {};
+  for (const j of scoped()) for (const [d, v] of Object.entries(j.cp || {})) { cpm[d] = (cpm[d] || 0) + v; cnt[d] = (cnt[d] || 0) + 1; }
+  const cp = Object.entries(cpm).filter(([, v]) => v >= 1000).sort(), cm = Math.max(1, ...cp.map(([, v]) => v));
+  h += `<div class="card pdb-c"><div class="pdb-hd"><h2>Crew pay coming up</h2><span class="pdb-sub">from the app's pay schedules</span></div>
+    ${cp.length ? `<div class="pdb-cols">${cp.map(([d, v]) => `<div class="col" data-tip="${esc(`Friday ${fd(d)}|${m$(v)} across ${cnt[d]} job${cnt[d] === 1 ? "" : "s"}`)}"><i style="height:${pct(v, cm)}%;background:var(--pdb-fin);width:60%;max-width:34px"></i></div>`).join("")}</div>
+    <div class="pdb-xl">${cp.map(([d]) => `<span>${fd(d)}</span>`).join("")}</div>
+    <p class="pdb-sub" style="margin:8px 0 0">Planned, not yet paid: ${m$(cp.reduce((s, [, v]) => s + v, 0))} over the next 10 weeks${st.pm !== "all" ? " for this filter" : ""}.</p>` : `<p class="pdb-sub">No crew pay planned for this filter.</p>`}</div>`;
+  return h;
+}
+
+function refreshDash() {
+  const set = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
+  set("pdbPm", pmChips()); set("pdbKpis", kpis()); set("pdbTl", timeline()); set("pdbNod", undated());
+  set("pdbAtt", attention()); set("pdbCharts", charts());
+  const n = filtered().filter((j) => j.g !== "nodates").length, a = attItems().length;
+  set("pdbTlSub", `${n} dated job${n === 1 ? "" : "s"}, 3 weeks back to 4 months ahead. The white line in a bar is how much is billed.`);
+  set("pdbAttSub", a ? `${a} item${a === 1 ? "" : "s"}, worst first` : "");
+}
+
+// ── working mode ────────────────────────────────────────────────────────────
+const railJobs = () => filtered().slice().sort((a, b) => ORDER.indexOf(a.g) - ORDER.indexOf(b.g) || ((b.alerts.length + b.od > 0) - (a.alerts.length + a.od > 0)) || (a.s || "9").localeCompare(b.s || "9"));
+
+function railHtml(id) {
+  let h = `<a class="pdb-back" href="#/pm">← Dashboard</a>`, lg = "";
+  const R = railJobs();
+  for (const j of R) {
+    if (j.g !== lg) { h += `<div class="pdb-rg">${G[j.g][0]}</div>`; lg = j.g; }
+    const n = j.alerts.length + (j.next && j.next.state === "overdue" && j.next.who !== "office" ? 1 : 0);
+    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${esc(sn(j.name))}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
+  }
+  if (!R.length) h += `<div class="pdb-rg">No jobs in this filter</div>`;
+  return h;
+}
+
+function meter(k, v, sm, p, col, c) {
+  return `<div class="card pdb-c pdb-mt"><div class="k">${k}</div><div class="v">${v} <small>${sm}</small></div><div class="pdb-pb"><i style="width:${p}%;background:${col}"></i></div><div class="c">${c}</div></div>`;
+}
+
+function headHtml(j, id) {
+  if (!j) {
+    return `<div class="card pdb-c pdb-jh" style="--hue:var(--pdb-nod)"><div><h2 id="pdbJobName">Project ${esc(id)}</h2>
+      <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div></div></div>`;
+  }
+  const R = railJobs(), ix = R.findIndex((x) => x.id === id), pv = R[ix - 1], nx = ix >= 0 ? R[ix + 1] : null;
+  const [c1, c2] = hue(j), s0 = pd(j.s), e0 = pd(j.fin || j.e), today = pd(D.today);
+  const cd = j.cd || {}, pl = cd.pl || j.wd || 0;
+  const dcol = cd.q && cd.u > cd.q ? "var(--pdb-badc)" : cd.q && cd.u >= 0.9 * cd.q ? "var(--pdb-warnc)" : "var(--pdb-on)";
+  const spr = j.sp.b ? j.sp.k / j.sp.b : 0, spc = spr > 1 ? "var(--pdb-badc)" : spr > 0.8 ? "var(--pdb-warnc)" : "var(--pdb-brand)";
+  let jt = "";
+  if (j.ranges.length) {
+    const a = pd(j.ranges[0].s), b = new Date(Math.max(...j.ranges.map((r) => +pd(r.e) + DAY * (1 + (r.ov || 0)))));
+    const lo = new Date(Math.min(+a, +today) - 3 * DAY), hi = new Date(Math.max(+b, +today) + 3 * DAY), sp = days(lo, hi), X = (d) => pct(days(lo, d), sp);
+    jt = `<div class="pdb-jt" style="height:${16 + j.ranges.length * 28}px">${j.ranges.map((r, i) => { const x = pd(r.s), y = new Date(+pd(r.e) + DAY * (1 + (r.ov || 0))); const l = X(x), w = Math.max(1, X(y) - X(x)), txt = esc(`${r.pk || ""} ${fd(r.s)} – ${fd(r.e)}${r.ov ? ` +${r.ov} overage` : ""}`);
+      const lab = w > 22 ? "" : l + w / 2 > 55 ? `<span class="pdb-jl" style="top:${16 + i * 28}px;right:calc(${100 - l}% + 6px)">${txt}</span>` : `<span class="pdb-jl" style="top:${16 + i * 28}px;left:calc(${l + w}% + 6px)">${txt}</span>`;
+      return `<span class="bar" style="top:${16 + i * 28}px;left:${l}%;width:${w}%;--hue:${c1};--hue2:${c2}" data-tip="${esc(`${r.pk || "Dates"}|${fd(r.s)} – ${fd(r.e)}${r.ov ? ` + ${r.ov} overage days` : ""}`)}">${w > 22 ? txt : ""}</span>${lab}`; }).join("")}<i class="today" style="left:${X(today)}%"><span>Today</span></i></div>`;
+  }
+  const stageChip = j.stage === "finishing" ? chip("Finishing", "warn") : chip(G[j.g][0], j.g === "onsite" ? "good" : j.g === "soon" ? "info" : "q");
+  return `<div class="card pdb-c pdb-jh" style="--hue:${c1}">
+      <div class="min-w-0"><h2 id="pdbJobName">${esc(j.name)}</h2>
+        <div class="meta">${esc(j.cust)} · PM ${esc(j.pms.join(", ") || "not set")} · ${s0 ? `${fd(s0)} – ${fd(e0)}${j.wd ? ` (${j.wd} work days)` : ""}` : "no dates yet"} · ${j.crews.length ? esc(j.crews.join(", ")) : "no crew yet"}</div>
+        <div class="pdb-chiprow">${stageChip}${j.setup ? chip(`Setup not finished: ${j.setup}`, "warn") : ""}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
+      <div class="pdb-nav">
+        <a class="pd-btn${pv ? "" : " off"}" ${pv ? `href="#/pm/project/${encodeURIComponent(pv.id)}"` : 'aria-disabled="true"'} title="Previous job (Alt+↑)">‹ Prev</a>
+        <a class="pd-btn${nx ? "" : " off"}" ${nx ? `href="#/pm/project/${encodeURIComponent(nx.id)}"` : 'aria-disabled="true"'} title="Next job (Alt+↓)">Next ›</a></div>
+    </div>
+    <div class="pdb-meters">
+      ${meter("Crew-days", cd.u || 0, `of ${pl || "?"} planned${cd.q ? ` · ${cd.q} quoted` : ""}`, pct(cd.u, cd.q || pl), dcol, esc(cd.src || ""))}
+      ${meter("Billed", m$(j.billed), `of ${m$(j.val)}`, pct(j.billed, j.val), "var(--pdb-brand)", `${m$(j.ar)} open with the customer`)}
+      ${meter("Spend vs budget", m$(j.sp.k), `of ${m$(j.sp.b)}`, pct(j.sp.k, j.sp.b), spc, "QuickBooks costs on this job vs the estimate's budget")}
+      ${meter("Steps", j.done, `of ${j.total} done`, pct(j.done, j.total), "var(--pdb-soon)", `${j.od} overdue${j.dt ? ` · ${j.dt} due today` : ""}`)}
+    </div>
+    ${jt ? `<div class="card pdb-c"><div class="pdb-hd" style="margin-bottom:0"><h2>Dates</h2><span class="pdb-sub">${j.ranges.length} range${j.ranges.length > 1 ? "s" : ""}; date changes go to the office for review</span></div>${jt}</div>` : ""}`;
+}
+
+function sideHtml(j) {
+  if (!j) return "";
+  const lines = j.sp.lines.length ? j.sp.lines.map((b) => {
+    const p = b.bud ? b.sp / b.bud : 0, c = p > 1 ? "var(--pdb-badc)" : p > 0.8 ? "var(--pdb-warnc)" : "var(--pdb-brand)";
+    return `<div class="pdb-bl"><span>${esc(b.b)}</span><span class="tabular-nums">${m$(b.sp)} / ${m$(b.bud)}</span><div class="pdb-pb"><i style="width:${pct(b.sp, b.bud)}%;background:${c}"></i></div></div>`;
+  }).join("") : `<p class="pdb-sub">No budget lines yet.</p>`;
+  const td = j.today || {};
+  const today = j.g === "onsite" ? `<div class="card pdb-c"><div class="pdb-hd"><h2>Today</h2></div><div class="pdb-chiprow">
+      ${td.work_day ? (td.daily === "in" ? chip("Daily Update in", "good") : td.daily === "missing" ? chip("No Daily Update yet", "bad") : chip("Daily Update due", "q")) : chip("Not a work day", "q")}
+      ${td.to_confirm ? chip(`${td.to_confirm} crew-days to confirm`, "warn") : ""}${td.to_review ? chip(`${td.to_review} crew forms to review`, "warn") : ""}
+      ${td.receipts ? chip(`${td.receipts} receipts since yesterday`, "info") : ""}</div></div>` : "";
+  return `${today}
+    <div class="card pdb-c"><div class="pdb-hd"><h2>Budget by line</h2><span class="pdb-sub">estimate vs QuickBooks</span></div>${lines}</div>
+    <div class="card pdb-c"><div class="pdb-hd"><h2>Elsewhere in the app</h2></div><div class="pdb-links">
+      <a class="pd-btn" href="#/setup?job=${encodeURIComponent(j.id)}">Project Setup</a>
+      <a class="pd-btn" href="#/crew-payments?job=${encodeURIComponent(j.id)}">Crew pay</a>
+      <a class="pd-btn" href="#/schedule2">Schedule2</a>
+      <a class="pd-btn" href="#/entity/${encodeURIComponent(j.id)}">Project record</a></div></div>`;
+}
+
+function workHtml(id) {
+  const j = D.jobs.find((x) => x.id === id);
+  return `<div class="pdb-work">
+    <nav class="pdb-rail" id="pdbRail" aria-label="Jobs">${railHtml(id)}</nav>
+    <div class="pdb-ws">
+      <div id="pdbHead" class="pdb-ws">${headHtml(j, id)}</div>
+      <div class="pdb-wcols${j ? "" : " one"}"><div id="pdbTabs"></div><div class="pdb-side" id="pdbSide">${sideHtml(j)}</div></div>
+    </div></div>`;
+}
+
+// ── events ──────────────────────────────────────────────────────────────────
+let pageAc = null;
+function wire(routeFn, mode, id) {
+  pageAc?.abort();
+  pageAc = new AbortController();
+  const sig = { signal: pageAc.signal };
+  const root = document.getElementById("pdb");
+  if (!root) return;
+  window.addEventListener("hashchange", () => { if (!location.hash.startsWith("#/pm")) pageAc?.abort(); }, sig);
+
+  let tip = document.getElementById("pdbTip");
+  if (!tip) { tip = document.createElement("div"); tip.id = "pdbTip"; tip.className = "pdb-tip"; document.body.appendChild(tip); }
+  tip.style.display = "none";
+  pageAc.signal.addEventListener("abort", () => tip.remove());
+  root.addEventListener("mousemove", (e) => {
+    const t = e.target.closest("[data-tip]");
+    if (!t) { tip.style.display = "none"; return; }
+    const p = t.dataset.tip.split("|");
+    tip.innerHTML = `<b>${esc(p[0])}</b>` + p.slice(1).map((x) => "<br>" + esc(x)).join("");
+    tip.style.display = "block";
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + "px";
+    tip.style.top = (e.clientY + h + 20 > innerHeight ? e.clientY - h - 10 : e.clientY + 14) + "px";
+  }, sig);
+  root.addEventListener("mouseleave", () => { tip.style.display = "none"; }, sig);
+
+  if (mode === "dash") {
+    refreshDash();
+    root.addEventListener("click", (e) => {
+      const t = e.target.closest("[data-j],[data-pm],[data-k]");
+      if (!t || !root.contains(t)) return;
+      if (t.dataset.j) { location.hash = `#/pm/project/${encodeURIComponent(t.dataset.j)}`; return; }
+      if (t.dataset.pm != null) { st.pm = st.pm === t.dataset.pm && t.closest(".pdb-hb") ? "all" : t.dataset.pm; save(); refreshDash(); mountQueues(); return; }
+      if (t.dataset.k) { st.kf = st.kf === t.dataset.k ? null : t.dataset.k; refreshDash(); }
+    }, sig);
+    root.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.classList.contains("pdb-tr")) location.hash = `#/pm/project/${encodeURIComponent(e.target.dataset.j)}`; }, sig);
+    let qt;
+    document.getElementById("pdbQ")?.addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); save(); refreshDash(); }, 200); }, sig);
+    document.getElementById("pdbRefresh")?.addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { await load(true); refreshDash(); } finally { e.target.disabled = false; }
+    }, sig);
+    const mountQueues = () => {
+      mountFormsQueue(document.getElementById("pdbForms"), !(D.me && st.pm === D.me), () => {});
+      mountMyWork(document.getElementById("pdbMyWork"), D.me && st.pm === D.me ? D.me : null);
+    };
+    mountQueues();
+    return;
+  }
+
+  // working mode
+  const host = document.getElementById("pdbTabs");
+  const changed = async () => {
+    try {
+      await load(true);
+      const j = D.jobs.find((x) => x.id === id);
+      const rail = document.getElementById("pdbRail"), head = document.getElementById("pdbHead"), side = document.getElementById("pdbSide");
+      if (rail) rail.innerHTML = railHtml(id);
+      if (head) head.innerHTML = headHtml(j, id);
+      if (side) side.innerHTML = sideHtml(j);
+    } catch (_) { /* the tabs already show the change */ }
+  };
+  if (host) mountPmJobTabs(host, id, { onChange: changed });
+  document.getElementById("pdbRail")?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+  if (!D.jobs.some((x) => x.id === id)) {
+    api(`/pm/project/${encodeURIComponent(id)}/lifecycle`).then((d) => { const n = document.getElementById("pdbJobName"); if (n && d?.job?.name) n.textContent = d.job.name; }).catch(() => {});
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    if (e.key === "Escape" && ![...document.querySelectorAll("[aria-modal=true], .fixed.inset-0")].some((m) => m.offsetParent || m.getClientRects().length)) { location.hash = "#/pm"; return; }
+    if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      const R = railJobs(), i = R.findIndex((x) => x.id === id), n = R[i + (e.key === "ArrowDown" ? 1 : -1)];
+      if (n) { e.preventDefault(); location.hash = `#/pm/project/${encodeURIComponent(n.id)}`; }
+    }
+  }, sig);
+}

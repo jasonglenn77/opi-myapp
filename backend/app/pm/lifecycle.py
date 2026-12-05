@@ -871,6 +871,8 @@ def set_step(eid: str, body: StepIn, user=Depends(require_capability(PAGE_PM_POR
     record_audit(user, "pm.lifecycle_step", "project", eid, STEP_BY_KEY[body.key]["label"],
                  {"key": body.key, "state": body.state, "note": note,
                   "was": ({"done": bool(old["done"]), "not_needed": bool(old["not_needed"])} if old else None)})
+    from app.pm.dashboard import bust
+    bust()
     return {"ok": True}
 
 

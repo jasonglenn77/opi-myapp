@@ -150,13 +150,15 @@ export const TOURS = {
     ],
   },
   "#/pm": {
-    title: "PM Portal",
+    title: "Projects dashboard",
     steps: [
-      { title: "PM Portal", body: "The project managers' own page: their jobs, what needs doing on them, crew form submissions to review, receipts, and the crew's view of each job." },
-      { el: "#pmMyWork", title: "My work", body: "Your jobs in setup or closeout, past-due dates and problems, in one list.", optional: true },
-      { el: "#pmFormsQueue", title: "Crew forms to review", body: "Kickoff, daily and completion forms the crews sent from the crew portal. Open one to review it." },
-      { el: "#pmSearch", title: "Find a job", body: "Search your jobs; the status filter and All projects switch widen the list." },
-      { el: "#pmSections", title: "Your jobs", body: "Click a job for its overview, forms, kickoff, documents, crew passcodes and receipts." },
+      { title: "Projects dashboard", body: "Every open job in one place: what's on site, what's starting soon, what it's worth and what needs a hand. Executives see the whole business; a PM starts on their own jobs." },
+      { el: "#pdbPm", title: "Filter by PM", body: "Pick a PM, or All PMs. PMs start on My projects and can look at anyone else's jobs here." },
+      { el: "#pdbKpis", title: "The numbers", body: "On site now, starting in 30 days, open contract value (billed and left to bill), and jobs that need attention. Click a tile to filter the page to it." },
+      { el: "#pdbTl", title: "Timeline", body: "Each dated job, coloured by stage, with its value on the bar. The white line inside a bar is how much has been billed. Click a job to work on it." },
+      { el: "#pdbAtt", title: "Needs attention", body: "Budget lines over, crew-days past the quote, overdue steps and missing daily updates, worst first. Click one to open the job." },
+      { el: "#pdbCharts", title: "Charts", body: "Invoiced and won by month (Financials access), the work on each PM's plate (click a PM to filter), and the crew pay coming up." },
+      { title: "Working on a job", body: "A job opens with the other jobs listed on the left, so you can move between them. Its steps show one stage at a time with the next one open; Work days, Checklists, Forms, Money, Documents, Contacts and Crew are the other tabs. Esc or Dashboard goes back; Alt+↑/↓ moves between jobs." },
     ],
   },
   "#/tracker": {

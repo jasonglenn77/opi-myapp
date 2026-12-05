@@ -52,88 +52,6 @@ export function spendMeter(sp) {
     `$${Math.round(sp.known).toLocaleString()} of the $${Math.round(sp.budget).toLocaleString()} cost budget, counting receipts and card entries still waiting on QuickBooks`);
 }
 
-export function todayChips(td, deadline = 19) {
-  if (!td) return "";
-  const out = [];
-  if (td.work_day) {
-    if (td.daily === "in") out.push(`<span class="pm-chip pm-chip-ok">Daily in</span>`);
-    else if (td.daily === "photos") out.push(`<span class="pm-chip pm-chip-ok" title="Photos or drawings came in today; no Daily Update form">Photos in</span>`);
-    else if (td.daily === "missing") out.push(`<span class="pm-chip pm-chip-flag" title="No Daily Update by ${deadline > 12 ? deadline - 12 : deadline} PM">Daily missing</span>`);
-    else out.push(`<span class="pm-chip pm-chip-muted" title="The crew's Daily Update is due by ${deadline > 12 ? deadline - 12 : deadline} PM">Daily due</span>`);
-    if (td.customer_update === "due") out.push(`<span class="pm-chip pm-chip-review">Customer update</span>`);
-  }
-  if (td.to_confirm) out.push(`<span class="pm-chip pm-chip-review" title="Past crew-days not confirmed as worked or not worked">${td.to_confirm} day${td.to_confirm === 1 ? "" : "s"} to confirm</span>`);
-  if (td.receipts) out.push(`<span class="pm-chip pm-chip-lane-crew">${td.receipts} receipt${td.receipts === 1 ? "" : "s"}</span>`);
-  if (td.flags) out.push(`<span class="pm-chip pm-chip-flag">⚑ ${td.flags}</span>`);
-  if (td.to_review) out.push(`<span class="pm-chip pm-chip-review">${td.to_review} to review</span>`);
-  return out.join(" ");
-}
-
-// ── PM home board ───────────────────────────────────────────────────────────
-export function todayStripHtml(s, nowHour, deadline) {
-  const tile = (key, label, n, cap, bad) => `
-    <button type="button" class="pmb-tile ${n ? "" : "zero"}" data-focus="${key}">
-      <div class="pmb-tile-l">${label}</div>
-      <div class="pmb-tile-n ${bad && n ? "bad" : ""}">${n}</div>
-      <div class="pmb-tile-c">${cap}</div>
-    </button>`;
-  const late = nowHour >= deadline;
-  return `<div class="pmb-tiles">
-    ${tile("overdue", "Steps overdue", s.overdue, "lifecycle steps past due", true)}
-    ${tile("due_today", "Due today", s.due_today, "steps due today", false)}
-    ${tile("daily", late ? "Daily updates missing" : "Daily updates", late ? s.daily_missing : s.updates_due, late ? "no crew update by the deadline" : "jobs working today", late)}
-    ${tile("confirm", "Days to confirm", s.to_confirm || 0, "crew-days worked or not", false)}
-    ${tile("updates", "Customer updates", s.updates_due, "to send today", false)}
-    ${tile("notready", "Setup not finished", s.not_ready || 0, "the office is still setting up", false)}
-    ${tile("review", "To review", s.to_review, `crew forms${s.flags ? ` · ⚑ ${s.flags} red flag${s.flags === 1 ? "" : "s"}` : ""}`, s.flags > 0)}
-    ${tile("alerts", "Alerts", s.alerts, "days, spend or completion", true)}
-  </div>`;
-}
-
-export function focusMatch(j, focus) {
-  switch (focus) {
-    case "overdue": return j.overdue > 0;
-    case "due_today": return j.due_today > 0;
-    case "daily": return j.today && j.today.work_day;
-    case "updates": return j.today && j.today.customer_update === "due";
-    case "review": return j.today && j.today.to_review > 0;
-    case "alerts": return (j.alerts || []).length > 0;
-    case "confirm": return j.today && j.today.to_confirm > 0;
-    case "notready": return !!j.setup_open;
-    default: return true;
-  }
-}
-
-export function boardRowsHtml(jobs, { scope, today, deadline, holdPill = () => "", statusBadge = () => "" }) {
-  if (!jobs.length) return `<div class="px-4 py-8 text-center text-sm text-black/45">No jobs match.</div>`;
-  const head = `<div class="pmb-row pmb-head"><span>Job</span><span>Stage · next step</span><span>Crew-days used / quoted</span><span>Spend / budget</span><span>Today</span></div>`;
-  return head + jobs.map((j) => {
-    const nx = j.next;
-    const dates = j.start_date ? `${md(j.start_date)} → ${md(j.finish || j.end_date)}` : "Dates TBD";
-    const alerts = (j.alerts || []).map((a) => chip(a.text, a.sev === "bad" ? C.bad : C.warn)).join(" ");
-    return `<a class="pmb-row" href="#/pm/project/${encodeURIComponent(j.qbo_id)}">
-      <div class="pmb-job min-w-0">
-        <div class="text-sm font-bold text-ink-900 truncate">${esc(j.name || "(unnamed)")}</div>
-        <div class="text-[11px] text-black/50 truncate">${esc(j.customer || "")} · ${esc(dates)}${j.work_days ? ` · ${j.work_days} work days` : ""}</div>
-        <div class="mt-1 flex items-center gap-1.5 flex-wrap">${statusBadge(j.status)}${holdPill(j.qbo_id)}${j.short ? chip("Short job", C.quiet, "5 work days or fewer: the optional steps are marked optional") : ""}
-          ${j.leads_due ? `<span class="pm-chip pm-chip-flag">Pick crew lead</span>` : ""}
-          ${j.setup_open ? `<span class="pm-chip pm-chip-review" title="${esc(j.setup_open)}">Setup not finished</span>` : j.needs_review ? `<span class="pm-chip pm-chip-review" title="The office is re-checking part of the setup after a change">Office re-checking</span>` : ""}
-          ${scope === "all" && j.pm_names ? `<span class="text-[10px] text-black/40 truncate">PM: ${esc(j.pm_names)}</span>` : ""}</div>
-      </div>
-      <div class="pmb-next min-w-0">
-        <div class="flex items-center gap-1.5">${stageChip(j.stage)}<span class="text-[11px] text-black/45 tabular-nums">${j.steps_done}/${j.steps_total} steps</span></div>
-        ${nx ? `<div class="text-xs font-semibold text-ink-900 mt-1 line-clamp-2">${esc(nx.label)}</div>
-                <div class="text-[11px] ${nx.state === "overdue" ? "text-rose-700 font-bold" : nx.state === "due_today" ? "text-amber-700 font-bold" : "text-black/50"}">${esc(dueText(nx, today))}</div>`
-             : `<div class="text-[11px] text-black/45 mt-1">Nothing due</div>`}
-      </div>
-      ${daysMeter(j.crew_days)}
-      ${spendMeter(j.spend)}
-      <div class="pmb-today">${todayChips(j.today, deadline) || `<span class="pmb-dash text-[11px] text-black/35">—</span>`}</div>
-      ${alerts ? `<div class="pmb-alerts">${alerts}</div>` : ""}
-    </a>`;
-  }).join("");
-}
-
 // ── Lifecycle tab ───────────────────────────────────────────────────────────
 const STATE_CHIP = {
   done: ["Done", C.good], not_needed: ["Not needed", C.quiet], optional: ["Optional", C.quiet],
@@ -141,7 +59,13 @@ const STATE_CHIP = {
   due_today: ["Due today", C.warn], due_soon: ["Due soon", C.info], later: ["Later", C.quiet],
 };
 
-export async function mountPmLifecycle(container, qboId, switchTab) {
+// opts.stepper (Projects dashboard working mode): one stage at a time behind
+// stage tabs, no summary (the working view's header has the meters).
+const _stageSel = new Map();   // qboId -> selected stage key (stepper mode)
+export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
+  // reload() mounts into the same container: drop the previous mount's click handler
+  container._pmlAc?.abort();
+  const ac = container._pmlAc = new AbortController();
   container.innerHTML = `<div class="p-5 text-sm text-black/40">Loading the job's lifecycle…</div>`;
   let d, ov = null, cl = null;
   const q = encodeURIComponent(qboId);
@@ -155,7 +79,7 @@ export async function mountPmLifecycle(container, qboId, switchTab) {
     ]);
   }
   catch (e) { container.innerHTML = `<div class="p-5 text-sm text-red-700">Couldn't load the lifecycle: ${esc(e?.message || String(e))}</div>`; return; }
-  const reload = () => mountPmLifecycle(container, qboId, switchTab);
+  const reload = () => mountPmLifecycle(container, qboId, switchTab, opts);
   const j = d.job, today = d.today_date;
 
   const actions = (s) => {
@@ -224,7 +148,27 @@ export async function mountPmLifecycle(container, qboId, switchTab) {
   };
 
   const msgs = d.messages || [];
-  const stageHtml = d.stages.map((st) => {
+  const counts = (st) => {
+    const counted = st.steps.filter((s) => !["optional", "not_recorded"].includes(s.state));
+    return [counted.filter((s) => ["done", "not_needed"].includes(s.state)).length, counted.length];
+  };
+  const due = (s) => ["overdue", "due_today", "due_soon"].includes(s.state);
+  let sel = _stageSel.get(qboId);
+  if (opts.stepper && !sel) {
+    const pick = d.stages.find((st) => st.steps.some((s) => due(s) && s.who === "pm")) || d.stages.find((st) => st.steps.some(due))
+      || d.stages.find((st) => st.steps.some((s) => !["done", "not_needed", "optional", "not_recorded"].includes(s.state))) || d.stages[0];
+    sel = pick ? pick.key : "messages";
+  }
+  const stageTabsHtml = () => `<div class="pml-stagetabs" role="tablist">${d.stages.map((st) => {
+      const [dn, tot] = counts(st), late = st.steps.some((s) => s.state === "overdue");
+      return `<button type="button" role="tab" class="pml-stab${st.key === sel ? " on" : ""}" data-stg="${st.key}" aria-selected="${st.key === sel}">
+        <b>${esc(st.label)}</b><small>${tot ? `${dn} of ${tot}` : "—"}${late ? ` · <span class="late">overdue</span>` : ""}</small>
+        <span class="pml-sbar"><i style="width:${tot ? Math.round(dn / tot * 100) : 0}%;background:${late ? "#e11d48" : "#059669"}"></i></span></button>`;
+    }).join("")}
+    <button type="button" role="tab" class="pml-stab${sel === "messages" ? " on" : ""}" data-stg="messages" aria-selected="${sel === "messages"}"><b>Emails</b><small>${msgs.length} recorded</small></button>
+    <button type="button" role="tab" class="pml-stab${sel === "changes" ? " on" : ""}" data-stg="changes" aria-selected="${sel === "changes"}"><b>Office changes</b><small>last 60 days</small></button>
+    </div>`;
+  const stageHtml = d.stages.filter((st) => !opts.stepper || st.key === sel).map((st) => {
     const steps = st.steps.map(stepRow).join("");
     const extra = st.key === "daily" ? dailyCard()
       : st.key === "precon" ? review(d.customer_review, "From the customer kickoff checklist", "customer") + review(d.crew_review, "From the crew kickoff checklist", "crew") : "";
@@ -245,7 +189,26 @@ export async function mountPmLifecycle(container, qboId, switchTab) {
   if (d.ready && d.ready.status === "setup") banners.push(`<div class="pml-banner warn"><b>The office hasn't finished Project Setup for this job.</b> ${esc(d.ready.why || "")}. Dates, crews and money may still change; you'll get an alert when they do.</div>`);
   else if (d.ready && d.ready.needs_review) banners.push(`<div class="pml-banner info"><b>The office is re-checking part of the setup</b> after a change. See "Changes from the office" below.</div>`);
 
-  container.innerHTML = `<div class="p-4 sm:p-5">
+  const msgSec = `<section class="pml-stage">
+      <div class="pml-stage-h"><span class="text-sm font-extrabold text-ink-900">Messages</span><span class="text-[11px] text-black/45">emails recorded for this job, newest first</span></div>
+      ${msgs.length ? msgs.map((m) => `<div class="pml-msg">
+          <span class="text-[11px] text-black/45 tabular-nums w-16 shrink-0">${md(m.at)}</span>
+          <div class="min-w-0 flex-1"><div class="text-xs font-semibold text-ink-900 truncate">${esc(m.subject || m.label)}</div>
+            <div class="text-[11px] text-black/50 truncate">${m.status === "sent" ? "Sent" : "Not needed"}${m.to_addr ? ` to ${esc(m.to_addr)}` : ""}${m.note ? ` · ${esc(m.note)}` : ""}${m.by_email ? ` · ${esc(m.by_email)}` : ""}</div></div>
+        </div>`).join("") : `<div class="text-xs text-black/45 px-1 py-2">No emails recorded yet. Emails written here are saved to this list and filed to "7 Notes".</div>`}
+    </section>`;
+  const chgSec = `<section class="pml-stage">
+      <div class="pml-stage-h"><span class="text-sm font-extrabold text-ink-900">Changes from the office</span><span class="text-[11px] text-black/45">dates, crews, PM, schedules and setup, last 60 days</span></div>
+      <div data-changes><div class="text-xs text-black/40 px-1 py-2">Loading…</div></div>
+    </section>`;
+  if (opts.stepper) {
+    container.innerHTML = `<div class="p-4 sm:p-5">
+      ${banners.join("")}
+      ${stageTabsHtml()}
+      ${sel === "messages" ? msgSec : sel === "changes" ? chgSec : stageHtml}
+      <details class="pml-jobcard"><summary>Job card: people, crews, travel, equipment and notes</summary>${jobCardsHtml(d, ov && ov.assignment, cl)}</details>
+    </div>`;
+  } else container.innerHTML = `<div class="p-4 sm:p-5">
     ${banners.join("")}
     <div class="pml-summary">
       <div class="min-w-0">
@@ -262,28 +225,19 @@ export async function mountPmLifecycle(container, qboId, switchTab) {
     </div>
     ${jobCardsHtml(d, ov && ov.assignment, cl)}
     ${stageHtml}
-    <section class="pml-stage">
-      <div class="pml-stage-h"><span class="text-sm font-extrabold text-ink-900">Messages</span><span class="text-[11px] text-black/45">emails recorded for this job, newest first</span></div>
-      ${msgs.length ? msgs.map((m) => `<div class="pml-msg">
-          <span class="text-[11px] text-black/45 tabular-nums w-16 shrink-0">${md(m.at)}</span>
-          <div class="min-w-0 flex-1"><div class="text-xs font-semibold text-ink-900 truncate">${esc(m.subject || m.label)}</div>
-            <div class="text-[11px] text-black/50 truncate">${m.status === "sent" ? "Sent" : "Not needed"}${m.to_addr ? ` to ${esc(m.to_addr)}` : ""}${m.note ? ` · ${esc(m.note)}` : ""}${m.by_email ? ` · ${esc(m.by_email)}` : ""}</div></div>
-        </div>`).join("") : `<div class="text-xs text-black/45 px-1 py-2">No emails recorded yet. Emails written here are saved to this list and filed to "7 Notes".</div>`}
-    </section>
-    <section class="pml-stage">
-      <div class="pml-stage-h"><span class="text-sm font-extrabold text-ink-900">Changes from the office</span><span class="text-[11px] text-black/45">dates, crews, PM, schedules and setup, last 60 days</span></div>
-      <div data-changes><div class="text-xs text-black/40 px-1 py-2">Loading…</div></div>
-    </section>
+    ${msgSec}
+    ${chgSec}
   </div>`;
 
   container.addEventListener("click", async (e) => {
     const t = e.target.closest("button");
     if (!t || !container.contains(t)) return;
-    if (t.hasAttribute("data-complete")) { openCompleteModal(qboId, reload); return; }
+    if (t.dataset.stg) { _stageSel.set(qboId, t.dataset.stg); reload(); return; }
+    if (t.hasAttribute("data-complete")) { openCompleteModal(qboId, () => { opts.onChange?.(); reload(); }); return; }
     if (t.hasAttribute("data-reopen")) {
       if (!confirm("Reopen this job? It leaves the office's Closeout and comes back to your board.")) return;
       t.disabled = true;
-      try { await api(`/pm/project/${encodeURIComponent(qboId)}/complete`, { method: "DELETE" }); reload(); }
+      try { await api(`/pm/project/${encodeURIComponent(qboId)}/complete`, { method: "DELETE" }); opts.onChange?.(); reload(); }
       catch (err) { t.disabled = false; alert(err?.message || String(err)); }
       return;
     }
@@ -298,13 +252,14 @@ export async function mountPmLifecycle(container, qboId, switchTab) {
         if (note === null) return;
       }
       t.disabled = true;
-      try { await api(`/pm/project/${encodeURIComponent(qboId)}/step`, { method: "POST", body: JSON.stringify({ key: t.dataset.step, state, note }) }); reload(); }
+      try { await api(`/pm/project/${encodeURIComponent(qboId)}/step`, { method: "POST", body: JSON.stringify({ key: t.dataset.step, state, note }) }); opts.onChange?.(); reload(); }
       catch (err) { t.disabled = false; alert(`Couldn't save: ${err?.message || err}`); }
     }
-  });
+  }, { signal: ac.signal });
 
   // The office's changes (dates, crews, PM, schedules, setup), loaded after the page.
   const ch = container.querySelector("[data-changes]");
+  if (!ch) return;
   try {
     const r = await api(`/pm/project/${encodeURIComponent(qboId)}/changes`);
     ch.innerHTML = r.changes.length ? r.changes.slice(0, 30).map((x) => `<div class="pml-msg">

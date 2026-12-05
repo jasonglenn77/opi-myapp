@@ -26,7 +26,7 @@ import { progressPage } from "./pages/progress.js";
 import { runningPage } from "./pages/running.js";
 import { moneyPage } from "./pages/money.js";
 import { overviewPage } from "./pages/overview.js";
-import { pmPage } from "./pages/pm.js";
+import { projectsDashboardPage } from "./pages/projects-dashboard.js";
 import { customersPage } from "./pages/customers.js";
 import { contactsPage } from "./pages/contacts.js";
 import { pipelinePage } from "./pages/opportunities.js";
@@ -290,8 +290,8 @@ async function routePage() {
   if (hash === "#/settings" || hash.startsWith("#/settings/")) return settingsPage(route);
   if (hash === "#/pm" || hash.startsWith("#/pm/")) {
     const pmMatch = hash.match(/^#\/pm\/project\/(.+)$/);
-    if (pmMatch) return pmPage(route, { projectId: decodeURIComponent(pmMatch[1]) });
-    return pmPage(route, null);
+    if (pmMatch) return projectsDashboardPage(route, { projectId: decodeURIComponent(pmMatch[1]) });
+    return projectsDashboardPage(route, null);
   }
   if (hash.startsWith("#/crew") && !hash.startsWith("#/crew-ops") && !hash.startsWith("#/crew-payments")) {
     const cm = hash.match(/^#\/crew\/child\/([^/]+)(?:\/project\/(.+))?$/);

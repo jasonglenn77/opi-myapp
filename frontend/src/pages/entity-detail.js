@@ -62,14 +62,14 @@ const BACK_LABELS = {
   "#/projects": "All Projects", "#/tracker": "Ashley's Tracker", "#/customers": "Customers",
   "#/pipeline": "Pipeline", "#/schedule": "Schedules", "#/assignment": "Assignments",
   "#/financials": "Financials", "#/cashflow": "Cash Flow",
-  "#/pm": "PM Portal",
+  "#/pm": "Projects Dashboard",
 };
 function resolveBackLink(entityType, entityId) {
   // The page the user actually came from (tracked by the router) wins.
   try {
     const prev = sessionStorage.getItem("opi_prev_route") || "";
     const base = prev.split("?")[0];
-    const label = BACK_LABELS[base] || (base.startsWith("#/pm/") ? "PM Portal" : null);
+    const label = BACK_LABELS[base] || (base.startsWith("#/pm/") ? "Projects Dashboard" : null);
     if (label && !prev.startsWith("#/entity/")) return { hash: prev, label };
   } catch (_) {}
   // Fallback (e.g. after a reload): a hint left by the page that linked here.

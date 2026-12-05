@@ -58,6 +58,7 @@ from app.packages.routes import router as packages_router
 from app.pm.routes import router as pm_router
 from app.pm.contacts import router as pm_contacts_router
 from app.pm.lifecycle import router as pm_lifecycle_router
+from app.pm.dashboard import router as pm_dashboard_router
 from app.pm.workdays import router as pm_workdays_router
 from app.crewauth.routes import router as crewauth_router
 from app.forms.routes import router as forms_router
@@ -124,6 +125,7 @@ app.include_router(packages_router)
 app.include_router(pm_router)
 app.include_router(pm_contacts_router)
 app.include_router(pm_lifecycle_router)
+app.include_router(pm_dashboard_router)
 app.include_router(pm_workdays_router)
 app.include_router(crewauth_router)
 app.include_router(forms_router)

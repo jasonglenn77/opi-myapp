@@ -1,226 +1,34 @@
-// PM Portal (Phase 1) — the project manager's own workspace. Mobile-first:
-// PMs use this on phones in the field.
-//   home    (#/pm)                    My Active / Upcoming projects (scoped to
-//                                     the logged-in user's PM link, expandable
-//                                     to all) + Procedures & Resources pills
-//   detail  (#/pm/project/<qboId>)    compact header + tabs: Lifecycle (stages,
-//                                     job / schedule / money / progress cards),
-//                                     Work days, Checklists, Forms, Money
-//                                     (billing & spend | receipts), Documents,
-//                                     Contacts, Crew.
-// No project profitability anywhere on these pages (crew/PM surface).
+// PM job tabs: the working tabs of one job, mounted by the Projects dashboard's
+// working mode (pages/projects-dashboard.js, #/pm/project/<qboId>): Steps (the
+// lifecycle), Work days, Checklists, Forms, Money (billing & spend | receipts),
+// Documents, Contacts, Crew. Also the crew-form review queue and "My work",
+// shown on the dashboard. (12/5: the old PM board home and detail page were
+// replaced by the dashboard.)
 import { api, hasCapability, getToken } from "../api.js";
-import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
-// 0078: project holds — "On hold until …" pill next to the status.
-import { loadHolds, holdPillHtml } from "../utils/hold.js";
-let _holds = new Map();   // qbo_id -> active hold
-const holdPill = (qboId) => holdPillHtml(_holds.get(String(qboId)));
 import { driveSourceHtml } from "../utils/drive-link.js";
 import { openDocViewer } from "../utils/doc-viewer.js";
 import { createFormRenderer } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs } from "../utils/drawing-markup.js";
 import { mountKickoffPanel } from "./kickoff.js";
-import { mountPmLifecycle, mountPmSchedule, todayStripHtml, boardRowsHtml, focusMatch } from "./pm-lifecycle.js";
+import { mountPmLifecycle, mountPmSchedule } from "./pm-lifecycle.js";
 import { tabs } from "../utils/ui.js";
 
-const ALL_KEY = "opi_pm_all";  // remembered "All projects" toggle
-const FILTER_KEY = "opi_pm_filters"; // remembered search/status/pm filters
-
-function loadFilters() {
-  try { return JSON.parse(sessionStorage.getItem(FILTER_KEY)) || {}; } catch (_) { return {}; }
-}
-function saveFilters(f) {
-  try { sessionStorage.setItem(FILTER_KEY, JSON.stringify(f)); } catch (_) {}
-}
-function applyFilters(items, f) {
-  return (items || []).filter((p) => {
-    if (f.q) {
-      const q = f.q.toLowerCase();
-      if (!(`${p.name || ""} ${p.customer || ""}`.toLowerCase().includes(q))) return false;
-    }
-    if (f.status && p.status !== f.status) return false;
-    if (f.pm && !(String(p.pm_names || "").toLowerCase().includes(f.pm.toLowerCase()))) return false;
-    return true;
-  });
-}
-let _listCache = {};           // {scope: response} — reused for detail headers
-
 const fmtDate = (v) => (v ? String(v).slice(0, 10) : "");
-const STATUS = {
-  needs_attention: { label: "Needs attention", cls: "bg-amber-100 text-amber-800" },
-  pending:         { label: "Pending",         cls: "bg-amber-100 text-amber-800" },
-  not_started:     { label: "Not started",     cls: "bg-violet-100 text-violet-700" },
-  in_progress:     { label: "In progress",     cls: "bg-blue-100 text-blue-700" },
-  on_hold:         { label: "On hold",         cls: "bg-slate-200 text-slate-700" },
-  completed:       { label: "Complete",        cls: "bg-emerald-100 text-emerald-800" },
-  canceled:        { label: "Canceled",        cls: "bg-black/10 text-black/50" },
-};
-const statusBadge = (s) => {
-  const m = STATUS[s] || { label: s || "—", cls: "bg-black/10 text-black/50" };
-  return `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${m.cls}">${escapeHtml(m.label)}</span>`;
-};
-const windowText = (p) => {
-  if (!p.start_date && !p.end_date) return "Dates TBD";
-  return `${fmtDate(p.start_date) || "—"} → ${fmtDate(p.end_date) || "—"}`;
-};
 
-async function loadList(showAll) {
-  const scope = showAll ? "all" : "mine";
-  const [d, hs] = await Promise.all([api(`/pm/projects${showAll ? "?all=1" : ""}`), loadHolds()]);
-  _holds = hs.byEntity;
-  _listCache[scope] = d;
-  return d;
-}
-
-function findProject(qboId) {
-  for (const scope of ["mine", "all"]) {
-    const d = _listCache[scope];
-    if (!d) continue;
-    const hit = [...(d.active || []), ...(d.upcoming || [])]
-      .find((p) => String(p.qbo_id) === String(qboId));
-    if (hit) return hit;
-  }
-  return null;
-}
-
-export async function pmPage(routeFn, params = null) {
-  if (params && params.projectId) return pmProjectDetail(routeFn, params.projectId);
-  return pmHome(routeFn);
-}
-
-// ── PM home: the board (PM Portal v2 Phase 1) ──────────────────────────────
-// Every job's stage, next step, crew-days used vs quoted, spend vs budget and
-// today's chips, sorted by what needs attention (GET /api/pm/board).
-const STAGE_KEY = "opi_pm_stage";
-async function pmHome(routeFn) {
-  let showAll = false;
-  try { showAll = sessionStorage.getItem(ALL_KEY) === "1"; } catch (_) {}
-  mount(routeFn, `<div class="w-full"><div class="text-sm text-white/60">Loading your jobs…</div></div>`);
-
-  let data;
-  try {
-    const [d, hs] = await Promise.all([api(`/pm/board${showAll ? "?all=1" : ""}`), loadHolds()]);
-    _holds = hs.byEntity; data = d;
-    _listCache[d.scope] = { active: d.jobs, upcoming: [], pm: d.pm, scope: d.scope };
-  } catch (e) {
-    mount(routeFn, `<div class="card p-5 text-sm text-red-700">Failed to load your projects: ${escapeHtml(e?.message || String(e))}</div>`);
-    return;
-  }
-
-  const notLinked = !data.pm;
-  const notice = notLinked && data.scope !== "all"
-    ? `<div class="pm-ro-note mb-4">Your login isn't linked to a Project Manager yet, so no projects are listed as yours. Ask the office to link your account on the Users page — or use "All projects" below.</div>`
-    : "";
-  const filters = loadFilters();
-  let stage = "all", focus = null;
-  try { stage = sessionStorage.getItem(STAGE_KEY) || "all"; } catch (_) {}
-  const pmNames = [...new Set((data.jobs || []).flatMap((p) => String(p.pm_names || "").split(",").map((x) => x.trim()).filter(Boolean)))].sort();
-  const nowHour = Number(String(data.now || "0").split(":")[0]);
-
-  const visible = () => {
-    const f = loadFilters();
-    return applyFilters(data.jobs, f).filter((j) => (stage === "all" || j.stage === stage) && focusMatch(j, focus));
-  };
-  const stageTabs = () => tabs([["all", "All", data.jobs.length], ["precon", "Pre-con", data.counts.precon],
-    ["active", "Active", data.counts.active], ["finishing", "Finishing", data.counts.finishing]], stage, "data-stage");
-
-  mount(routeFn, `
-    <div class="w-full">
-      ${data.pm && data.pm.name ? `<div class="text-xs text-white/60 mb-3">Signed in as PM ${escapeHtml(data.pm.name)} · ${escapeHtml(new Date(`${data.today}T00:00:00`).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }))}</div>` : ""}
-      ${notice}
-      <div id="pmToday" class="mb-4">${todayStripHtml(data.summary, nowHour, data.deadline_hour)}</div>
-      <div class="pm-filterbar">
-        <div id="pmStageTabs">${stageTabs()}</div>
-        <input id="pmSearch" type="search" placeholder="Search project or customer…" value="${escapeHtml(filters.q || "")}" class="pm-filter" style="flex:1 1 200px" />
-        ${data.scope === "all" ? `
-        <select id="pmPmFilter" class="pm-filter">
-          <option value="">All PMs</option>
-          ${pmNames.map((n) => `<option value="${escapeHtml(n)}" ${filters.pm === n ? "selected" : ""}>${escapeHtml(n)}</option>`).join("")}
-        </select>` : ""}
-        <button type="button" id="pmAllToggle" class="pm-btn">
-          <span class="inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${data.scope === "all" ? "bg-blue-600 border-blue-600 text-white" : "border-black/30 text-transparent"}"><svg style="width:10px;height:10px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg></span>
-          All projects
-        </button>
-      </div>
-      <div id="pmFocus" class="mb-2"></div>
-      ${data.summary.completed ? `<div class="text-xs text-white/55 mb-2">${data.summary.completed} job${data.summary.completed === 1 ? "" : "s"} you marked complete ${data.summary.completed === 1 ? "is" : "are"} in the office's Closeout.</div>` : ""}
-      <div class="card pmb-card mb-5" id="pmBoard"></div>
-      <div id="pmFormsQueue" class="mb-5"></div>
-      <div id="pmMyWork" class="mb-5"></div>
-    </div>`);
-
-  const render = () => {
-    const host = document.getElementById("pmBoard");
-    if (!host) return;
-    host.innerHTML = boardRowsHtml(visible(), { scope: data.scope, today: data.today, deadline: data.deadline_hour, holdPill, statusBadge });
-    document.querySelectorAll("[data-focus]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-focus") === focus));
-    const fe = document.getElementById("pmFocus");
-    if (fe) fe.innerHTML = focus ? `<span class="text-xs text-white/70">Showing jobs with: <b class="text-white">${escapeHtml(document.querySelector(`[data-focus="${focus}"] .pmb-tile-l`)?.textContent || focus)}</b></span> <button type="button" id="pmFocusClear" class="pd-btn ml-2">Show all</button>` : "";
-    document.getElementById("pmFocusClear")?.addEventListener("click", () => { focus = null; render(); });
-  };
-  render();
-
-  mountFormsQueue(document.getElementById("pmFormsQueue"), data.scope === "all", () => {});
-  mountMyWork(document.getElementById("pmMyWork"), data.pm && data.pm.name);
-
-  document.getElementById("pmToday")?.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-focus]");
-    if (!b) return;
-    const k = b.getAttribute("data-focus");
-    focus = focus === k ? null : k; render();
-  });
-  document.getElementById("pmStageTabs")?.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-stage]");
-    if (!b) return;
-    stage = b.getAttribute("data-stage");
-    try { sessionStorage.setItem(STAGE_KEY, stage); } catch (_) {}
-    document.getElementById("pmStageTabs").innerHTML = stageTabs(); render();
-  });
-  document.getElementById("pmAllToggle")?.addEventListener("click", () => {
-    try { sessionStorage.setItem(ALL_KEY, data.scope === "all" ? "0" : "1"); } catch (_) {}
-    pmHome(routeFn);
-  });
-  let _ft;
-  document.getElementById("pmSearch")?.addEventListener("input", (e) => {
-    clearTimeout(_ft);
-    _ft = setTimeout(() => { saveFilters({ ...loadFilters(), q: e.target.value.trim() }); render(); }, 200);
-  });
-  document.getElementById("pmPmFilter")?.addEventListener("change", (e) => {
-    saveFilters({ ...loadFilters(), pm: e.target.value }); render();
-  });
-}
-
-// ── PM project detail ────────────────────────────────────────────────────────
-async function pmProjectDetail(routeFn, qboId) {
-  // Header meta comes from the same list endpoint (cached from the home page;
-  // fetched fresh on deep links). Falls back to name-only if not found.
-  let proj = findProject(qboId);
-  if (!proj) {
-    try { await loadList(true); proj = findProject(qboId); } catch (_) {}
-  }
-
-  let activeTab = "lifecycle";
-  let openForm = null;   // the Lifecycle tab can open a kickoff checklist directly
-
-  mount(routeFn, `
-    <div class="w-full max-w-4xl">
-      <div class="mb-3"><a href="#/pm" class="pm-backlink inline-flex items-center gap-1 text-xs font-semibold text-white/60 hover:text-white">← PM Portal</a></div>
-      <div class="card flex flex-col overflow-hidden" style="min-height:420px">
-        <div class="shrink-0 px-4 sm:px-5 pt-4 border-b border-black/10">
-          <div class="text-base font-extrabold text-ink-900">${escapeHtml(proj?.name || "Project")}</div>
-          <div class="text-xs text-black/50 mt-0.5">${escapeHtml(proj?.customer || "")}</div>
-          <div class="mt-1.5 mb-2 flex items-center gap-2 flex-wrap">
-            ${proj ? statusBadge(proj.status) + holdPill(proj.qbo_id) : ""}
-            ${proj ? `<span class="text-[11px] text-black/45 tabular-nums">${escapeHtml(windowText(proj))}</span>` : ""}
-          </div>
-          <div id="pmTabBar" class="flex gap-1 -mb-px overflow-x-auto"></div>
-        </div>
-        <div id="pmTabBody" class="flex-1 overflow-auto"></div>
-      </div>
-    </div>`);
-
-  const body = () => document.getElementById("pmTabBody");
+// ── PM job tabs ──────────────────────────────────────────────────────────────
+// The job's working tabs, mounted inside the Projects dashboard's working mode
+// (pages/projects-dashboard.js): Steps (the lifecycle, one stage at a time),
+// Work days, Checklists, Forms, Money, Documents, Contacts, Crew.
+export function mountPmJobTabs(host, qboId, opts = {}) {
+  let activeTab = opts.tab || "lifecycle";
+  let openForm = null;   // the Steps tab can open a kickoff checklist directly
+  const ac = new AbortController();
+  host.innerHTML = `<div class="card flex flex-col overflow-hidden" style="min-height:420px">
+      <div class="shrink-0 px-4 sm:px-5 pt-2 border-b border-black/10"><div data-pm-tabbar class="flex gap-1 -mb-px overflow-x-auto"></div></div>
+      <div data-pm-tabbody class="flex-1"></div>
+    </div>`;
+  const body = () => host.querySelector("[data-pm-tabbody]");
 
   // Unreviewed crew submissions → badge on the Forms tab. Refreshed on open
   // and whenever a submission is marked reviewed anywhere on the page.
@@ -232,19 +40,18 @@ async function pmProjectDetail(routeFn, qboId) {
       if (n !== toReview) { toReview = n; renderTabs(); }
     } catch (_) { /* badge is best-effort */ }
   };
-  const onReviewed = () => refreshReviewBadge();
-  window.addEventListener("pm-form-reviewed", onReviewed);
-  window.addEventListener("hashchange", () => window.removeEventListener("pm-form-reviewed", onReviewed), { once: true });
+  window.addEventListener("pm-form-reviewed", refreshReviewBadge, { signal: ac.signal });
+  window.addEventListener("hashchange", () => ac.abort(), { once: true });
   refreshReviewBadge();
 
   function renderTabs() {
-    const bar = document.getElementById("pmTabBar");
+    const bar = host.querySelector("[data-pm-tabbar]");
     if (!bar) return;
     const btn = (key, label) => `<button type="button" data-tab="${key}" class="px-3 py-2 text-xs font-bold border-b-2 whitespace-nowrap ${activeTab === key ? "border-blue-600 text-ink-900" : "border-transparent text-black/40 hover:text-black/70"}">${label}</button>`;
     const formsLabel = toReview
       ? `<span class="pm-tab-alert">Forms <span class="pm-tab-count" title="${toReview} submission${toReview === 1 ? "" : "s"} to review">${toReview}</span></span>`
       : "Forms";
-    bar.innerHTML = btn("lifecycle", "Lifecycle") + btn("schedule", "Work days") + btn("checklists", "Checklists") + btn("forms", formsLabel) + btn("money", "Money") + btn("documents", "Documents") + btn("contacts", "Contacts") + btn("crew", "Crew");
+    bar.innerHTML = btn("lifecycle", "Steps") + btn("schedule", "Work days") + btn("checklists", "Checklists") + btn("forms", formsLabel) + btn("money", "Money") + btn("documents", "Documents") + btn("contacts", "Contacts") + btn("crew", "Crew");
     bar.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
       const t = b.getAttribute("data-tab");
       if (t === activeTab) return;
@@ -261,6 +68,7 @@ async function pmProjectDetail(routeFn, qboId) {
     const [tab, sub] = ALIAS[t] || [t];
     if (sub) moneyView = sub;
     activeTab = tab; openForm = form; renderTabs(); showTab();
+    host.scrollIntoView({ block: "start", behavior: "smooth" });
   };
 
   function showTab() {
@@ -271,7 +79,7 @@ async function pmProjectDetail(routeFn, qboId) {
     const el = old.cloneNode(false);
     old.replaceWith(el);
     const form = openForm; openForm = null;
-    if (activeTab === "lifecycle") mountPmLifecycle(el, qboId, switchTab);
+    if (activeTab === "lifecycle") mountPmLifecycle(el, qboId, switchTab, { stepper: true, onChange: opts.onChange });
     else if (activeTab === "schedule") mountPmSchedule(el, qboId, switchTab);
     else if (activeTab === "checklists") mountKickoffPanel(el, qboId, form ? { openForm: form } : {});
     else if (activeTab === "forms") mountPmFormsTab(el, qboId);
@@ -283,6 +91,7 @@ async function pmProjectDetail(routeFn, qboId) {
 
   renderTabs();
   showTab();
+  return { switchTab };
 }
 
 // ── shared money helpers (Money tab) ──
@@ -805,7 +614,7 @@ function submissionRowHtml(s, { showStatus = false } = {}) {
     </button>`;
 }
 
-async function mountFormsQueue(host, showAll, onItems) {
+export async function mountFormsQueue(host, showAll, onItems) {
   if (!host) return;
   host.innerHTML = `<div class="card p-4 text-sm text-black/40">Loading form submissions…</div>`;
   let q;
@@ -2174,20 +1983,11 @@ function openPmReceiptModal(qboId, onSaved) {
 }
 
 // ── shell mount ──────────────────────────────────────────────────────────────
-function mount(routeFn, bodyHtml) {
-  setShell({
-    title: "PM Portal",
-    subtitle: "Your jobs: what's due, today's updates, emails, crews and money",
-    bodyHtml,
-    showLogout: true,
-    routeFn,
-  });
-}
 
 
 // "My work": the PM's own slice of Setup, Closeout, past-due dates and issues
 // (GET /api/pm/my-work). Each job opens its PM project page.
-async function mountMyWork(el, pmName) {
+export async function mountMyWork(el, pmName) {
   if (!el) return;
   if (!pmName) { el.innerHTML = ""; return; }
   el.innerHTML = `<div class="text-xs text-white/50">Loading your work…</div>`;
