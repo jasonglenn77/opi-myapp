@@ -18,3 +18,28 @@
     root * /usr/share/caddy
     file_server
 }
+
+# Website preview (opi-website repo, preview build copied to ./website-preview):
+# a copy of the public site for staff to review before launch. The quote form's
+# real handler only runs on Cloudflare, so a submit here just shows the
+# thank-you page and sends nothing. WEBSITE_PREVIEW_DOMAIN is in .env.sandbox.
+{$WEBSITE_PREVIEW_DOMAIN:site.localhost} {
+    encode zstd gzip
+
+    header X-Robots-Tag "noindex, nofollow"
+
+    @contact {
+        method POST
+        path /api/contact
+    }
+    redir @contact /thank-you 303
+
+    root * /srv/website
+    try_files {path} {path}.html {path}/index.html
+    file_server
+
+    handle_errors 404 {
+        rewrite * /404.html
+        file_server
+    }
+}

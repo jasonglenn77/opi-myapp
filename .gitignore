@@ -54,3 +54,6 @@ formula_dump/
 frontend/src/version.json
 .env.sandbox
 .env.prod
+
+# Website preview files copied onto the sandbox server (see Caddyfile.sandbox)
+website-preview/

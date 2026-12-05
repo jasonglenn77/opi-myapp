@@ -54,6 +54,7 @@ services:
     volumes:
       - ./Caddyfile.sandbox:/etc/caddy/Caddyfile:ro
       - ./frontend/src:/usr/share/caddy:ro
+      - ./website-preview:/srv/website:ro
       - sandbox_caddy_data:/data
       - sandbox_caddy_config:/config
     depends_on:
