@@ -6,7 +6,8 @@ discount or deduct line counts), and how it ties to a PO on file: PO number on
 the estimate vs the PO files in the job's "5 Purchase Orders" folders, PO total
 vs estimate total, PO terms vs the estimate's payment terms.
 
-Read-only: nothing here changes the project.
+Read-only: nothing here changes the project (the pass-through mark is set by
+setup/routes.py set_pass_through).
 """
 import re
 
@@ -217,6 +218,14 @@ def overview(conn, project_qbo_id, opp_ids, reviews=None):
         e["po"] = p
         e["checks"] = checks
         e["ties"] = ("no_po" if how == "no_po" else None if not p else all(c["ok"] is not False for c in checks))
+    # 2026-12-04 (#38): the pass-through mark per estimate, and a suggestion for
+    # accepted estimates whose priced lines are all permits
+    from app.billing import passthrough as PT
+    pmarks = PT.marks(conn, [project_qbo_id]).get(str(project_qbo_id), {})
+    psug = set(PT.permit_only(conn, [project_qbo_id]).get(str(project_qbo_id), []))
+    for e in ests:
+        e["pass_through"] = pmarks.get(e["qbo_id"])
+        e["pass_through_suggest"] = e["status"] in ACCEPTED and not e["pass_through"] and e["qbo_id"] in psug
     acc = [e for e in ests if e["status"] in ACCEPTED]
     pend = [e for e in ests if e["status"] == "Pending"]
     return {"estimates": ests, "po_files": pos,

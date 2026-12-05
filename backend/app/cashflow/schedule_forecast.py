@@ -29,7 +29,7 @@ WEEK_END_WEEKDAY = 4  # Friday
 # schedule-row timestamps, so a logic change alone wouldn't invalidate it. A
 # mismatch wipes project_cash_cache + marks the singleton cache stale (no
 # manual clear needed on deploy).
-LOGIC_VERSION = "2026-12-03.unscheduled-crew-and-undated-items-backlog"
+LOGIC_VERSION = "2026-12-04.pass-through-estimates"
 _PAID_STATUSES = ("paid", "realized", "complete", "completed")
 
 
@@ -89,6 +89,11 @@ def _project_events(conn, entity_id, force_open=False):
                               B._pd(ctx.get("start_date")), B._pd(ctx.get("job_end")))
 
     events, backlog_in, backlog_out = [], 0.0, 0.0
+    # 2026-12-04 (#38): pass-through estimates (a permit billed and paid straight
+    # back out) aren't forecast until invoiced; then a bill for the invoiced
+    # amount is planned after the customer pays (billing/passthrough.py)
+    from app.billing import passthrough as PT
+    pt = PT.ids(conn, entity_id)
 
     # Inflow: the still-to-BILL portion of each invoice milestone, on its DUE date,
     # using the SAME per-estimate burn-down the Billing tab shows — each estimate's
@@ -104,6 +109,8 @@ def _project_events(conn, entity_id, force_open=False):
     # cashflow_schedule_cache (they key on schedule-row timestamps) — a deploy
     # that changes this logic must also clear both cache tables.
     for e in est.get("accepted", []):
+        if e.get("pass_through") or str(e.get("qbo_id")) in pt:
+            continue
         for m in e.get("milestones", []):
             remaining = round(float(m.get("remaining") or 0), 2)  # still to bill
             if remaining <= EPS:
@@ -191,6 +198,13 @@ def _project_events(conn, entity_id, force_open=False):
             else:
                 backlog_out += amt
 
+    # Outflow pass-through bills: dated from the invoice, so on the grid even
+    # when the job has no dates (a permit-only job never gets any)
+    for b in (PT.bills_out(conn, entity_id, pt) if pt else []):
+        events.append({"date": b["date"], "dir": "out", "amt": b["amt"], "src": "expense",
+                       "cat": "Pass-through", "week_of": b["date"], "exp": b["date"],
+                       "est": b["est"], "invoice": b["invoice"]})
+
     # Backlog detail (option a): for an undated project, the crew/expense SCHEDULE
     # can't be generated, but the ESTIMATE baseline still tells us the expected
     # cost. Surface the full picture per project so the chip can drill down:
@@ -203,7 +217,8 @@ def _project_events(conn, entity_id, force_open=False):
     sched_total = sum(float(i.get("amount") or 0) for i in crew["installments"])
     spare_paid = max(0.0, crew_paid - sched_total)
     uns = [a for a in est.get("accepted", []) if float(a.get("labor") or 0) > EPS
-           and not a.get("crew_installments") and not a.get("crew_covered_by")]
+           and not a.get("crew_installments") and not a.get("crew_covered_by")
+           and not (a.get("pass_through") or str(a.get("qbo_id")) in pt)]
     crew_uns = round(max(0.0, sum(float(a["labor"]) for a in uns) - spare_paid), 2)
     uns_docs = [f"#{a.get('doc') or '?'}" for a in uns]
 
@@ -234,7 +249,8 @@ def _project_events(conn, entity_id, force_open=False):
         backlog_out += crew_uns   # (an undated job to bill already counts all its labor below)
     if not has_dates and backlog_in > EPS:
         ests = B._estimates_for_billing(conn, entity_id)
-        crew_est = round(sum(float(e["labor"] or 0) for e in ests if e["status"] == "accepted"), 2)
+        crew_est = round(sum(float(e["labor"] or 0) for e in ests
+                             if e["status"] == "accepted" and not e.get("pass_through")), 2)
         # 2026-12-04 (#32): housing paid with the crew moves from Lodging (exp_est,
         # which already nets it out) to crew pay, so the total out is unchanged
         from app.expenses.routes import housing_by_estimate
@@ -292,6 +308,17 @@ _VERSIONS_SQL = text("""
     SELECT c.qbo_id, MAX(si.updated_at) FROM project_schedule_items si
       JOIN projects p ON p.id = si.project_id JOIN qbo_customers c ON c.id = p.qbo_customer_id
       WHERE c.is_project = 1 GROUP BY c.qbo_id
+    UNION ALL
+    SELECT b.entity_id, MAX(b.updated_at) FROM project_estimate_billing b GROUP BY b.entity_id
+    UNION ALL
+    SELECT t.customer_qbo_id, MAX(t.updated_at) FROM qbo_transactions t
+      WHERE t.entity_type = 'Invoice' AND t.customer_qbo_id IN
+            (SELECT entity_id FROM project_estimate_billing WHERE pass_through = 1)
+      GROUP BY t.customer_qbo_id
+    UNION ALL
+    SELECT l.line_customer_qbo_id, MAX(l.updated_at) FROM qbo_transaction_lines l
+      WHERE l.line_customer_qbo_id IN (SELECT entity_id FROM project_estimate_billing WHERE pass_through = 1)
+      GROUP BY l.line_customer_qbo_id
   ) x GROUP BY entity_id
 """)
 
@@ -308,6 +335,16 @@ _ONE_VERSION_SQL = text("""
     SELECT MAX(si.updated_at) FROM project_schedule_items si
       JOIN projects p ON p.id = si.project_id JOIN qbo_customers c ON c.id = p.qbo_customer_id
       WHERE c.qbo_id = :e
+    UNION ALL
+    SELECT MAX(b.updated_at) FROM project_estimate_billing b WHERE b.entity_id = :e
+    UNION ALL
+    SELECT MAX(t.updated_at) FROM qbo_transactions t
+      WHERE t.entity_type = 'Invoice' AND t.customer_qbo_id = :e
+        AND EXISTS (SELECT 1 FROM project_estimate_billing WHERE entity_id = :e AND pass_through = 1)
+    UNION ALL
+    SELECT MAX(l.updated_at) FROM qbo_transaction_lines l
+      WHERE l.line_customer_qbo_id = :e
+        AND EXISTS (SELECT 1 FROM project_estimate_billing WHERE entity_id = :e AND pass_through = 1)
   ) x
 """)
 
@@ -552,7 +589,8 @@ def _iso_now() -> str:
 # updated_at that bumps on any INSERT/UPDATE (project_schedule_items covers
 # assignment date changes → dated/undated → backlog vs grid).
 _SOURCE_TABLES = ("project_payment_installments", "project_expense_installments",
-                  "project_invoice_milestones", "project_schedule_items")
+                  "project_invoice_milestones", "project_schedule_items",
+                  "project_estimate_billing")    # 2026-12-04: the pass-through mark
 
 
 def ensure_cache_table():

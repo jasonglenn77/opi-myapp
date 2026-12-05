@@ -83,9 +83,13 @@ def _estimate_costs_by_category(conn, entity_id, net_housing=True):
           FROM qbo_transactions t
           JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id
                AND qc.is_project = 1 AND qc.qbo_id = :e
+          -- 2026-12-04 (#38): a pass-through estimate's costs aren't planned
+          -- (billing/passthrough.py plans one bill for what's invoiced instead)
+          LEFT JOIN project_estimate_billing pb ON pb.entity_id = t.customer_qbo_id AND pb.estimate_qbo_id = t.qbo_id
           WHERE t.entity_type = 'Estimate'
             AND (t.total_amt IS NULL OR t.total_amt > 0)
             AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+            AND COALESCE(pb.pass_through, 0) = 0
         )
         SELECT COALESCE(qstl.item_name, 'Other') AS item,
                SUM(COALESCE(qstl.cost_amount, 0)) AS cost
@@ -122,9 +126,13 @@ def _estimate_costs_by_estimate(conn, entity_id):
           FROM qbo_transactions t
           JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id
                AND qc.is_project = 1 AND qc.qbo_id = :e
+          -- 2026-12-04 (#38): a pass-through estimate's costs aren't planned
+          -- (billing/passthrough.py plans one bill for what's invoiced instead)
+          LEFT JOIN project_estimate_billing pb ON pb.entity_id = t.customer_qbo_id AND pb.estimate_qbo_id = t.qbo_id
           WHERE t.entity_type = 'Estimate'
             AND (t.total_amt IS NULL OR t.total_amt > 0)
             AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+            AND COALESCE(pb.pass_through, 0) = 0
         )
         SELECT qt.qbo_id AS q, COALESCE(qstl.item_name, 'Other') AS item, SUM(COALESCE(qstl.cost_amount, 0)) AS cost
         FROM latest qt

@@ -1879,6 +1879,10 @@ body.hp-explaining, body.hp-explaining * { cursor:help !important; }
 .su-est-off { opacity: .6; }
 .su-est-body { border-top: 1px solid rgba(0,0,0,.08); padding: .6rem .8rem .75rem; }
 .su-est-terms { display: grid; gap: .3rem; font-size: .8rem; }
+/* 2026-12-04 (#38): pass-through mark on an estimate */
+.su-pt { border: 1px solid rgba(0,0,0,.1); border-radius: .6rem; padding: .55rem .7rem; background: #f8fafc; }
+.su-pt-sug { border-color: #fcd34d; background: #fffbeb; }
+.su-pt input { margin-top: .2rem; width: 1rem; height: 1rem; flex: none; }
 .su-est-terms span { display: inline-block; min-width: 7.5rem; font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: rgba(0,0,0,.45); }
 .su-est-tot { display: flex; flex-wrap: wrap; gap: .5rem; }
 .su-est-tot > div { border: 1px solid rgba(0,0,0,.1); border-radius: .6rem; padding: .45rem .7rem; min-width: 9rem; display: grid; }

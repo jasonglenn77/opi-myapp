@@ -13023,6 +13023,27 @@ body.hp-explaining, body.hp-explaining * {
   font-size: .8rem;
 }
 
+/* 2026-12-04 (#38): pass-through mark on an estimate */
+
+.su-pt {
+  border: 1px solid rgba(0,0,0,.1);
+  border-radius: .6rem;
+  padding: .55rem .7rem;
+  background: #f8fafc;
+}
+
+.su-pt-sug {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.su-pt input {
+  margin-top: .2rem;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
 .su-est-terms span {
   display: inline-block;
   min-width: 7.5rem;

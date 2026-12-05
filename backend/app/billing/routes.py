@@ -411,7 +411,7 @@ def _estimates_for_billing(conn, entity_id):
         ORDER BY t.txn_date, t.doc_number
     """), {"e": entity_id}).mappings().all()
     hdrs = {str(r["estimate_qbo_id"]): r for r in conn.execute(text(
-        "SELECT estimate_qbo_id, crew_id, confirmed FROM project_estimate_billing WHERE entity_id=:e"),
+        "SELECT estimate_qbo_id, crew_id, confirmed, pass_through FROM project_estimate_billing WHERE entity_id=:e"),
         {"e": entity_id}).mappings().all()}
     out = []
     for r in rows:
@@ -425,6 +425,8 @@ def _estimates_for_billing(conn, entity_id):
             "crew_id": (h["crew_id"] if h else None),
             "confirmed": (bool(h["confirmed"]) if h else False),
             "has_header": bool(h),
+            # 2026-12-04 (#38): money collected and paid straight back out (a permit)
+            "pass_through": (bool(h["pass_through"]) if h else False),
         })
     return out
 
@@ -938,7 +940,7 @@ def _compose_estimates(conn, entity_id):
             "qbo_id": e["qbo_id"], "doc": e["doc_number"], "value": e["value"],
             "txn_date": e["txn_date"], "accepted_date": e["accepted_date"],
             "labor": e["labor"], "confirmed": e["confirmed"], "crew_id": e["crew_id"],
-            "schedule_id": sid, "milestones": milestones,
+            "schedule_id": sid, "milestones": milestones, "pass_through": e.get("pass_through", False),
             "invoice_subtotal": round(sum(m["amount"] for m in milestones), 2),
             "invoice_actuals": est_actuals,
             "paid": h_paid, "sent_ar": h_sent_ar, "to_bill": h_tobill,

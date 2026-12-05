@@ -216,7 +216,8 @@ def _gather(conn, opp_ids=None, extra_eids=None):
           SELECT customer_qbo_id AS e, qbo_id, doc_number, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :eids)
-        SELECT l.e, l.qbo_id, l.doc_number, b.crew_id, COALESCE(pc.name, wc.name) AS crew
+        SELECT l.e, l.qbo_id, l.doc_number, b.crew_id, COALESCE(pc.name, wc.name) AS crew,
+               COALESCE(b.pass_through, 0) AS pass_through
         FROM latest l
         LEFT JOIN project_estimate_billing b ON b.entity_id = l.e AND b.estimate_qbo_id = l.qbo_id
         LEFT JOIN work_crews wc ON wc.id = b.crew_id
@@ -243,10 +244,12 @@ def _gather(conn, opp_ids=None, extra_eids=None):
             for r in conn.execute(_q("""
                 SELECT ph.entity_id, ph.id, ph.seq, ph.name,
                        MAX(psi.start_date IS NOT NULL AND psi.end_date IS NOT NULL) AS dated,
-                       SUM(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')) AS acc
+                       SUM(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+                           AND COALESCE(pb.pass_through, 0) = 0) AS acc
                 FROM project_phases ph
                 LEFT JOIN project_estimate_phase ep ON ep.phase_id = ph.id
                 LEFT JOIN qbo_transactions t ON t.customer_qbo_id = ep.entity_id AND t.entity_type = 'Estimate' AND t.qbo_id = ep.estimate_qbo_id
+                LEFT JOIN project_estimate_billing pb ON pb.entity_id = ep.entity_id AND pb.estimate_qbo_id = ep.estimate_qbo_id
                 LEFT JOIN project_schedule_items psi ON psi.package_id = ph.id AND psi.status <> 'canceled'
                 WHERE ph.entity_id IN :e GROUP BY ph.entity_id, ph.id, ph.seq, ph.name ORDER BY ph.entity_id, ph.seq, ph.id""", "e"),
                     {"e": real_e}).mappings().all():
@@ -257,13 +260,20 @@ def _gather(conn, opp_ids=None, extra_eids=None):
                 SELECT DISTINCT ep.entity_id, t.doc_number FROM project_estimate_phase ep
                 JOIN qbo_transactions t ON t.customer_qbo_id = ep.entity_id AND t.entity_type = 'Estimate' AND t.qbo_id = ep.estimate_qbo_id
                 WHERE ep.entity_id IN :e AND ep.confirmed = 0
-                  AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')""", "e"),
+                  AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+                  AND NOT EXISTS (SELECT 1 FROM project_estimate_billing pb WHERE pb.entity_id = ep.entity_id
+                                  AND pb.estimate_qbo_id = ep.estimate_qbo_id AND pb.pass_through = 1)""", "e"),
                     {"e": real_e}).all():
                 d["pk_new"].setdefault(str(r[0]), []).append(r[1])
         except Exception:
             pass
     # first invoice per accepted estimate (first_invoices.py, 2026-11-18)
     d["first_inv"] = FI.by_project(conn, [e for e in eids if e and e != "-"])
+    # 2026-12-04 (#38): pass-through estimates, and permit-only ones to suggest it for
+    from app.billing import passthrough as PT
+    d["pt"] = PT.by_projects(conn, eids)
+    d["pt_suggest"] = {e: [q for q in qs if q not in d["pt"].get(e, set())]
+                       for e, qs in PT.permit_only(conn, eids).items()}
     d["po_docs"] = {}
     for r in conn.execute(_q("""
         SELECT entity_type, entity_id, COUNT(*) AS n FROM documents
@@ -383,21 +393,32 @@ def _steps(o, d, today):
          + (f", {int(est['pending_n'])} pending (${float(est['pending_total'] or 0):,.0f})" if est["pending_n"] else ""))
         if est else ("" if eid else "After the project exists"))
     inv = d["invoices"].get(eid) if eid else None
+    # 2026-12-04 (#38): pass-through estimates need no PM, crew, dates or crew pay;
+    # a job made only of them needs none of the assignment or schedule steps
+    ptset = d.get("pt", {}).get(str(eid), set()) if eid else set()
+    ec = d.get("est_crews", {}).get(str(eid), []) if eid else []
+    all_pt = bool(ec) and all(str(r["qbo_id"]) in ptset for r in ec)
+    PT_NOTE = "Pass-through: billed when the customer asks and paid straight back out"
     fi_rows = d.get("first_inv", {}).get(str(eid), []) if eid else []
-    if fi_rows:      # per accepted estimate: each one that needs a first invoice has one
+    fi_rows = [dict(r, need="not_needed") if str(r["qbo_id"]) in ptset else r for r in fi_rows]
+    if all_pt:
+        add("first_invoice", "not_needed", PT_NOTE)
+    elif fi_rows:      # per accepted estimate: each one that needs a first invoice has one
         fi_done, fi_txt = FI.step_state(fi_rows)
         add("first_invoice", "done" if fi_done else "todo", fi_txt)
     else:
         add("first_invoice", "done" if inv else ("todo" if eid else "locked"),
             f"Invoiced {inv['first_date']} (${float(inv['first_amount'] or 0):,.0f})" if inv else "")
     pms = d["pms"].get(cid, []) if cid else []
-    add("pm", "done" if pms else ("todo" if eid else "locked"), ", ".join(pms))
+    add("pm", "done" if pms else ("not_needed" if all_pt else "todo" if eid else "locked"),
+        ", ".join(pms) if pms or not all_pt else PT_NOTE)
     crews = sorted(d["assigned_crews"].get(cid, set())) if cid else []
     # 2026-11-19: done when every accepted estimate has its crew company (the
     # offer is sent per estimate from Schedules and shows there).
-    ec = d.get("est_crews", {}).get(str(eid), []) if eid else []
-    if ec:
-        miss = [f"#{r['doc_number']}" for r in ec if not r["crew_id"]]
+    if all_pt:
+        cs, cd = "not_needed", PT_NOTE
+    elif ec:
+        miss = [f"#{r['doc_number']}" for r in ec if not r["crew_id"] and str(r["qbo_id"]) not in ptset]
         names = sorted({r["crew"] for r in ec if r["crew"]})
         if miss:
             cs, cd = "todo", (f"{', '.join(names)} · " if names else "") + f"no crew yet: {', '.join(miss)}"
@@ -418,12 +439,24 @@ def _steps(o, d, today):
     if new_est:
         dtxt = (dtxt + " · " if dtxt else "") + (f"New estimate{'s' if len(new_est) > 1 else ''} {', '.join('#' + str(n) for n in new_est)}: "
                                                  "keep in its package or give it its own")
-    add("dates", "done" if has_dates and not missing and not new_est else ("todo" if eid else "locked"), dtxt,
-        dated=bool(has_dates and not missing))
+    if all_pt and not has_dates:
+        add("dates", "not_needed", PT_NOTE, dated=False)
+    else:
+        add("dates", "done" if has_dates and not missing and not new_est else ("todo" if eid else "locked"), dtxt,
+            dated=bool(has_dates and not missing))
     det = []
     if item:
         det = [("Wire guidance" if item.get("wire_guidance") else "No wire guidance"), f"{item.get('travel_days') or 0} travel days",
                item.get("equipment_type") or "equipment not set"]
+    if all_pt:
+        add("details", "not_needed", PT_NOTE)
+        add("invoice_schedule", "not_needed", "Invoice it when the customer asks. Cash Flow counts it once it's sent, "
+                                              "with the bill going back out two weeks after they pay.")
+        add("crew_schedule", "not_needed", PT_NOTE)
+        add("expense_schedule", "not_needed", "The bill is planned from the invoice, for the same amount")
+        _pos = {k: i for i, (k, *_r) in enumerate(STEPS)}
+        out.sort(key=lambda x: _pos.get(x["key"], 99))
+        return out, item, pms, crews
     add("details", "todo" if eid else "locked", ", ".join(det))
     for key, k, what in (("invoice_schedule", "invoice", "invoice"), ("crew_schedule", "crew", "crew payment"),
                          ("expense_schedule", "expense", "expense")):
@@ -509,6 +542,17 @@ def _row(o, d, today):
         life = {"status": "setup", "label": "Setup", "tone": "warn", "needs_review": False, "reviews": 0,
                 "start": None, "last_day": None, "why": "No dates yet"}
     n_review = sum(1 for s in steps if s["state"] == "review")
+    # 2026-12-04 (#38): each accepted estimate's pass-through mark, and permit-only
+    # ones Setup suggests it for
+    eid_s = str(o["project_qbo_id"]) if o["project_qbo_id"] else None
+    pts = d.get("pt", {}).get(eid_s, set()) if eid_s else set()
+    sug = set(d.get("pt_suggest", {}).get(eid_s, [])) if eid_s else set()
+    pt_rows = [{"qbo_id": str(r["qbo_id"]), "doc": r["doc_number"], "pass_through": str(r["qbo_id"]) in pts,
+                "suggest": str(r["qbo_id"]) in sug} for r in (d.get("est_crews", {}).get(eid_s, []) if eid_s else [])]
+    all_pt = bool(pt_rows) and all(r["pass_through"] for r in pt_rows)
+    if all_pt and (not life or life.get("status") == "setup"):
+        life = {"status": "pass_through", "label": "Pass-through", "tone": "muted", "needs_review": False, "reviews": 0,
+                "start": None, "last_day": None, "why": "Billed and paid straight back out: no crew or dates"}
     row = {
         "key": o["key"], "opportunity_id": o["id"], "other_opportunities": o["other_opportunities"],
         "job_schedule_differs": d.get("js_diff", {}).get(str(o["project_qbo_id"]), 0) if o["project_qbo_id"] else 0,
@@ -528,6 +572,7 @@ def _row(o, d, today):
         "steps": steps, "done": done, "total": len(steps), "stage": stage, "flags": _flags(o, steps, item, today),
         "life": life, "needs_review": n_review, "unanswered_dates": d.get("unanswered", {}).get(str(o["project_qbo_id"]), 0),
         "no_pipeline": bool(o.get("no_pipeline")),
+        "pass_through": pt_rows, "all_pass_through": all_pt,
         "comments": _comment_counts(o, d).get("", 0),
         **_contract(o, d),
     }
@@ -566,7 +611,7 @@ def _visible(r, today):
     return True
 
 
-LIVE = ("setup", "ready", "in_progress")
+LIVE = ("setup", "ready", "in_progress", "pass_through")   # pass_through: 2026-12-04 (#38), until closed out
 
 
 @router.get("/queue")
@@ -1177,3 +1222,34 @@ def estimate_layout(qbo_id: str, user=Depends(require_capability(CAP))):
         "memo": (raw.get("CustomerMemo") or {}).get("value"), "subtotal": subtotal, "tax": num(tax) if tax else None,
         "sections": out,
     }
+
+
+class PassThroughIn(BaseModel):
+    on: bool
+
+
+@router.post("/job/{key}/estimate/{estimate_qbo_id}/pass-through")
+def set_pass_through(key: str, estimate_qbo_id: str, req: PassThroughIn, user=Depends(require_capability(CAP))):
+    """Mark an accepted estimate pass-through, or clear it (2026-12-04, owner
+    feedback #38). See billing/passthrough.py for what the mark changes."""
+    from . import estimates_list as EL
+    from app.billing import passthrough as PT
+    with engine.begin() as conn:
+        o, d = _one(conn, key)
+        eid = o["project_qbo_id"]
+        if not eid:
+            raise HTTPException(status_code=400, detail="The project isn't in QuickBooks yet")
+        res = PT.set_mark(conn, eid, estimate_qbo_id, req.on, user.get("email"))
+        if res is None:
+            raise HTTPException(status_code=404, detail="That estimate isn't on this project")
+        opp_ids = [r[0] for r in conn.execute(text("SELECT id FROM opportunities WHERE project_qbo_id = :e"), {"e": eid}).all()]
+        out = EL.overview(conn, eid, opp_ids or [o["id"]], d.get("reviews", {}).get(str(eid), {}))
+    record_audit(user, "setup.pass_through", "project", eid, o["project_name"] or o["title"],
+                 {"estimate": estimate_qbo_id, "doc": res["doc"], "on": req.on,
+                  "planned_expense_rows_dropped": res["dropped_expense_rows"], "entity_id": eid})
+    try:
+        from app.cashflow import schedule_forecast as SF
+        SF.touch_dirty()
+    except Exception:
+        pass
+    return out

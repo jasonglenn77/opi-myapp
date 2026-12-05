@@ -758,6 +758,14 @@ export async function setupPage(routeFn) {
         ${e.po_link ? `<span class="text-black/45">set by ${escapeHtml(e.po_link.by || "someone")} ${day(e.po_link.at)}</span>` : ""}</label>`;
     };
     const ico = (ok) => ok === true ? ICON.done : ok === false ? ICON.review || ICON.todo : ICON.todo;
+    // 2026-12-04 (#38): money the customer pays that goes straight back out (a permit)
+    const ptBox = (e) => `<div class="su-pt mt-3${e.pass_through_suggest ? " su-pt-sug" : ""}">
+        <label class="flex items-start gap-2 text-sm"><input type="checkbox" data-pt="${escapeHtml(e.qbo_id)}"${e.pass_through ? " checked" : ""}>
+          <span><b>Pass-through</b>: the customer pays it and OPI pays it straight back out, like a permit.
+          <span class="block text-xs text-black/55">No PM, crew, dates or crew pay for this estimate. Cash Flow counts it once it's invoiced, with a bill for the same amount going out two weeks after the customer pays, so it isn't income.</span></span></label>
+        ${e.pass_through ? `<div class="text-xs text-black/45 mt-1">Marked by ${escapeHtml(e.pass_through.by || "someone")}${e.pass_through.at ? " " + day(e.pass_through.at) : ""}</div>`
+          : e.pass_through_suggest ? `<div class="text-xs mt-1" style="color:#92400e">Every priced line on this estimate is a permit, so it's probably a pass-through.</div>` : ""}
+      </div>`;
     const rows = x.estimates.map((e) => {
       const off = !["Accepted", "Converted", "Closed", "Pending"].includes(e.status);
       return `<details class="su-est${off ? " su-est-off" : ""}">
@@ -767,6 +775,8 @@ export async function setupPage(routeFn) {
           <span class="text-xs text-black/55">${day(e.date)}</span>
           ${chip(e.status || "?", EST_ST[e.status] || C.quiet)}
           ${e.reopened ? chip("Re-review", C.bad, "This estimate sent the job back for re-review") : ""}
+          ${e.pass_through ? chip("Pass-through", C.info, "Billed to the customer and paid straight back out: no crew, PM or dates, and Cash Flow nets it to zero")
+            : e.pass_through_suggest ? chip("Pass-through?", C.warn, "Every priced line is a permit. Open it to mark it pass-through.") : ""}
           <span class="ml-auto flex items-center gap-2">${off ? "" : tie(e)}<b class="tabular-nums">${money2(e.total)}</b></span>
         </summary>
         <div class="su-est-body">
@@ -780,6 +790,7 @@ export async function setupPage(routeFn) {
           </div>
           ${e.po ? `<button type="button" class="pd-btn mt-2" data-doc="${e.po.document_id}" data-fn="${escapeHtml(e.po.filename)}">${DOC_ICON || ""} Open the PO</button>` : ""}
           ${off || !files.length ? "" : tieSel(e)}
+          ${["Accepted", "Converted", "Closed"].includes(e.status) ? ptBox(e) : ""}
         </div>
       </details>`;
     }).join("");
@@ -799,7 +810,17 @@ export async function setupPage(routeFn) {
         const paint = (data, openId) => {
           body.innerHTML = estimatesHtml(data);
           wireDocs(body);
-          if (openId) body.querySelector(`[data-potie="${CSS.escape(openId)}"]`)?.closest("details")?.setAttribute("open", "");
+          if (openId) body.querySelector(`[data-potie="${CSS.escape(openId)}"],[data-pt="${CSS.escape(openId)}"]`)?.closest("details")?.setAttribute("open", "");
+          body.querySelectorAll("[data-pt]").forEach((cb) => cb.addEventListener("change", async () => {
+            const q = cb.dataset.pt, on = cb.checked;
+            cb.disabled = true;
+            try {
+              const r = await api(`/setup/job/${encodeURIComponent(j.key)}/estimate/${encodeURIComponent(q)}/pass-through`, { method: "POST", body: JSON.stringify({ on }) });
+              toast(on ? "Marked pass-through. Its PM, crew, dates and crew pay steps are no longer needed." : "No longer pass-through.");
+              paint(r, q);
+              reloadJob(j.key);
+            } catch (er) { cb.disabled = false; cb.checked = !on; toast(`Couldn't save: ${er?.message || er}`); }
+          }));
           body.querySelectorAll("[data-potie]").forEach((sel) => sel.addEventListener("change", async () => {
             const v = sel.value, q = sel.dataset.potie;
             const payload = v === "auto" ? { clear: true } : v === "none" ? { no_po: true } : { document_id: Number(v) };
