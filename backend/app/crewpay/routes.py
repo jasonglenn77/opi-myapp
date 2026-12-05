@@ -2,6 +2,7 @@
 Contractor Payments API.
 
   GET  /api/crew-payments                     issues, jobs, pay runs, crews
+  GET  /api/crew-payments/review              the crew pay review page (review.py)
   GET  /api/crew-payments/job/{entity_id}     schedules, bills, change log for a job
   GET  /api/crew-payments/job/{entity_id}/forms   crew forms on file for a job
   POST /api/crew-payments/decision            record a decision on an issue
@@ -38,6 +39,14 @@ def _require(user):
 def get_all(fresh: bool = False, user=Depends(get_current_user)):
     _require(user)
     return {**S.dataset(force=fresh), "can_sign": has_capability(user, FINANCIAL_SIGNOFF)}
+
+
+@router.get("/review")
+def review(user=Depends(get_current_user)):
+    """The crew pay review page: open jobs, pay lines matched to bills, Drive beside the app."""
+    _require(user)
+    from . import review as R
+    return {**R.build(), "can_sign": has_capability(user, FINANCIAL_SIGNOFF)}
 
 
 @router.get("/job/{entity_id}")

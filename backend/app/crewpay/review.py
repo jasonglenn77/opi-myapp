@@ -1,0 +1,437 @@
+"""
+Crew pay review (2026-12-05, for Shanna): every open job's crew pay on one page.
+
+  GET /api/crew-payments/review
+
+Built on the Contractor Payments dataset (service.py: issues and decisions,
+pay runs, crew forms) and adds what the review page needs:
+
+  pay lines     every payment line of a crew pay schedule, with the QuickBooks
+                bills that paid it. Bills are matched to lines by pay Friday
+                (crews are paid every other Friday): a bill goes to the line
+                due the same pay Friday, else to the oldest line still short
+                (a late payment) up to one pay Friday ahead; what's left over
+                is "paid with no line". A crew Lodging bill (the crew billing
+                its housing separately) pays the same line as its labor.
+  housing       the crew's housing counts once: what the schedule records
+                (lodging_included, filled from the Housing column) or the
+                crew's Lodging bills, whichever is more. Hotels OPI books
+                itself are listed but aren't crew pay.
+  job status    Over the estimate  labor paid (paid - housing) above the
+                                   estimate's labor + pending change orders
+                No schedule        a crew paid on the job, or assigned to a
+                                   running job, with no pay schedule (per crew)
+                Paid ahead         a crew paid more than its schedule through
+                                   this pay Friday, still within the estimate
+                Needs a look       any other open check
+  Drive         each schedule beside the Payment Schedule sheet it came from,
+                compared live: the app as it is now against the sheet as last
+                read (nightly). The app never writes to the sheets.
+"""
+import json
+import math
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import bindparam, text
+
+from app.db import engine
+from app.jobcost import service as JC
+from . import service as S
+
+RECENT_DAYS = 90             # finished jobs kept for the "recently finished" scope
+REF_FRIDAY = date(2026, 1, 2)
+TZ = ZoneInfo("America/Chicago")      # the office's day; the server runs in UTC
+PAPER = {"no_forms"}
+DRIVE = {"app_edit", "file"}
+REPLACED = {"paid_over", "labor_over", "no_schedule"}   # judged here per crew instead
+
+
+def _x(sql, *names):
+    q = text(sql)
+    return q.bindparams(*[bindparam(n, expanding=True) for n in names]) if names else q
+
+
+def _iso(d):
+    return str(d)[:10] if d else None
+
+
+def _d(v):
+    if not v:
+        return None
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _j(v):
+    if v is None:
+        return {}
+    if isinstance(v, (bytes, bytearray)):
+        v = v.decode("utf-8")
+    return json.loads(v) if isinstance(v, str) else v
+
+
+class Cycle:
+    """Pay Fridays: every other Friday. Which week is worked out from the
+    schedules themselves (the parity most Friday payments fall on)."""
+
+    def __init__(self, dates):
+        par = [0, 0]
+        for d in dates:
+            if d and d.weekday() == 4:
+                par[((d - REF_FRIDAY).days // 7) % 2] += 1
+        self.anchor = REF_FRIDAY + timedelta(days=7 if par[1] > par[0] else 0)
+        self.on, self.fridays = max(par), sum(par)
+
+    def k(self, d):
+        """The pay Friday a date belongs to; a date a week off goes to the next one."""
+        return math.floor((d - self.anchor).days / 14 + 0.5 + 1e-9) if d else None
+
+    def friday(self, k):
+        return self.anchor + timedelta(days=14 * k)
+
+
+def _tol(v):
+    return S._tol(v)
+
+
+def build():
+    today = datetime.now(TZ).date()
+    base = S.dataset()
+    alljobs = {j["id"]: j for j in JC.dataset()["jobs"]}
+
+    def keep(j):
+        return j and (j["state"] in ("active", "upcoming")
+                      or (j["state"] == "finished" and j.get("end") and j["end"] >= str(today - timedelta(days=RECENT_DAYS))))
+
+    cand = [e for e, j in alljobs.items() if keep(j)]
+    with engine.connect() as conn:
+        co, by_vendor = S._crews(conn)
+        names = {}                          # lower name / boss -> company (lodging vendors)
+        for r in conn.execute(text("SELECT id, name, boss_name FROM work_crews")).mappings():
+            c = co.get(r["id"])
+            for n in (r["name"], r["boss_name"]):
+                if c and n and len(n.strip()) > 3:
+                    names.setdefault(n.strip().lower(), c)
+        scheds = [dict(r) for r in conn.execute(_x("""
+            SELECT s.id, s.entity_id, s.estimate_doc_number, s.crew_id, s.source, s.source_file_id, s.source_file_name,
+                   s.source_modified, s.lodging_included, s.invoice_lead_days, s.contract_labor,
+                   (SELECT d.id FROM documents d WHERE d.source_drive_id = s.source_file_id
+                     ORDER BY d.entity_id = s.entity_id DESC, d.id DESC LIMIT 1) AS doc_id
+            FROM project_payment_schedules s WHERE s.entity_id IN :es ORDER BY s.id""", "es"), {"es": cand}).mappings()]
+        insts = defaultdict(list)
+        if scheds:
+            for r in conn.execute(_x("""
+                SELECT id, schedule_id, seq, pay_date, send_invoice_date, amount, housing, status, note, sheet_paid, paid_source
+                FROM project_payment_installments WHERE schedule_id IN :ss AND amount <> 0 ORDER BY seq, id""", "ss"),
+                    {"ss": [s["id"] for s in scheds]}).mappings():
+                insts[r["schedule_id"]].append(dict(r))
+        labor = [dict(l) for l in S._paid_lines(conn) if l["e"] and str(l["e"]) in alljobs and keep(alljobs[str(l["e"])])]
+        lodg = [dict(r) for r in conn.execute(_x("""
+            SELECT l.id AS line_id, l.line_customer_qbo_id AS e, t.txn_date AS d, t.entity_type AS type, t.doc_number AS doc, t.qbo_id AS txn,
+                   COALESCE(t.vendor_qbo_id, JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.value'))) AS vendor,
+                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.VendorRef.name')), JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.name'))) AS vendor_name,
+                   l.amount AS a, l.description AS descr,
+                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')),
+                            JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name'))) AS acct
+            FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
+            WHERE l.line_customer_qbo_id IN :es AND t.entity_type IN ('Bill', 'Purchase', 'VendorCredit')
+              AND LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')),
+                                 JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')), '')) REGEXP 'lodg|hotel|housing'
+            ORDER BY t.txn_date""", "es"), {"es": cand}).mappings()]
+        assigned = defaultdict(set)
+        for e, cid in conn.execute(_x("""SELECT entity_id, crew_id FROM project_estimate_billing
+                                         WHERE entity_id IN :es AND crew_id IS NOT NULL AND pass_through = 0""", "es"), {"es": cand}):
+            c = co.get(cid)
+            if c:
+                assigned[str(e)].add(c["name"])
+        files = defaultdict(list)
+        for r in conn.execute(_x("""SELECT file_id, name, path, modified, entity_id, parsed FROM gsync_payment_files
+                                    WHERE entity_id IN :es AND status = 'ok'""", "es"), {"es": cand}).mappings():
+            p = _j(r["parsed"])
+            if p.get("_superseded_by") or p.get("_duplicate_of"):
+                continue
+            rows = [{"num": x.get("num"), "date": _iso(x.get("pay_date") or x.get("date")), "amount": float(x["amount"]) if x.get("amount") is not None else None,
+                     "paid": bool(x.get("paid")), "note": x.get("note")} for x in (p.get("rows") or [])]
+            files[str(r["entity_id"])].append({"fid": r["file_id"], "name": r["name"], "path": r["path"], "modified": _iso(r["modified"]),
+                                               "ptd": p.get("ptd"), "rows": rows})
+
+    def crew_of_vendor(vid, vname):
+        c = by_vendor.get(str(vid or ""))
+        if c:
+            return c
+        v = (vname or "").strip().lower()
+        if not v:
+            return None
+        if v in names:
+            return names[v]
+        return next((c for n, c in names.items() if len(n) > 5 and (n in v or v in n)), None)
+
+    # ---- pay lines ----
+    lines, sched_out = [], []
+    for s in scheds:
+        e = str(s["entity_id"])
+        c = co.get(s["crew_id"]) if s["crew_id"] else None
+        crew = c["name"] if c else "No crew set"
+        rows = insts.get(s["id"], [])
+        for r in rows:
+            lines.append({"id": r["id"], "sid": s["id"], "e": e, "crew": crew, "seq": r["seq"], "d": r["pay_date"],
+                          "date": _iso(r["pay_date"]), "inv": _iso(r["send_invoice_date"]), "amount": float(r["amount"]),
+                          "housing": float(r["housing"] or 0), "status": r["status"], "note": r["note"],
+                          "marked": r["status"] == "paid", "paid_source": r["paid_source"]})
+        sched_out.append({"id": s["id"], "e": e, "crew": crew, "est": s["estimate_doc_number"], "source": s["source"],
+                          "file_id": s["source_file_id"], "file": s["source_file_name"], "modified": _iso(s["source_modified"]),
+                          "lodging": float(s["lodging_included"] or 0), "lead": int(s["invoice_lead_days"] or 7),
+                          "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in rows), 2)})
+    cyc = Cycle([l["d"] for l in lines])
+    k_now = cyc.k(today)
+    if cyc.friday(k_now) < today:
+        k_now += 1
+    for l in lines:
+        l["k"] = cyc.k(l["d"])
+
+    # ---- bills: contract labor + the crew's own lodging, one per bill per job ----
+    bills = {}
+    has_sched = {(l["e"], l["crew"]) for l in lines} | {(s["e"], s["crew"]) for s in sched_out}
+
+    def crew_key(e, c, vname):
+        crew = c["name"] if c else (vname or "Unknown vendor")
+        if (e, crew) not in has_sched and (e, "No crew set") in has_sched:
+            crew = "No crew set"              # an unnamed schedule: its bills count against it
+        return crew
+
+    for l in labor:
+        e = str(l["e"])
+        crew = crew_key(e, by_vendor.get(str(l["vendor"] or "")), l["vendor_name"])
+        key = (e, crew, str(l["txn"]), "labor")
+        b = bills.setdefault(key, {"id": f"{l['type'][0]}{l['txn']}:{e}:L", "e": e, "crew": crew, "d": l["d"], "date": _iso(l["d"]),
+                                   "amount": 0.0, "kind": "labor", "type": "Card/check" if l["type"] == "Purchase" else "Bill",
+                                   "doc": l["doc"], "desc": " ".join((l["descr"] or "").split())[:80]})
+        b["amount"] += float(l["a"] or 0)
+    lodging_out = []
+    for l in lodg:
+        e = str(l["e"])
+        amt = float(l["a"] or 0) * (-1 if l["type"] == "VendorCredit" else 1)
+        c = crew_of_vendor(l["vendor"], l["vendor_name"])
+        lodging_out.append({"e": e, "date": _iso(l["d"]), "vendor": l["vendor_name"], "amount": round(amt, 2), "acct": l["acct"],
+                            "desc": " ".join((l["descr"] or "").split())[:80], "crew": c["name"] if c else None,
+                            "type": {"Purchase": "Card", "VendorCredit": "Credit"}.get(l["type"], l["type"])})
+        if not c:
+            continue                          # a hotel OPI books itself: not crew pay
+        crew = crew_key(e, c, l["vendor_name"])
+        key = (e, crew, str(l["txn"]), "housing")
+        b = bills.setdefault(key, {"id": f"{l['type'][0]}{l['txn']}:{e}:H", "e": e, "crew": crew, "d": l["d"], "date": _iso(l["d"]),
+                                   "amount": 0.0, "kind": "housing", "type": "Lodging bill", "doc": l["doc"],
+                                   "desc": " ".join((l["descr"] or "").split())[:80] or (l["vendor_name"] or "")})
+        b["amount"] += amt
+    bills = [b for b in bills.values() if abs(b["amount"]) > 0.004]
+    for b in bills:
+        b["amount"] = round(b["amount"], 2)
+        b["k"] = cyc.k(b["d"])
+        b["line"] = None
+
+    # ---- match bills to lines, per job and crew ----
+    by_pair_l, by_pair_b = defaultdict(list), defaultdict(list)
+    for l in lines:
+        l["got"], l["bills"] = 0.0, []
+        by_pair_l[(l["e"], l["crew"])].append(l)
+    for b in bills:
+        by_pair_b[(b["e"], b["crew"])].append(b)
+    for pair, bl in by_pair_b.items():
+        L = sorted(by_pair_l.get(pair, []), key=lambda x: (x["d"] or date.max, x["seq"], x["id"]))
+        if not L:
+            continue
+
+        def short(l):
+            return l["got"] < l["amount"] - _tol(l["amount"])
+
+        def give(l, b):
+            l["got"] += b["amount"]
+            l["bills"].append(b["id"])
+            b["line"] = l["id"]
+
+        bl.sort(key=lambda b: (b["d"] or date.max, b["kind"] != "labor"))
+        for b in bl:                                   # same pay Friday
+            same = [l for l in L if l["k"] is not None and l["k"] == b["k"]]
+            if same:
+                give(next((l for l in same if short(l)), same[-1]), b)
+        for b in bl:                                   # late (or one run early): the oldest line still short
+            if b["line"] is None:
+                l = next((l for l in L if l["k"] is not None and l["k"] <= b["k"] + 1 and short(l)), None)
+                if l:
+                    give(l, b)
+
+    for l in lines:
+        tol = _tol(l["amount"])
+        got = l["got"] = round(l["got"], 2)
+        if got:
+            l["state"] = "more" if got > l["amount"] + tol else "part" if got < l["amount"] - tol else ("early" if l["k"] is not None and l["k"] > k_now else "paid")
+        elif l["marked"]:
+            l["state"] = "marked"
+        elif l["k"] is not None and l["k"] < k_now:
+            l["state"] = "unpaid"
+        elif l["k"] == k_now:
+            l["state"] = "due"
+        else:
+            l["state"] = "planned"
+
+    # ---- job x crew ----
+    pairs = {}
+    ents = set()
+    for (e, crew) in set(by_pair_l) | set(by_pair_b) | {(s["e"], s["crew"]) for s in sched_out if s["total"]}:
+        ents.add(e)
+    for e in cand:
+        j = alljobs[e]
+        if j["state"] == "active" and assigned.get(e):
+            ents.add(e)
+    for e in ents:
+        crews = {c for (x, c) in set(by_pair_l) | set(by_pair_b) if x == e} | {s["crew"] for s in sched_out if s["e"] == e and s["total"]} | assigned.get(e, set())
+        for crew in crews:
+            L, B = by_pair_l.get((e, crew), []), by_pair_b.get((e, crew), [])
+            ss = [s for s in sched_out if s["e"] == e and s["crew"] == crew]
+            housing_sched = sum(s["lodging"] for s in ss)
+            housing_lines = sum(l["housing"] for l in L)
+            housing_bills = sum(b["amount"] for b in B if b["kind"] == "housing")
+            paid = sum(b["amount"] for b in B)
+            to_date = sum(l["amount"] for l in L if l["k"] is not None and l["k"] <= k_now)
+            open_l = [l for l in L if l["state"] in ("due", "planned", "part", "unpaid") and l["k"] is not None and l["k"] >= k_now
+                      and l["got"] < l["amount"] - _tol(l["amount"])]
+            nx = min((l["k"] for l in open_l), default=None)
+            pairs[(e, crew)] = {
+                "e": e, "crew": crew, "has_sched": bool(L), "assigned": crew in assigned.get(e, set()),
+                "schedule": round(sum(l["amount"] for l in L), 2), "to_date": round(to_date, 2), "paid": round(paid, 2),
+                "housing": round(max(housing_sched, housing_lines, housing_bills), 2), "housing_bills": round(housing_bills, 2),
+                "left": round(sum(max(0.0, l["amount"] - l["got"]) for l in L if l["state"] != "marked"), 2),
+                "extra": round(sum(b["amount"] for b in B if b["line"] is None), 2),
+                "next_date": _iso(cyc.friday(nx)) if nx is not None else None,
+                "next_amount": round(sum(l["amount"] - l["got"] for l in open_l if l["k"] == nx), 2) if nx is not None else 0.0,
+            }
+
+    # ---- Drive: each schedule beside its sheet, compared live ----
+    used = defaultdict(set)
+    by_line_s = defaultdict(list)
+    for l in lines:
+        by_line_s[l["sid"]].append(l)
+    for s in sched_out:
+        fs = files.get(s["e"], [])
+        # a "covered" schedule (change-order labor the sheet folds in) carries the
+        # main sheet's file id but none of its rows: only the schedule read from
+        # the sheet is compared with it, once
+        f = next((f for f in fs if s["file_id"] and f["fid"] == s["file_id"]), None) if s["source"] != "sheet_covered" else None
+        if f and f["fid"] in used[s["e"]]:
+            f = None
+        if f:
+            used[s["e"]].add(f["fid"])
+        s["sheet"] = f
+        s["cmp"] = []
+        if not f:
+            continue
+        app = sorted(by_line_s.get(s["id"], []), key=lambda l: (l["seq"], l["id"]))
+        sh = [r for r in f["rows"] if r["amount"]]
+        for i in range(max(len(app), len(sh))):
+            a, r = (app[i] if i < len(app) else None), (sh[i] if i < len(sh) else None)
+            if a and not r:
+                s["cmp"].append(f"Payment {i + 1}: in the app ({a['amount']:,.0f} on {a['date'] or 'no date'}), not on the sheet")
+            elif r and not a:
+                s["cmp"].append(f"Payment {i + 1}: on the sheet ({r['amount']:,.0f} on {r['date'] or 'no date'}), not in the app")
+            else:
+                diff = []
+                if (a["date"] or "") != (r["date"] or ""):
+                    diff.append(f"date app {a['date'] or 'blank'}, sheet {r['date'] or 'blank'}")
+                if abs((r["amount"] or 0) - a["amount"]) > 0.5:
+                    diff.append(f"amount app {a['amount']:,.0f}, sheet {(r['amount'] or 0):,.0f}")
+                if diff:
+                    s["cmp"].append(f"Payment {i + 1}: " + "; ".join(diff))
+    for s in sched_out:
+        if s["file_id"]:
+            used[s["e"]].add(s["file_id"])
+    other_files = {e: [{"fid": f["fid"], "name": f["name"], "path": f["path"], "modified": f["modified"],
+                        "rows": len(f["rows"]), "total": round(sum(r["amount"] or 0 for r in f["rows"]), 2)}
+                       for f in fs if f["fid"] not in used[e]] for e, fs in files.items() if e in ents}
+
+    # ---- checks ----
+    with engine.connect() as conn:
+        dec = S._decisions(conn)
+    issues = [i for i in base["issues"] if i.get("entity_id") in ents and i["type"] not in REPLACED]
+
+    def add(kind, e, crew, amount, detail, sub, fp_round=-3):
+        label, sev, _ = S.ISSUE_TYPES[kind]
+        j = alljobs.get(e) or {}
+        fp = str(int(round(amount, fp_round))) if amount is not None else ""
+        i = {"key": f"{kind}:{e}:{sub}"[:158], "type": kind, "label": label, "severity": sev, "entity_id": e, "job": j.get("name"),
+             "pm": j.get("pm"), "crew": crew, "state": j.get("state"), "amount": round(amount, 2) if amount is not None else None,
+             "detail": detail, "fingerprint": fp, "decision": None, "changed": False}
+        x = dec.get(i["key"])
+        if x:
+            i["changed"] = (x["fingerprint"] or "") != fp
+            i["decision"] = {"status": x["status"], "label": S.DECISION_LABELS.get(x["status"], x["status"]),
+                             "amount": float(x["amount"]) if x["amount"] is not None else None, "note": x["note"],
+                             "by": x["decided_by"], "at": str(x["decided_at"])}
+        issues.append(i)
+
+    m = lambda v: f"${v:,.0f}"
+    jobs = {}
+    for e in sorted(ents):
+        j = alljobs[e]
+        P = [p for (x, _), p in pairs.items() if x == e]
+        est, pend = j["est"].get(S.LAB, 0.0), (j.get("pend") or {}).get(S.LAB, 0.0)
+        lod_est, lod_pend = j["est"].get("Lodging", 0.0), (j.get("pend") or {}).get("Lodging", 0.0)
+        paid = sum(p["paid"] for p in P)
+        housing = sum(p["housing"] for p in P)
+        labor_paid = paid - housing
+        budget = est + pend
+        if budget > 0 and labor_paid > budget + _tol(budget):
+            over = labor_paid - budget
+            why = f"Labor estimate {m(est)}" + (f" + {m(pend)} on pending change orders" if pend else "") + f". Paid the crews {m(paid)}"
+            why += f", {m(housing)} of it housing, so {m(labor_paid)} for labor." if housing else ", none of it recorded as housing."
+            if (lod_est + lod_pend) and not housing:
+                why += f" The estimate has {m(lod_est + lod_pend)} of lodging: if the crew housed itself, type it in the Housing column."
+            add("over_est", e, ", ".join(sorted(p["crew"] for p in P if p["paid"])) or None, over, why, "job")
+        for p in P:
+            if p["has_sched"]:
+                ahead = p["paid"] - p["to_date"]
+                if ahead > _tol(p["to_date"]):
+                    add("ahead", e, p["crew"], ahead,
+                        f"Scheduled through the next pay Friday ({cyc.friday(k_now):%b %-d}): {m(p['to_date'])}. Paid: {m(p['paid'])}"
+                        + (f" (all {m(p['schedule'])} of the schedule and {m(p['paid'] - p['schedule'])} more)" if p["paid"] > p["schedule"] + 1 else "")
+                        + ".", p["crew"][:60])
+            elif p["paid"] > 0 or (j["state"] == "active" and p["assigned"]):
+                add("crew_no_sched", e, p["crew"], p["paid"] or None,
+                    (f"Paid {m(p['paid'])} on this job in QuickBooks" if p["paid"] else "Assigned to this running job in Project Setup")
+                    + ", with no crew pay schedule.", p["crew"][:60], fp_round=-2)
+
+    def is_open(i):
+        return i["decision"] is None or i["changed"] or i["decision"]["status"] in S.OPEN_STATUSES
+
+    for e in sorted(ents):
+        j = alljobs[e]
+        mine = [i for i in issues if i["entity_id"] == e and is_open(i) and i["type"] not in PAPER and i["type"] not in DRIVE]
+        types = {i["type"] for i in mine}
+        status = ("over" if "over_est" in types else "nosched" if "crew_no_sched" in types
+                  else "ahead" if "ahead" in types else "look" if mine else "good")
+        jobs[e] = {"id": e, "name": j["name"], "pm": j["pm"], "state": j["state"], "start": j["start"], "end": j["end"],
+                   "contract": j.get("contract"), "labor_est": round(j["est"].get(S.LAB, 0.0), 2),
+                   "labor_pend": round((j.get("pend") or {}).get(S.LAB, 0.0), 2),
+                   "lodging_est": round(j["est"].get("Lodging", 0.0), 2), "lodging_pend": round((j.get("pend") or {}).get("Lodging", 0.0), 2),
+                   "lodging_act": round(j["act"].get("Lodging", 0.0), 2), "status": status,
+                   "drive_differs": sum(len(s["cmp"]) for s in sched_out if s["e"] == e)}
+
+    for l in lines:
+        l.pop("d", None)
+    for b in bills:
+        b.pop("d", None)
+    return {
+        "asof": today.isoformat(), "anchor": cyc.anchor.isoformat(), "k_now": k_now, "on_cycle": [cyc.on, cyc.fridays],
+        "rules": base["rules"], "issue_types": {k: {"label": v[0], "decisions": v[2]} for k, v in S.ISSUE_TYPES.items()},
+        "jobs": jobs, "pairs": list(pairs.values()), "scheds": [s for s in sched_out if s["e"] in ents],
+        "lines": [l for l in lines if l["e"] in ents], "bills": [b for b in bills if b["e"] in ents],
+        "lodging": [x for x in lodging_out if x["e"] in ents], "other_files": other_files,
+        "issues": [i for i in issues if i["entity_id"] in ents],
+        "other_checks": sum(1 for i in base["issues"] if i.get("entity_id") not in ents),
+        "snapshot": base.get("snapshot"),
+    }

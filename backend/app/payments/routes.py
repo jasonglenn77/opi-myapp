@@ -454,9 +454,19 @@ def patch_installment(inst_id: int, body: InstallmentBody, user=Depends(get_curr
     if not sets and not hz_set:
         return {"ok": True}
     sets.append("edited=1")
+    inv_moved = False
     with engine.begin() as conn:
         old = _sheet_row(conn, inst_id)
         before = _inst_row(conn, inst_id)
+        if body.pay_date is not None and body.send_invoice_date is None and before and params["pd"]:
+            # 2026-12-05 (Shanna): the crew invoice date follows the pay date
+            # (pay - the schedule's lead days) unless someone set it to something else
+            lead = int(conn.execute(text("SELECT invoice_lead_days FROM project_payment_schedules WHERE id = :s"),
+                                    {"s": before["schedule_id"]}).scalar() or 7)
+            was_inv, was_pay = _parse_d(before["send_invoice_date"]), _parse_d(before["pay_date"])
+            if was_inv is None or (was_pay and was_inv == was_pay - timedelta(days=lead)):
+                sets.append("send_invoice_date=:inv"); params["inv"] = params["pd"] - timedelta(days=lead)
+                inv_moved = True
         conn.execute(text(f"UPDATE project_payment_installments SET {', '.join(sets)} WHERE id=:id"), params)
         if hz_set and before:
             # #39: housing typed on this line; the next untyped open line takes the rest
@@ -470,7 +480,7 @@ def patch_installment(inst_id: int, body: InstallmentBody, user=Depends(get_curr
             new = {"pay_date": params.get("pd"), "send_invoice_date": params.get("inv"), "amount": params.get("amt")}
             for f, v in new.items():
                 if f in ("pay_date", "send_invoice_date", "amount") and (
-                        (f == "pay_date" and body.pay_date is not None) or (f == "send_invoice_date" and body.send_invoice_date is not None)
+                        (f == "pay_date" and body.pay_date is not None) or (f == "send_invoice_date" and (body.send_invoice_date is not None or inv_moved))
                         or (f == "amount" and body.amount is not None)):
                     OV.record(conn, OV.PAYMENT, "project_payment_installments", inst_id, f, v, old[f],
                               user_email=user.get("email"), **_ov_ctx(old))

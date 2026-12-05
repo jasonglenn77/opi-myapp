@@ -60,6 +60,12 @@ ISSUE_TYPES = {
     "file": ("Payment file not matched to a project", 3, [["fix_sheet", "Rename or move the file"], ["explained", "Ignore this file"]]),
     "app_edit": ("Changed in the app, not in Drive", 3, [["fix_sheet", "Update the sheet"], ["explained", "Keep it in the app only"]]),
     "no_forms": ("Crew forms missing", 3, [["get_form", "Get it from the crew"], ["explained", "Not needed"]]),
+    # 2026-12-05 crew pay review (review.py): judged per crew, with housing counted once
+    "over_est": ("Over the estimate", 1,
+                 [["co_coming", "Change order coming"], ["includes_lodging", "Housing is in the pay"], ["real_overage", "Real overage"], ["explained", "Explained"]]),
+    "ahead": ("Paid ahead of schedule", 2,
+              [["agreed_early", "Agreed to pay early"], ["update_schedule", "Schedule needs updating"], ["hold", "Hold payments"], ["explained", "Explained"]]),
+    "crew_no_sched": ("Crew has no pay schedule", 2, [["create_schedule", "Create a schedule"], ["explained", "Not needed"]]),
     "misfiled_estimate": ("Pending estimate filed under the customer", 2,
                           [["move_in_qbo", "Belongs to this job: move it in QuickBooks"], ["explained", "Separate quote"]]),
 }

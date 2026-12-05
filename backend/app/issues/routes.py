@@ -126,7 +126,7 @@ def _crew(out):
             continue
         out.append(_item("crew", i["key"], SEV.get(i["severity"], "info"), i["label"], entity_id=i["entity_id"], job=i["job"],
                          pm=i.get("pm"), detail=" · ".join(x for x in (i.get("crew"), i.get("detail")) if x), amount=i.get("amount"),
-                         link="#/crew-payments", source="Contractor Payments", category=i["label"],
+                         link=f"#/crew-payments?job={i['entity_id']}" if i.get("entity_id") else "#/crew-payments/checks", source="Contractor Payments", category=i["label"],
                          decision=dec["label"] if dec else None))
 
 

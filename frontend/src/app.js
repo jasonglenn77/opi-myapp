@@ -21,6 +21,7 @@ import { trackerPage } from "./pages/tracker.js";
 import { reviewPage } from "./pages/review.js";
 import { assumptionsPage } from "./pages/assumptions.js";
 import { crewPaymentsPage } from "./pages/crew-payments.js";
+import { crewPayPage } from "./pages/crew-pay.js";
 import { progressPage } from "./pages/progress.js";
 import { runningPage } from "./pages/running.js";
 import { moneyPage } from "./pages/money.js";
@@ -56,6 +57,7 @@ const ROUTE_CAPS = {
   "#/cashflow":   "page.cashflow",
   "#/revenue":    "page.cashflow",
   "#/crew-payments": "page.cashflow",
+  "#/crew-payments/checks": "page.cashflow",
   "#/customers":  "page.customers",
   "#/pipeline":   "page.estimate",
   "#/estimate":   "page.estimate",
@@ -316,7 +318,8 @@ async function routePage() {
   if (hash === "#/tracker") return trackerPage(route);
   if (hash === "#/review") return reviewPage(route);
   if (hash === "#/assumptions") return assumptionsPage(route);
-  if (hash === "#/crew-payments") return crewPaymentsPage(route);
+  if (hash.split("?")[0] === "#/crew-payments") return crewPayPage(route);            // ?job= opens a job
+  if (hash.split("?")[0] === "#/crew-payments/checks") return crewPaymentsPage(route);  // ?tab=issues|runs|forms
   if (hash === "#/progress") return progressPage(route);
   if (hash === "#/running") return runningPage(route);
   if (hash === "#/money") return moneyPage(route);

@@ -1,4 +1,10 @@
-// Contractor Payments: the one home for crew pay. The plan comes from the Payment
+// Contractor Payments, all checks (#/crew-payments/checks). Since 2026-12-05 the
+// main Contractor Payments page is the crew pay review (crew-pay.js); this page
+// keeps the full list of checks across every job, pay run approvals and the
+// crew forms on file. Its "By job" and "By crew" tabs were retired: the review's
+// Jobs and Pay Fridays views replace them.
+//
+// Original notes: the one home for crew pay. The plan comes from the Payment
 // Schedules in Drive, the actuals from QuickBooks, and every inconsistency between
 // them is listed here with the decision it needs.
 //
@@ -32,13 +38,14 @@ const C = {
 const SEV = { 1: "#be123c", 2: "#b45309", 3: "#64748b" };
 const OPEN = ["hold", "update_schedule", "still_owed", "create_schedule", "record_in_qbo", "fix_sheet", "fix_setup", "tag_in_qbo", "not_recorded", "get_form", "move_in_qbo"];
 const isOpen = (i) => !i.decision || i.changed || OPEN.includes(i.decision.status);
-const TABS = [["issues", "Needs a decision"], ["jobs", "By job"], ["runs", "Pay runs"], ["crews", "By crew"], ["forms", "Crew forms"]];
+const TABS = [["issues", "All checks"], ["runs", "Pay runs"], ["forms", "Crew forms"]];
 
 export async function crewPaymentsPage(routeFn) {
-  const st = { tab: "issues", data: null, q: "", pm: "", crew: "", show: "open", openType: new Set(), editing: null, sort: "job", formView: "any", formScope: "recent" };
+  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("tab");
+  const st = { tab: TABS.some(([k]) => k === want) ? want : "issues", data: null, q: "", pm: "", crew: "", show: "open", openType: new Set(), editing: null, sort: "job", formView: "any", formScope: "recent" };
   setShell({
-    title: "Contractor Payments",
-    subtitle: "What each crew should be paid, what QuickBooks shows paid, and every difference that needs a decision.",
+    title: "Contractor Payments: all checks",
+    subtitle: "Every check across all jobs, pay run approvals, and crew forms on file.",
     bodyHtml: `<div id="cpRoot"><div class="card p-6 text-sm text-black/45">Loading crew payments…</div></div>`,
     routeFn,
   });
@@ -144,40 +151,6 @@ export async function crewPaymentsPage(routeFn) {
   }
 
   // ── by job ────────────────────────────────────────────────────────────────
-  function jobsTab() {
-    const rows = st.data.rows.filter(match);
-    const SORTS = { job: (a, b) => a.job.localeCompare(b.job), gap: (a, b) => (b.paid - b.schedule) - (a.paid - a.schedule), next: (a, b) => (a.next_date || "9").localeCompare(b.next_date || "9") };
-    rows.sort(SORTS[st.sort]);
-    const stateChip = (r) => r.state === "finished" ? chip("Finished", C.quiet) : r.state === "active" ? chip("In progress", C.info) : chip("Not started", C.quiet);
-    const gap = (r) => {
-      if (!r.schedule) return r.paid ? chip("No schedule", C.warn) : "";
-      const d = r.paid - r.schedule, tol = Math.max(st.data.rules.tol_abs, st.data.rules.tol_pct * r.schedule);
-      if (d > tol) return chip(`${fmtMoney(d)} over`, C.bad);
-      if (r.state === "finished" && d < -tol) return chip(`${fmtMoney(-d)} under`, C.warn);
-      return r.state === "finished" ? chip("Matches", C.good) : "";
-    };
-    return `<section class="card p-4"><div class="flex items-center justify-between gap-3 flex-wrap mb-2">
-        <div class="text-xs text-black/50">${rows.length} job and crew rows. Jobs ending in the last year, in progress or not started.</div>
-        <label class="text-xs text-black/55">Sort <select id="cpSort" class="input text-xs" style="width:auto">${[["job", "Job"], ["gap", "Paid over schedule"], ["next", "Next payment"]].map(([k, l]) => `<option value="${k}"${st.sort === k ? " selected" : ""}>${l}</option>`).join("")}</select></label>
-      </div>
-      <div class="overflow-x-auto"><table class="w-full text-sm">
-      <thead><tr class="text-[11px] uppercase tracking-wide text-black/45">
-        <th class="py-2 pr-3 text-left">Job</th><th class="py-2 pr-3 text-left">Crew</th><th class="py-2 pr-3 text-right">Estimate labor</th><th class="py-2 pr-3 text-right">Pending</th>
-        <th class="py-2 pr-3 text-right">Schedule</th><th class="py-2 pr-3 text-right">Paid</th><th class="py-2 pr-3 text-right">Left to pay</th><th class="py-2 pr-3 text-left">Next</th><th class="py-2 text-left"></th></tr></thead>
-      <tbody>${rows.map((r) => `<tr class="border-t border-black/[0.06] align-top">
-        <td class="py-2 pr-3"><button class="text-left font-semibold hover:underline" data-job="${escapeHtml(r.entity_id)}" data-name="${escapeHtml(r.job)}">${escapeHtml(r.job)}</button>
-          <div class="text-[11px] text-black/45 mt-0.5">${stateChip(r)} ${escapeHtml(r.pm || "")}${r.schedules.length > 1 ? ` · ${r.schedules.length} schedules` : ""}${r.lodging ? ` · ${fmtMoney(r.lodging)} is lodging` : ""}</div></td>
-        <td class="py-2 pr-3">${escapeHtml(r.crew)}</td>
-        <td class="py-2 pr-3 text-right tabular-nums">${money(r.budget)}</td>
-        <td class="py-2 pr-3 text-right tabular-nums text-black/55">${r.pending ? fmtMoney(r.pending) : ""}</td>
-        <td class="py-2 pr-3 text-right tabular-nums">${money(r.schedule)}</td>
-        <td class="py-2 pr-3 text-right tabular-nums font-semibold">${money(r.paid)}<div class="text-[10px] font-normal text-black/40">${r.last_paid ? `last ${day(r.last_paid)}` : ""}</div></td>
-        <td class="py-2 pr-3 text-right tabular-nums">${r.state !== "finished" ? money(Math.max(0, r.remaining)) : ""}</td>
-        <td class="py-2 pr-3 whitespace-nowrap text-xs">${r.next_date ? `${day(r.next_date)}<div class="text-black/45 tabular-nums">${fmtMoney(r.next_amount)}</div>` : ""}</td>
-        <td class="py-2">${gap(r)}</td></tr>`).join("") || `<tr><td colspan="9" class="py-4 text-black/45">No rows with these filters.</td></tr>`}</tbody></table></div></section>`;
-  }
-
-  // ── pay runs ──────────────────────────────────────────────────────────────
   function runsTab() {
     const d = st.data, sign = d.can_sign;
     const rows = d.runs.filter(match);
@@ -213,28 +186,6 @@ export async function crewPaymentsPage(routeFn) {
       }).join("");
   }
 
-  function crewsTab() {
-    const rows = st.data.crews.filter((c) => !st.q || c.crew.toLowerCase().includes(st.q.toLowerCase()));
-    return `<section class="card p-4"><div class="overflow-x-auto"><table class="w-full text-sm">
-      <thead><tr class="text-[11px] uppercase tracking-wide text-black/45"><th class="py-2 pr-3 text-left">Crew</th><th class="py-2 pr-3 text-right">Jobs</th><th class="py-2 pr-3 text-right">Scheduled</th><th class="py-2 pr-3 text-right">Paid</th><th class="py-2 pr-3 text-right">Paid vs scheduled</th><th class="py-2 text-right">Left on open jobs</th></tr></thead>
-      <tbody>${rows.map((c) => `<tr class="border-t border-black/[0.06]">
-        <td class="py-2 pr-3 font-semibold"><button class="hover:underline" data-crewfilter="${escapeHtml(c.crew)}">${escapeHtml(c.crew)}</button></td>
-        <td class="py-2 pr-3 text-right tabular-nums">${c.jobs}</td><td class="py-2 pr-3 text-right tabular-nums">${fmtMoney(c.schedule)}</td>
-        <td class="py-2 pr-3 text-right tabular-nums">${fmtMoney(c.paid)}</td>
-        <td class="py-2 pr-3 text-right tabular-nums ${c.paid > c.schedule ? "text-rose-700 font-semibold" : ""}">${fmtMoney(c.paid - c.schedule)}</td>
-        <td class="py-2 text-right tabular-nums">${fmtMoney(c.remaining)}</td></tr>`).join("")}</tbody></table></div></section>`;
-  }
-
-  // ── crew forms ────────────────────────────────────────────────────────────
-  const FORM_VIEWS = [
-    ["any", "Missing a form", (f) => f.missing.length],
-    ["none", "No forms at all", (f) => f.none && f.missing.length],
-    ["completion", "No completion form", (f) => f.missing.includes("completion")],
-    ["kickoff", "No kickoff checklist", (f) => f.missing.includes("kickoff")],
-    ["daily", "No daily forms", (f) => f.missing.includes("daily")],
-    ["all", "Every job", () => true],
-  ];
-
   function formsTab() {
     const base = (st.data.forms || []).filter(match).filter((f) => st.formScope === "all" || f.recent);
     const view = FORM_VIEWS.find(([k]) => k === st.formView);
@@ -267,10 +218,10 @@ export async function crewPaymentsPage(routeFn) {
       ${tiles()}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${st.tab === k}" data-tab="${k}" class="tab">${l}${counts[k] ? ` <span class="tab-n">${counts[k]}</span>` : ""}</button>`).join("")}</div>
-        <div class="flex gap-2"><button class="pd-btn" id="cpExport">Export to Excel</button></div>
+        <div class="flex gap-2"><a class="pd-btn" href="#/crew-payments">Back to crew pay</a><button class="pd-btn" id="cpExport">Export to Excel</button></div>
       </div>
       ${filters()}
-      <div class="grid gap-3" id="cpBody" style="grid-template-columns:minmax(0,1fr)">${st.tab === "issues" ? issuesTab() : st.tab === "jobs" ? jobsTab() : st.tab === "runs" ? runsTab() : st.tab === "forms" ? formsTab() : crewsTab()}</div>
+      <div class="grid gap-3" id="cpBody" style="grid-template-columns:minmax(0,1fr)">${st.tab === "issues" ? issuesTab() : st.tab === "runs" ? runsTab() : formsTab()}</div>
       <p class="text-xs text-white/60" style="max-width:52rem">Paid means QuickBooks bills and checks for contract labor tagged to the job. A job and crew match within ${fmtMoney(d.rules.tol_abs)} or ${Math.round(d.rules.tol_pct * 100)}%, the same tolerance the Cash Flow forecast uses. Updated from QuickBooks and Drive nightly.</p>
     </div>`;
     if (st.focus) { const el = document.getElementById(st.focus); if (el) { el.focus(); el.setSelectionRange?.(el.value.length, el.value.length); } }
@@ -319,7 +270,6 @@ export async function crewPaymentsPage(routeFn) {
     if (t.dataset.edit) { st.editing = st.editing === t.dataset.edit ? null : t.dataset.edit; render(); return; }
     if (t.hasAttribute("data-cancel")) { st.editing = null; render(); return; }
     if (t.dataset.clear) { await decide(t.dataset.clear, null, null, null); return; }
-    if (t.dataset.crewfilter) { st.crew = t.dataset.crewfilter; st.tab = "jobs"; render(); return; }
     if (t.dataset.job) { openJobPanel(t.dataset.job, t.dataset.name, () => load()); return; }
     if (t.dataset.appr) {
       const id = Number(t.dataset.id);
@@ -339,7 +289,7 @@ export async function crewPaymentsPage(routeFn) {
 }
 
 // One job's crew forms, listed like a folder. Each opens in the document viewer.
-function openFormsPanel(entityId, name) {
+export function openFormsPanel(entityId, name) {
   const wrap = document.createElement("div");
   wrap.style.cssText = "position:fixed;inset:0;z-index:65;background:rgba(15,23,33,.35);display:flex;justify-content:flex-end";
   wrap.innerHTML = `<div role="dialog" aria-modal="true" aria-label="Crew forms for ${escapeHtml(name || "project")}" style="background:#f4f6f8;width:min(620px,100vw);height:100%;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,.28)">

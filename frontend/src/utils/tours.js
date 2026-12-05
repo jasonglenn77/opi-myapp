@@ -213,11 +213,12 @@ export const TOURS = {
   "#/crew-payments": {
     title: "Contractor Payments",
     steps: [
-      { title: "Contractor Payments", body: "Each crew's payment schedule against what QuickBooks shows was actually paid, job by job. Use it to see what's owed, catch overpayments, and record decisions on differences." },
-      { el: "#cpRoot .tabs", title: "Views", body: "• Needs a decision: differences to settle (paid over the schedule, labor over the estimate…).\n• By job, Pay runs, By crew: the same payments grouped three ways.\n• Crew forms: what crews reported." },
-      { el: "#cpQ, #cpPm", title: "Filters", body: "Search, PM, crew, and which jobs to show." },
-      { el: "#cpBody", title: "Payments", body: "Open a job to see each scheduled payment and the QuickBooks bills that covered it. Decide records what to do about a difference, with a note." },
-      { el: "#cpExport", title: "Export", body: "Download what's shown to Excel." },
+      { title: "Contractor Payments", body: "Crew pay for every open job: what each crew is scheduled, what QuickBooks paid, and which jobs need a look. Edit a crew's payments right here." },
+      { el: "#cpChips", title: "Which jobs need a look", body: "• Over the estimate: labor paid (minus the crew's housing) is above the estimate and pending change orders.\n• No schedule: a crew was paid, or is assigned to a running job, with no pay schedule.\n• Paid ahead: a crew got more than its schedule through the next pay Friday, still within the estimate.\nClick one to show only those jobs." },
+      { el: "#cpNext", title: "Next pay Fridays", body: "What's still to pay on each of the next four pay Fridays. Click one to jump to it." },
+      { el: "#cpr .tabs", title: "Views", body: "• Pay Fridays: crews down the side, every other Friday across. Open a crew to see its jobs.\n• Jobs: one row per job.\n• Paperwork: crew forms missing." },
+      { el: "#cpMain", title: "Open a job", body: "Click a job or an amount. The side pane shows what needs a look (record a decision), each crew pay schedule beside its Drive sheet, the QuickBooks bills that paid each payment, and lodging. Change a pay date and the crew invoice date moves with it." },
+      { title: "More", body: "Pay run approvals, every check across all jobs and the crew forms on file are under More." },
     ],
   },
   "#/pay-dates": {
