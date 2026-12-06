@@ -2468,9 +2468,9 @@ fieldset.ap-ro select, fieldset.ap-ro input { opacity: 1; color: inherit; }
 .pdb-tr .dot{flex:none;width:8px;height:8px;border-radius:50%;background:#be123c;box-shadow:0 0 0 3px #fff1f2}
 .pdb .trk{position:relative}
 .pdb .gl{position:absolute;top:0;bottom:0;width:1px;background:rgba(0,0,0,.05)}
-.pdb .today{position:absolute;top:0;bottom:0;width:2px;background:#e11d48;z-index:2}
-.pdb .today span{position:absolute;top:-13px;left:4px;font-size:10px;font-weight:800;color:#e11d48;background:#fff;padding:0 3px;border-radius:3px;white-space:nowrap}
-.pdb-jt .today span{top:0}
+.pdb .pdb-today{position:absolute;top:0;bottom:0;width:2px;background:#e11d48;z-index:2}
+.pdb .pdb-today span{position:absolute;top:-13px;left:4px;font-size:10px;font-weight:800;color:#e11d48;background:#fff;padding:0 3px;border-radius:3px;white-space:nowrap}
+.pdb-jt .pdb-today span{top:0}
 .pdb .bar{position:absolute;top:7px;height:22px;border-radius:7px;background:linear-gradient(90deg,var(--hue2),var(--hue));color:#fff;font-size:11.5px;font-weight:700;padding:0 7px;display:flex;align-items:center;overflow:hidden;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.18)}
 .pdb .bar.cl{border-top-left-radius:0;border-bottom-left-radius:0}
 .pdb .bar.cr{border-top-right-radius:0;border-bottom-right-radius:0}
@@ -2596,3 +2596,22 @@ a.pdb-sr:hover{background:#f6faff}
   .pdb-view{min-width:0;flex:1;grid-template-columns:1fr;padding:8px 10px}
   .pdb-view span{font-size:12px}
 }
+
+/* 12/6 review: spacing inside the views, search beside the view tabs, attention list fills its card */
+#pdbBody{display:flex;flex-direction:column;gap:12px}
+.pdb-vrow{display:flex;gap:10px 12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.pdb-vrow .pdb-views{margin:0;flex:1 1 560px}
+.pdb-tools{flex:none}
+.pdb-tools{display:flex;gap:8px;align-items:center}
+.pdb-chips{flex:none}
+.pdb-attc{position:relative;min-height:420px}
+.pdb-attc .pdb-att{position:absolute;top:48px;left:16px;right:16px;bottom:14px;max-height:none}
+@media (max-width:1250px){.pdb-attc{min-height:0}.pdb-attc .pdb-att{position:static;max-height:min(64vh,640px)}}
+
+/* work-day pop-up: one choice, then Save (12/6) */
+.wd-pick{display:flex;gap:6px;flex-wrap:wrap}
+.wd-pick button{display:inline-flex;align-items:center;gap:7px;border:1px solid rgba(0,0,0,.15);background:#fff;border-radius:10px;padding:7px 12px;font-size:13px;font-weight:700;color:#111827;cursor:pointer}
+.wd-pick button .wd-cell{width:14px;height:14px;min-height:0;border-radius:4px;display:inline-block;padding:0}
+.wd-pick button[aria-checked=true]{border-color:#2563eb;box-shadow:0 0 0 2px #2563eb inset;background:#eff6ff}
+.wd-pick button:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.pml-setupd{margin-top:6px;padding:7px 9px;border-radius:9px;background:#fffbeb;border:1px solid #fde68a;display:grid;gap:2px}

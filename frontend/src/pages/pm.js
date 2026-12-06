@@ -15,6 +15,20 @@ import { mountPmLifecycle, mountPmSchedule } from "./pm-lifecycle.js";
 import { tabs } from "../utils/ui.js";
 
 const fmtDate = (v) => (v ? String(v).slice(0, 10) : "");
+// crew line status (Crew tab)
+const STATUS = {
+  needs_attention: { label: "Needs attention", cls: "bg-amber-100 text-amber-800" },
+  pending:         { label: "Pending",         cls: "bg-amber-100 text-amber-800" },
+  not_started:     { label: "Not started",     cls: "bg-violet-100 text-violet-700" },
+  in_progress:     { label: "In progress",     cls: "bg-blue-100 text-blue-700" },
+  on_hold:         { label: "On hold",         cls: "bg-slate-200 text-slate-700" },
+  completed:       { label: "Complete",        cls: "bg-emerald-100 text-emerald-800" },
+  canceled:        { label: "Canceled",        cls: "bg-black/10 text-black/50" },
+};
+const statusBadge = (s) => {
+  const m = STATUS[s] || { label: s || "—", cls: "bg-black/10 text-black/50" };
+  return `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${m.cls}">${escapeHtml(m.label)}</span>`;
+};
 
 // ── PM job tabs ──────────────────────────────────────────────────────────────
 // The job's working tabs, mounted inside the Projects dashboard's working mode
@@ -595,7 +609,7 @@ const crewLabelOf = (ctx) => {
 };
 const flagChip = `<span class="pm-flagchip">⚑ red flag</span>`;
 
-function submissionRowHtml(s, { showStatus = false } = {}) {
+export function submissionRowHtml(s, { showStatus = false } = {}) {
   const statusBit = !showStatus ? "" : (s.status === "reviewed"
     ? `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800">Reviewed</span>`
     : `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800">Needs review</span>`);
@@ -614,43 +628,7 @@ function submissionRowHtml(s, { showStatus = false } = {}) {
     </button>`;
 }
 
-export async function mountFormsQueue(host, showAll, onItems) {
-  if (!host) return;
-  host.innerHTML = `<div class="card p-4 text-sm text-black/40">Loading form submissions…</div>`;
-  let q;
-  try { q = await api(`/forms/queue${showAll ? "?all=1" : ""}`); }
-  catch (e) {
-    host.innerHTML = `<div class="card p-4 text-sm text-red-700">Failed to load form submissions: ${escapeHtml(e?.message || String(e))}</div>`;
-    return;
-  }
-  const items = q.items || [];
-  if (onItems) { try { onItems(items); } catch (_) {} }
-  const counts = q.counts || { unreviewed: items.length, red_flags: 0 };
-  const LIMIT = 12;
-  let expanded = false;
-
-  const render = () => {
-    const shown = expanded ? items : items.slice(0, LIMIT);
-    host.innerHTML = `
-      <div class="flex items-center gap-2 mb-2 flex-wrap">
-        <div class="text-sm font-extrabold text-white">Form submissions${q.scope === "all" ? " (all projects)" : ""}</div>
-        <span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800">${counts.unreviewed} to review</span>
-        ${counts.red_flags ? `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-red-100 text-red-800">⚑ ${counts.red_flags} red flag${counts.red_flags === 1 ? "" : "s"}</span>` : ""}
-      </div>
-      ${items.length
-        ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">${shown.map((s) => submissionRowHtml(s)).join("")}</div>`
-        : `<div class="rounded-xl border border-dashed border-white/20 px-4 py-4 text-center text-xs text-white/50">No unreviewed submissions. Crews submit from their #/field link.</div>`}
-      ${items.length > LIMIT && !expanded ? `<button type="button" id="pmQueueMore" class="pm-btn mt-2">Show all ${items.length}</button>` : ""}`;
-    host.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () =>
-      openSubmissionModal(b.getAttribute("data-sub"), () => mountFormsQueue(host, showAll, onItems))));
-    host.querySelector("#pmQueueMore")?.addEventListener("click", () => { expanded = true; render(); });
-  };
-  render();
-}
-
-// Detail modal: answers grouped by the template's sections, media as open-able
-// document links, "Mark reviewed" for unreviewed submissions.
-async function openSubmissionModal(subId, onChange) {
+export async function openSubmissionModal(subId, onChange) {
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4";
   overlay.innerHTML = `<div class="pm-modal-card"><div class="pm-modal-body"><div class="text-sm text-black/40 py-4">Loading submission…</div></div></div>`;
@@ -1981,9 +1959,6 @@ function openPmReceiptModal(qboId, onSaved) {
     }
   });
 }
-
-// ── shell mount ──────────────────────────────────────────────────────────────
-
 
 // "My work": the PM's own slice of Setup, Closeout, past-due dates and issues
 // (GET /api/pm/my-work). Each job opens its PM project page.

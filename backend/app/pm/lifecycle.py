@@ -357,6 +357,13 @@ def _evidence(step, m, fx, today):
     a = step.get("auto")
     docs = fx["docs"]
     if a == "setup_ready":
+        su = fx.get("setup")
+        if su is not None:
+            # one job's page (12/6): done only when Project Setup's own steps are
+            # all done or not needed, not merely because the job has started
+            if su["open"]:
+                return False, None, None
+            return True, None, "Every Project Setup step done" + (" (a re-review is open)" if su.get("review") else "")
         st = fx.get("status") or {}
         if st.get("status") and st["status"] != "setup":
             return True, None, "Project Setup finished" + (" (a re-review is open)" if st.get("needs_review") else "")
@@ -756,6 +763,24 @@ def pm_summary(conn, eid):
             "completed_on": str(fx["pm"].get("completed_on") or "") or None}
 
 
+def _setup_state(conn, eid):
+    """Project Setup's steps for one job (the same rows Setup shows): what's still
+    open and Setup's flags (e.g. the Job Schedule shows a different crew). None if
+    Setup can't place the job (then the board's rule applies)."""
+    from datetime import date as _date
+    from fastapi import HTTPException as _HE
+    from app.setup import routes as SR
+    try:
+        o, d = SR._one(conn, eid)
+        r = SR._row(o, d, _date.today())
+    except _HE:
+        return None
+    open_ = [{"key": x["key"], "label": x["label"], "state": x["state"]} for x in r["steps"] if x["state"] in ("todo", "waiting", "review")]
+    return {"key": r["key"], "done": r["done"], "total": r["total"], "open": open_,
+            "review": any(x["state"] == "review" for x in r["steps"]),
+            "flags": [{"tone": f["tone"], "text": f["text"]} for f in r.get("flags") or []]}
+
+
 @router.get("/project/{eid}/lifecycle")
 def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
     from app.billing.routes import _canonical_status
@@ -766,6 +791,7 @@ def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
         from app.pm.workdays import calendars
         cal = calendars(conn, [eid], today)[eid]
         fx["cal"] = cal
+        fx["setup"] = _setup_state(conn, eid)
         cd = crew_days(conn, [eid], {eid: m}, today, {eid: cal})[eid]
         rec = _receipts_today(conn, [eid], today).get(eid, 0)
         msgs = conn.execute(text("""SELECT id, kind, status, to_addr, subject, note, by_email, at FROM project_comms
@@ -821,6 +847,7 @@ def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
         "today_date": str(today), "deadline_hour": DAILY_DEADLINE_HOUR,
         "stages": stages, "next": next_step(st),
         "crew_days": cd, "spend": _spend([eid]).get(eid), "today": td,
+        "setup": fx.get("setup"),
         "ready": {"status": (fx.get("status") or {}).get("status"), "why": (fx.get("status") or {}).get("why"),
                   "needs_review": bool((fx.get("status") or {}).get("needs_review"))},
         "pm": {"setup_done_at": str(fx["pm"].get("setup_done_at") or "") or None,

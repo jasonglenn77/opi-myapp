@@ -102,6 +102,19 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
     return b.join("");
   };
 
+  // Project Setup's own steps and flags (12/6): the office does these; the PM sees
+  // what's still open, e.g. the Job Schedule showing a different crew.
+  const su = d.setup;
+  const setupDetail = () => {
+    if (!su) return "";
+    const fl = su.flags.filter((f) => f.tone !== "info" && !/^Dates set/.test(f.text));
+    if (!su.open.length && !fl.length) return "";
+    return `<div class="pml-setupd">
+      <div class="text-[11px] text-black/60"><b>Project Setup: ${su.done} of ${su.total} steps done.</b>${su.open.length ? ` Still open: ${su.open.map((x) => esc(x.label.replace(/ \(.*\)$/, "")) + (x.state === "review" ? " (re-review)" : x.state === "waiting" ? " (waiting)" : "")).join("; ")}.` : ""}</div>
+      ${fl.map((f) => `<div class="text-[11px] ${f.tone === "bad" ? "text-rose-700" : "text-amber-800"} mt-0.5">⚑ ${esc(f.text)}</div>`).join("")}
+      <a class="text-[11px] underline text-black/60" href="#/setup?job=${encodeURIComponent(su.key)}">Open in Project Setup</a></div>`;
+  };
+
   const stepRow = (s) => {
     const [l, c] = STATE_CHIP[s.state] || [s.state, C.quiet];
     const muted = ["done", "not_needed", "optional", "not_recorded"].includes(s.state);
@@ -114,6 +127,7 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
         <div class="text-[13px] font-semibold text-ink-900 mt-1">${esc(s.label)}</div>
         ${s.hint && !muted ? `<div class="text-[11px] text-black/45">${esc(s.hint)}</div>` : ""}
         ${s.note && s.ticked ? `<div class="text-[11px] text-black/55 mt-0.5">Note: ${esc(s.note)}</div>` : ""}
+        ${s.key === "setup_ready" ? setupDetail() : ""}
       </div>
       <div class="pml-step-act">${actions(s)}</div>
     </div>`;
@@ -418,6 +432,13 @@ export async function mountPmSchedule(container, qboId, switchTab) {
   try { w = await api(`/pm/project/${encodeURIComponent(qboId)}/workdays`); }
   catch (e) { container.innerHTML = `<div class="p-5 text-sm text-red-700">Couldn't load the work days: ${esc(e?.message || String(e))}</div>`; return; }
   const reload = () => mountPmSchedule(container, qboId, switchTab);
+  // one click handler per container: each reload re-mounts, so drop the old one
+  // (12/6: they stacked up, so one click opened two or three pop-ups)
+  container._wdAc?.abort();
+  const ac = container._wdAc = new AbortController();
+  let subsP = null;   // this job's crew form submissions, fetched the first time a day is opened
+  const daySubs = (day) => (subsP ||= api(`/forms/submissions?project_qbo_id=${encodeURIComponent(qboId)}`).then((r) => r.submissions || []).catch(() => []))
+    .then((all) => all.filter((x) => String(x.report_date || x.submitted_at || "").slice(0, 10) === day));
   const t = w.totals, today = w.today;
   const reasons = w.reasons;
   const save = async (changes, extra = {}) => {
@@ -490,13 +511,20 @@ export async function mountPmSchedule(container, qboId, switchTab) {
         <div class="text-[11px] text-black/45">Reference only, not used for the numbers</div></div>
     </div>
     <div class="pml-banner ${w.setup_done_at ? "good" : "info"}">${w.setup_done_at
-      ? `<b>Management setup done</b> ${md(w.setup_done_at)}${w.setup_done_by ? ` by ${esc(w.setup_done_by)}` : ""}. Changes you make here are still saved.`
-      : `<b>When the work days and the crew forms are set,</b> confirm it here. <button type="button" class="pd-btn" data-goto="forms">Check the forms</button>`}
-      ${w.setup_done_at ? "" : `<button type="button" class="btn-primary text-xs px-3 py-1.5 rounded-lg" data-setupdone>Management setup done</button>`}</div>
+      ? `<b>Work days and crew forms set</b> ${md(w.setup_done_at)}${w.setup_done_by ? ` by ${esc(w.setup_done_by)}` : ""}. Changes you make here are still saved.`
+      : `<b>When the work days and the crew forms are both set,</b> confirm it here (it ticks both steps). <button type="button" class="pd-btn" data-goto="forms">Check the forms</button>`}
+      ${w.setup_done_at ? "" : `<button type="button" class="btn-primary text-xs px-3 py-1.5 rounded-lg" data-setupdone>Work days and forms are set</button>`}</div>
     ${confirmHtml}
     <div class="wd-legend">${["worked", "not_worked", "unconfirmed", "planned", "assumed", "off"].map((k) => `<span><i class="wd-cell ${DAY_STATE[k][1]}"></i>${k === "assumed" ? "Before tracking" : DAY_STATE[k][0]}</span>`).join("")}<span>Click a day to change it</span></div>
     ${w.lines.length ? w.lines.map(grid).join("") : `<div class="text-sm text-black/50 py-4">No crews on dated schedule lines yet. The office assigns crews and dates in Project Setup.</div>`}
   </div>`;
+
+  const openDay = async (row, day, preset) => {
+    const l = w.lines.find((x) => String(x.row) === String(row));
+    const c = (w.cells[String(row)] || {})[day];
+    const act = await daySheet({ l, day, c, today, reasons, preset, subs: daySubs(day) });
+    if (act) await save([{ row: +row, day, ...act }]);
+  };
 
   container.addEventListener("click", async (e) => {
     const b = e.target.closest("button");
@@ -504,80 +532,101 @@ export async function mountPmSchedule(container, qboId, switchTab) {
     try {
       if (b.dataset.goto) { switchTab(b.dataset.goto); return; }
       if (b.hasAttribute("data-weekends")) { await save([], { weekends: !w.work_weekends }); return; }
-      if (b.hasAttribute("data-setupdone")) { b.disabled = true; await api(`/pm/project/${encodeURIComponent(qboId)}/workdays/confirm`, { method: "POST" }); reload(); return; }
+      if (b.hasAttribute("data-setupdone")) {
+        if (!confirm("This ticks two steps: \"Crew work days set\" and \"Crew forms set\". Are both done?")) return;
+        b.disabled = true; await api(`/pm/project/${encodeURIComponent(qboId)}/workdays/confirm`, { method: "POST" }); reload(); return; }
       if (b.hasAttribute("data-allworked")) {
         const ch = toConfirm.filter((x) => x.day !== today).map((x) => ({ row: x.l.row, day: x.day, worked: 1 }));
         if (confirm(`Mark ${ch.length} past days as worked?`)) await save(ch);
         return;
       }
       if (b.dataset.w) {
-        if (b.dataset.w === "1") await save([{ row: +b.dataset.row, day: b.dataset.day, worked: 1 }]);
-        else { const r = await pickReason(reasons); if (r) await save([{ row: +b.dataset.row, day: b.dataset.day, worked: 0, reason: r.reason, note: r.note }]); }
+        if (b.dataset.w === "1") { b.disabled = true; await save([{ row: +b.dataset.row, day: b.dataset.day, worked: 1 }]); }
+        else await openDay(b.dataset.row, b.dataset.day, "not_worked");
         return;
       }
       if (b.dataset.cell) {
         const [row, day] = b.dataset.cell.split("|");
-        const c = (w.cells[row] || {})[day];
-        const act = await dayMenu(day, c, today, reasons);
-        if (act) await save([{ row: +row, day, ...act }]);
+        await openDay(row, day);
       }
     } catch (err) { alert(err?.message || String(err)); }
-  });
+  }, { signal: ac.signal });
 }
 
-function miniModal(html) {
+// One day, one pop-up (12/6): pick what happened, add a note (and a reason when
+// the crew didn't work), Save. Below it, the crew forms filed for that day.
+function daySheet({ l, day, c, today, reasons, preset, subs }) {
+  const past = day <= today;
+  const st = c ? c.state : "off";
+  const fromDaily = c && c.source === "daily_update";
+  const label = new Date(`${day}T00:00:00`).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+  const planned = !!(c && c.planned);
+  const cur = past ? (st === "worked" || st === "extra" || st === "assumed" ? "worked" : st === "not_worked" ? "not_worked" : planned ? "unconfirmed" : null)
+    : (planned ? "planned" : "off");
+  let pick = preset || cur;
+  const choices = past
+    ? [["worked", planned ? "Worked" : "Worked (add the day)", "wd-worked"], ["unconfirmed", "Not confirmed", "wd-unconf"], ...(planned ? [["not_worked", "Didn't work", "wd-not"]] : [])]
+    : [["planned", "Work day", "wd-planned"], ["off", "Off", "wd-off"]];
+  const reasonLabel = (k) => (reasons.find((r) => r.key === k) || {}).label || k;
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3";
-    overlay.innerHTML = `<div class="pm-modal-card" style="max-width:420px"><div class="pm-modal-body">${html}</div></div>`;
-    document.body.appendChild(overlay);
-    const done = (v) => { overlay.remove(); resolve(v); };
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) done(null); });
-    overlay.addEventListener("click", (e) => {
-      const b = e.target.closest("[data-act]");
-      if (!b) return;
-      const a = b.getAttribute("data-act");
-      if (a === "cancel") return done(null);
-      const sel = overlay.querySelector("[data-reason]"), note = overlay.querySelector("[data-rnote]");
-      const v = JSON.parse(a);
-      if (v.worked === 0) {
-        if (sel && !sel.value) { sel.focus(); return; }
-        v.reason = sel ? sel.value : undefined; v.note = note ? note.value : undefined;
+    const ov = document.createElement("div");
+    ov.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3";
+    ov.setAttribute("aria-modal", "true");
+    ov.innerHTML = `<div class="pm-modal-card" style="max-width:480px" role="dialog" aria-label="${esc(label)}"><div class="pm-modal-body">
+      <div class="flex items-start gap-2"><div class="min-w-0 flex-1">
+        <div class="text-base font-extrabold text-ink-900">${esc(label)}</div>
+        <div class="text-xs text-black/55">${esc(l ? `${l.company}${l.lead ? ` · ${l.lead}` : ""}${l.slot ? ` · ${l.slot}` : ""}` : "")} · now: ${esc((DAY_STATE[st] || ["Off"])[0])}${c && c.reason ? ` (${esc(reasonLabel(c.reason))})` : ""}${c && c.by ? ` · ${esc(c.by)}` : ""}</div></div>
+        <button type="button" class="pd-btn" data-x>Close</button></div>
+      <div class="text-[11px] font-bold uppercase tracking-wide text-black/45 mt-3 mb-1.5">${past ? "Was the crew on site?" : "Planned?"}</div>
+      <div class="wd-pick" role="radiogroup">${choices.map(([k, t, cls]) => `<button type="button" role="radio" data-pick="${k}" aria-checked="${pick === k}"><i class="wd-cell ${cls}"></i>${t}</button>`).join("")}</div>
+      ${fromDaily ? `<div class="text-[11px] text-black/50 mt-1.5">Set from the crew's Daily Update.</div>` : ""}
+      <div data-why class="mt-2"${pick === "not_worked" ? "" : " hidden"}><select class="input text-sm w-full" data-reason><option value="">Why didn't the crew work?</option>${reasons.map((r) => `<option value="${r.key}"${c && c.reason === r.key ? " selected" : ""}>${esc(r.label)}</option>`).join("")}</select></div>
+      <textarea class="input text-sm w-full mt-2" rows="2" data-note placeholder="Note (optional)">${esc((c && c.note) || "")}</textarea>
+      ${c && (c.added || c.removed) ? `<button type="button" class="text-xs underline text-black/60 mt-1" data-back>Put this day back to the office's plan</button>` : ""}
+      <div class="text-xs text-red-700 mt-1" data-msg></div>
+      <div class="flex justify-end gap-2 mt-3"><button type="button" class="pd-btn" data-x>Cancel</button><button type="button" class="btn-primary text-sm px-4 py-1.5 rounded-lg" data-save>Save</button></div>
+      <div class="border-t border-black/10 mt-4 pt-3">
+        <div class="text-[11px] font-bold uppercase tracking-wide text-black/45 mb-1.5">Crew forms for this day</div>
+        <div data-subs class="grid gap-2 text-xs text-black/45">Loading…</div></div>
+    </div></div>`;
+    document.body.appendChild(ov);
+    const done = (v) => { ov.remove(); document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } };
+    document.addEventListener("keydown", onKey, true);
+    const why = ov.querySelector("[data-why]"), msg = ov.querySelector("[data-msg]");
+    subs.then(async (list) => {
+      const host = ov.querySelector("[data-subs]");
+      if (!host) return;
+      if (!list.length) { host.textContent = past ? "No crew forms filed for this day." : "Forms are filed on the day."; return; }
+      const { submissionRowHtml, openSubmissionModal } = await import("./pm.js");
+      host.innerHTML = list.map((x) => submissionRowHtml(x, { showStatus: true })).join("");
+      host.addEventListener("click", (e) => { const b = e.target.closest("[data-sub]"); if (b) openSubmissionModal(b.dataset.sub, () => {}); });
+    });
+    ov.addEventListener("click", (e) => {
+      if (e.target === ov || e.target.closest("[data-x]")) return done(null);
+      const p = e.target.closest("[data-pick]");
+      if (p) {
+        pick = p.dataset.pick;
+        ov.querySelectorAll("[data-pick]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.pick === pick)));
+        why.hidden = pick !== "not_worked";
+        msg.textContent = "";
+        return;
       }
+      if (e.target.closest("[data-back]")) return done({ planned: -1 });
+      if (!e.target.closest("[data-save]")) return;
+      const note = ov.querySelector("[data-note]").value.trim();
+      const reason = ov.querySelector("[data-reason]").value;
+      if (pick === "not_worked" && !reason) { msg.textContent = "Pick why the crew didn't work."; ov.querySelector("[data-reason]").focus(); return; }
+      if (!pick) return done(null);
+      const v = { note };
+      if (pick === "worked") Object.assign(v, { worked: 1 }, c && c.planned ? {} : { planned: 1 });
+      else if (pick === "unconfirmed") v.worked = -1;
+      else if (pick === "not_worked") Object.assign(v, { worked: 0, reason });
+      else if (pick === "planned") { if (!(c && c.planned)) v.planned = 1; }
+      else if (pick === "off") { if (c && c.planned) v.planned = 0; }
       done(v);
     });
   });
-}
-
-function reasonFields(reasons) {
-  return `<select class="input text-sm w-full mt-2" data-reason><option value="">Why didn't the crew work?</option>${reasons.map((r) => `<option value="${r.key}">${esc(r.label)}</option>`).join("")}</select>
-    <input class="input text-sm w-full mt-2" data-rnote placeholder="Note (optional)">`;
-}
-
-async function pickReason(reasons) {
-  const v = await miniModal(`<div class="text-sm font-extrabold text-ink-900">Crew didn't work</div>${reasonFields(reasons)}
-    <div class="flex gap-2 justify-end mt-3"><button class="pd-btn" data-act="cancel">Cancel</button><button class="btn-primary text-sm px-3 py-1.5 rounded-lg" data-act='{"worked":0}'>Save</button></div>`);
-  return v;
-}
-
-async function dayMenu(day, c, today, reasons) {
-  const past = day <= today;
-  const st = c ? c.state : "off";
-  const label = new Date(`${day}T00:00:00`).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
-  const btn = (txt, v, main) => `<button class="${main ? "btn-primary text-sm px-3 py-1.5 rounded-lg" : "pd-btn"}" data-act='${JSON.stringify(v)}'>${txt}</button>`;
-  const opts = [];
-  if (past) {
-    if (st !== "worked" && st !== "extra") opts.push(btn("Worked", { worked: 1, ...(c && c.planned ? {} : { planned: 1 }) }, true));
-    if (c && c.planned && st !== "not_worked") opts.push(`<div class="w-full">${reasonFields(reasons)}<div class="mt-2">${btn("Didn't work", { worked: 0 })}</div></div>`);
-    if (c && (st === "worked" || st === "not_worked") && c.source !== "daily_update") opts.push(btn("Not confirmed", { worked: -1 }));
-  }
-  if (c && c.planned && !past) opts.push(btn("Take off the plan", { planned: 0 }));
-  if ((!c || !c.planned) && !past) opts.push(btn("Add as a work day", { planned: 1 }, true));
-  if (c && (c.added || c.removed)) opts.push(btn("Back to the plan", { planned: -1 }));
-  return miniModal(`<div class="text-sm font-extrabold text-ink-900">${esc(label)}</div>
-    <div class="text-xs text-black/55 mb-2">${esc((DAY_STATE[st] || ["Off"])[0])}${c && c.reason ? ` · ${esc((reasons.find((r) => r.key === c.reason) || {}).label || c.reason)}` : ""}${c && c.by ? ` · ${esc(c.by)}` : ""}</div>
-    <div class="flex flex-wrap gap-2">${opts.join("") || `<span class="text-xs text-black/45">Nothing to change on this day.</span>`}</div>
-    <div class="flex justify-end mt-3"><button class="pd-btn" data-act="cancel">Close</button></div>`);
 }
 
 // ── kickoff checklist PDF ───────────────────────────────────────────────────

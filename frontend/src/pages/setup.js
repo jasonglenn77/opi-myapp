@@ -1118,7 +1118,10 @@ export async function setupPage(routeFn) {
   }
   const CREW_INTRO = "Two things are set here. Per estimate: the crew company that gets paid for it (its crew payments and offer follow it), or set one for all. Per date range (below each package): who is on site (crew boss, leads, slots). They're usually the same company; an estimate whose paid crew isn't on site in its package is flagged. A crew needs dates, so set each package's dates first; the list is sorted by who's free. The offer is sent per estimate from Schedules → Crew payments.";
   async function bodyCrew(j, body) {
+    // 12/6: the crew mismatch shown in the header also shows here, where it's fixed
+    const diffs = j.crew_diffs || [];
     body.innerHTML = `
+      ${diffs.length ? `<div class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 mb-2 text-xs text-amber-900"><b>Crew paid differs.</b> ${diffs.map((x) => escapeHtml(x)).join(" · ")}. Check which crew is right before sending the offer; the Job Schedule is reference only.</div>` : ""}
       <div class="su-sub"><h4 class="font-bold text-sm">Crew availability<span data-rangetitle></span></h4>
         <div class="text-xs text-black/55 mt-0.5">${j.start ? "Pick a date range. Click a crew to see each day (each week on long jobs) and what they're booked on. This job's own bookings don't count." : ""}</div>
         <div data-ranges></div>
