@@ -11,6 +11,8 @@ so PMs don't retype emails and phone numbers.
   POST   /api/pm/project/{qbo_id}/contacts          add a site (or customer) contact
   PATCH  /api/pm/contacts/{contact_id}               edit or remove a contact
   PATCH  /api/pm/crew-contact/{crew_id}              a crew boss's / lead's phone + email
+  POST   /api/pm/project/{qbo_id}/main-contact       {contact_id, main}: mark a job's main contact(s)
+                                                     (12/6; customer emails default to them)
 """
 from typing import Optional
 
@@ -84,13 +86,43 @@ def project_contacts(qbo_id: str, user=Depends(require_capability(CAP))):
             raise HTTPException(404, "Project not found")
         parent = conn.execute(text("SELECT id, qbo_id, display_name, email FROM qbo_customers WHERE qbo_id = :q"),
                               {"q": p["parent_qbo_id"]}).mappings().first() if p["parent_qbo_id"] else None
+        main = main_ids(conn, qbo_id)
+        mark = lambda cs: [{**c, "main": c["id"] in main} for c in cs]
         return {
             "project": {"qbo_id": p["qbo_id"], "name": p["display_name"], "email": p["email"]},
-            "site": _contacts(conn, p["id"]),
+            "site": mark(_contacts(conn, p["id"])),
             "customer": {"qbo_id": parent["qbo_id"], "name": parent["display_name"], "email": parent["email"],
-                         "contacts": _contacts(conn, parent["id"])} if parent else None,
+                         "contacts": mark(_contacts(conn, parent["id"]))} if parent else None,
             "crews": _crews(conn, p["id"], qbo_id),
         }
+
+
+def main_ids(conn, qbo_id):
+    return {int(r[0]) for r in conn.execute(text("SELECT contact_id FROM project_main_contacts WHERE entity_id = :e"),
+                                            {"e": str(qbo_id)}).all()}
+
+
+class MainIn(BaseModel):
+    contact_id: int
+    main: bool = True
+
+
+@router.post("/project/{qbo_id}/main-contact")
+def set_main_contact(qbo_id: str, body: MainIn, user=Depends(require_capability(CAP))):
+    with engine.begin() as conn:
+        c = conn.execute(text("SELECT full_name, email FROM contacts WHERE id = :i AND active = 1"),
+                         {"i": body.contact_id}).mappings().first()
+        if not c:
+            raise HTTPException(404, "Contact not found")
+        if body.main:
+            conn.execute(text("""INSERT IGNORE INTO project_main_contacts (entity_id, contact_id, set_by)
+                                 VALUES (:e, :c, :b)"""), {"e": qbo_id, "c": body.contact_id, "b": user.get("email")})
+        else:
+            conn.execute(text("DELETE FROM project_main_contacts WHERE entity_id = :e AND contact_id = :c"),
+                         {"e": qbo_id, "c": body.contact_id})
+    record_audit(user, "contact.main" if body.main else "contact.unmain", "project", qbo_id,
+                 c["full_name"] or c["email"], {"contact_id": body.contact_id})
+    return project_contacts(qbo_id, user)
 
 
 def _clean(v, n):
@@ -99,6 +131,7 @@ def _clean(v, n):
 
 
 class ContactIn(BaseModel):
+    main: bool = False             # 12/6: also make it a main contact on this job
     name: Optional[str] = None
     title: Optional[str] = None
     phone: Optional[str] = None
@@ -131,6 +164,9 @@ def add_contact(qbo_id: str, body: ContactIn, user=Depends(require_capability(CA
             {"c": cid, "fn": first or None, "ln": last or None, "full": name, "em": email,
              "ph": _clean(body.phone, 64), "ti": _clean(body.title, 120), "no": _clean(body.notes, 2000),
              "u": user.get("id")}).lastrowid
+        if body.main:
+            conn.execute(text("INSERT IGNORE INTO project_main_contacts (entity_id, contact_id, set_by) VALUES (:e, :c, :b)"),
+                         {"e": qbo_id, "c": new_id, "b": user.get("email")})
     record_audit(user, "contact.create", "contact", new_id, name or email, {"customer": label, "from": "pm_portal"})
     return project_contacts(qbo_id, user)
 

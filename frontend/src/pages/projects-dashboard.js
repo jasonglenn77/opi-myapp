@@ -49,6 +49,10 @@ const chip = (t, k) => `<span class="pdb-st pdb-${k}">${esc(t)}</span>`;
 let D = null, loadedAt = 0, loading = null;
 let SD = null, sLoadedAt = 0, sLoading = null;
 let lastMode = null;
+let FL = [], FR = [];   // open flags / help requests on every job, and the reasons list
+const loadFlags = () => api("/pm/flags").then((d) => { FL = d.flags || []; FR = d.reasons || []; return FL; }).catch(() => FL);
+const flagsOf = (id) => FL.filter((f) => f.entity_id === id);
+const ago = (iso) => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 60 ? `${Math.max(1, m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 // v: "run" (jobs underway) or "setup" (new & in setup); sf: the setup view's tile, step and age filters
 const st = { pm: null, kf: null, q: "", v: "run", sf: { t: "new", s: null, a: null } };
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}"), { kf: null, sf: { t: "new", s: null, a: null } }); } catch (_) { /* fresh */ }
@@ -120,6 +124,7 @@ function dashHtml() {
       </div>
     </div>
     <div class="pdb-chips" id="pdbPm" aria-label="Filter by PM">${pmChips()}</div>
+    <div id="pdbFlags">${flagBanner()}</div>
     <div id="pdbBody">${st.v === "setup" ? setupBody() : runBody()}</div>
     <div id="pdbMyWork"></div>`;
 }
@@ -198,7 +203,7 @@ function timeline() {
         return `<span class="bar${a < t0 ? " cl" : ""}${b > t1 ? " cr" : ""}" style="left:${l}%;width:${w}%;--hue:${c1};--hue2:${c2}" data-tip="${esc(tip)}">${w > 9 && !lab++ ? esc(m$(j.val)) : ""}<span class="bf"><i style="width:${pct(j.billed, j.val)}%"></i></span></span>`;
       }).join("");
       const pm = j.pms[0];
-      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b><span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
+      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${flagsOf(j.id).length ? `<span class="pdb-fl" title="${esc(flagsOf(j.id).map((f) => `${f.kind_label}: ${f.reason}`).join("; "))}">⚑</span>` : j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b><span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
     }
   }
   if (!dated.length) h += `<div class="pdb-empty">No dated jobs for this filter.</div>`;
@@ -255,9 +260,20 @@ function charts() {
   return h;
 }
 
+function flagBanner() {
+  if (!FL.length) return "";
+  const help = FL.filter((f) => f.kind === "help").length;
+  return `<div class="pdb-flagban" role="alert"><div class="pdb-flaghd"><b>⚑ ${FL.length} open flag${FL.length === 1 ? "" : "s"}</b>
+      <span>${help ? `${help} asking for help · ` : ""}open a job to see the note and resolve it</span></div>
+    <div class="pdb-flaglist">${FL.map((f) => `<button type="button" class="pdb-flagit" data-j="${esc(f.entity_id)}">
+      <span class="k ${f.kind}">${esc(f.kind_label)}</span><b>${esc(sn(f.job_name || f.entity_id))}</b><span class="r">${esc(f.reason)}</span>
+      ${f.note ? `<span class="n">${esc(f.note.length > 90 ? f.note.slice(0, 90) + "…" : f.note)}</span>` : ""}
+      <small>${esc((f.raised_by || "").split("@")[0])} · ${ago(f.raised_at)}</small></button>`).join("")}</div></div>`;
+}
+
 function refreshDash() {
   const set = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
-  set("pdbViews", viewTabs()); set("pdbPm", pmChips());
+  set("pdbViews", viewTabs()); set("pdbPm", pmChips()); set("pdbFlags", flagBanner());
   if (st.v === "setup") { set("pdbBody", setupBody()); return; }
   if (!document.getElementById("pdbKpis")) set("pdbBody", runBody());
   set("pdbKpis", kpis()); set("pdbTl", timeline()); set("pdbNod", undated());
@@ -368,7 +384,7 @@ function railHtml(id) {
   for (const j of R) {
     if (j.g !== lg) { h += `<div class="pdb-rg">${G[j.g][0]}</div>`; lg = j.g; }
     const n = j.alerts.length + (j.next && j.next.state === "overdue" && j.next.who !== "office" ? 1 : 0);
-    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${esc(sn(j.name))}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
+    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${flagsOf(j.id).length ? '<span class="pdb-fl">⚑</span> ' : ""}${esc(sn(j.name))}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
   }
   if (!R.length) h += `<div class="pdb-rg">No jobs in this filter</div>`;
   return h;
@@ -378,10 +394,19 @@ function meter(k, v, sm, p, col, c) {
   return `<div class="card pdb-c pdb-mt"><div class="k">${k}</div><div class="v">${v} <small>${sm}</small></div><div class="pdb-pb"><i style="width:${p}%;background:${col}"></i></div><div class="c">${c}</div></div>`;
 }
 
+// 12/6: Project Setup's real steps (the "New & in setup" data) when loaded; the
+// board's quicker status rule until then.
+function setupChip(j) {
+  const su = SD && SD.jobs.find((x) => x.pid === j.id);
+  if (SD) return su && su.done < su.total ? chip(`Project Setup ${su.done} of ${su.total} done`, "warn") : "";
+  return j.setup ? chip(`Setup not finished: ${j.setup}`, "warn") : "";
+}
+
 function headHtml(j, id) {
   if (!j) {
     return `<div class="card pdb-c pdb-jh" style="--hue:var(--pdb-nod)"><div><h2 id="pdbJobName">Project ${esc(id)}</h2>
-      <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div></div></div>`;
+      <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div></div>
+      <div class="pdb-nav"><button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button></div></div>`;
   }
   const R = railJobs(), ix = R.findIndex((x) => x.id === id), pv = R[ix - 1], nx = ix >= 0 ? R[ix + 1] : null;
   const [c1, c2] = hue(j), s0 = pd(j.s), e0 = pd(j.fin || j.e), today = pd(D.today);
@@ -400,8 +425,9 @@ function headHtml(j, id) {
   return `<div class="card pdb-c pdb-jh" style="--hue:${c1}">
       <div class="min-w-0"><h2 id="pdbJobName">${esc(j.name)}</h2>
         <div class="meta">${esc(j.cust)} · PM ${esc(j.pms.join(", ") || "not set")} · ${s0 ? `${fd(s0)} – ${fd(e0)}${j.wd ? ` (${j.wd} work days)` : ""}` : "no dates yet"} · ${j.crews.length ? esc(j.crews.join(", ")) : "no crew yet"}</div>
-        <div class="pdb-chiprow">${stageChip}${j.setup ? chip(`Setup not finished: ${j.setup}`, "warn") : ""}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
+        <div class="pdb-chiprow">${stageChip}${setupChip(j)}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
       <div class="pdb-nav">
+        <button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button>
         <a class="pd-btn${pv ? "" : " off"}" ${pv ? `href="#/pm/project/${encodeURIComponent(pv.id)}"` : 'aria-disabled="true"'} title="Previous job (Alt+↑)">‹ Prev</a>
         <a class="pd-btn${nx ? "" : " off"}" ${nx ? `href="#/pm/project/${encodeURIComponent(nx.id)}"` : 'aria-disabled="true"'} title="Next job (Alt+↓)">Next ›</a></div>
     </div>
@@ -440,12 +466,60 @@ function sideHtml(j) {
       <a class="pd-btn" href="#/entity/${encodeURIComponent(j.id)}">Project record</a></div></div>`;
 }
 
+function flagBoxHtml(id) {
+  const F = flagsOf(id);
+  if (!F.length) return "";
+  return `<div class="pdb-flagbox">${F.map((f) => `<div class="pdb-flagrow" data-fid="${f.id}">
+      <div class="min-w-0"><div><span class="k ${f.kind}">${esc(f.kind_label)}</span> <b>${esc(f.reason)}</b></div>
+        ${f.note ? `<div class="n">${esc(f.note)}</div>` : ""}
+        <small>Raised by ${esc(f.raised_by || "someone")} · ${ago(f.raised_at)}</small></div>
+      <div class="pdb-flagres"><input class="input text-sm" data-resnote="${f.id}" placeholder="What was done (optional)">
+        <button type="button" class="pd-btn" data-resolve="${f.id}">Resolve</button></div></div>`).join("")}</div>`;
+}
+
+function openFlagModal(id, onSaved) {
+  const ov = document.createElement("div");
+  ov.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3";
+  ov.setAttribute("aria-modal", "true");
+  const reasons = FR.length ? FR : ["Other"];
+  ov.innerHTML = `<div class="pm-modal-card" style="max-width:520px"><div class="pm-modal-body">
+    <div class="text-base font-extrabold text-ink-900 mb-1">Flag this job</div>
+    <div class="text-xs text-black/55 mb-3">The office and the job's PM get a bell alert, and the job shows a red banner on the Projects dashboard until someone resolves it. It doesn't change any dates or money.</div>
+    <div class="pdb-fks mb-3"><button type="button" class="pd-btn" aria-pressed="true" data-fk="flag">⚑ Flag a problem</button><button type="button" class="pd-btn" aria-pressed="false" data-fk="help">Ask for help</button></div>
+    <label class="pmc-f"><span>Reason</span><select class="input text-sm" data-fr>${reasons.map((r) => `<option>${esc(r)}</option>`).join("")}</select></label>
+    <textarea class="input text-sm mt-2 w-full" rows="4" data-fn placeholder="What's going on, and what do you need?"></textarea>
+    <div class="flex items-center gap-2 mt-3"><span class="text-xs flex-1" data-fm></span>
+      <button type="button" class="pd-btn" data-fx>Cancel</button>
+      <button type="button" class="btn-primary text-sm px-4 py-2 rounded-lg" data-fs>Raise flag</button></div></div></div>`;
+  document.body.appendChild(ov);
+  let kind = "flag";
+  const close = () => { ov.remove(); document.removeEventListener("keydown", esc_); };
+  const esc_ = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  document.addEventListener("keydown", esc_);
+  ov.querySelector("[data-fn]").focus();
+  ov.addEventListener("click", async (e) => {
+    if (e.target === ov || e.target.closest("[data-fx]")) { close(); return; }
+    const k = e.target.closest("[data-fk]");
+    if (k) { kind = k.dataset.fk; ov.querySelectorAll("[data-fk]").forEach((b) => b.setAttribute("aria-pressed", String(b === k))); ov.querySelector("[data-fs]").textContent = kind === "help" ? "Ask for help" : "Raise flag"; return; }
+    const sv = e.target.closest("[data-fs]");
+    if (!sv) return;
+    const reason = ov.querySelector("[data-fr]").value, note = ov.querySelector("[data-fn]").value.trim(), m = ov.querySelector("[data-fm]");
+    if (reason === "Other" && !note) { m.className = "text-xs flex-1 text-red-700"; m.textContent = "Add a note saying what's wrong."; return; }
+    sv.disabled = true;
+    try {
+      await api(`/pm/project/${encodeURIComponent(id)}/flags`, { method: "POST", body: JSON.stringify({ kind, reason, note }) });
+      close(); onSaved && onSaved();
+    } catch (err) { sv.disabled = false; m.className = "text-xs flex-1 text-red-700"; m.textContent = `Couldn't save: ${err?.message || err}`; }
+  });
+}
+
 function workHtml(id) {
   const j = D.jobs.find((x) => x.id === id);
   return `<div class="pdb-work">
     <nav class="pdb-rail" id="pdbRail" aria-label="Jobs">${railHtml(id)}</nav>
     <div class="pdb-ws">
       <div id="pdbHead" class="pdb-ws">${headHtml(j, id)}</div>
+      <div id="pdbFlagBox">${flagBoxHtml(id)}</div>
       <div class="pdb-wcols${j ? "" : " one"}"><div id="pdbTabs"></div><div class="pdb-side" id="pdbSide">${sideHtml(j)}</div></div>
     </div></div>`;
 }
@@ -479,6 +553,7 @@ function wire(routeFn, mode, id) {
 
   if (mode === "dash") {
     refreshDash();
+    loadFlags().then(() => { const b = document.getElementById("pdbFlags"); if (b) { b.innerHTML = flagBanner(); const t = document.getElementById("pdbTl"); if (t) t.innerHTML = timeline(); } });
     root.addEventListener("click", (e) => {
       const t = e.target.closest("[data-j],[data-pm],[data-k],[data-v],[data-sk],[data-ss],[data-sa],[data-sx]");
       if (!t || !root.contains(t)) return;
@@ -529,8 +604,27 @@ function wire(routeFn, mode, id) {
       if (side) side.innerHTML = sideHtml(j);
     } catch (_) { /* the tabs already show the change */ }
   };
-  if (!SD) loadSetup().then(() => { const sd = document.getElementById("pdbSide"); if (sd && location.hash === `#/pm/project/${encodeURIComponent(id)}`) sd.innerHTML = sideHtml(D.jobs.find((x) => x.id === id)); }).catch(() => {});
+  if (!SD) loadSetup().then(() => {
+    if (location.hash !== `#/pm/project/${encodeURIComponent(id)}`) return;
+    const j = D.jobs.find((x) => x.id === id), sd = document.getElementById("pdbSide"), hd = document.getElementById("pdbHead");
+    if (sd) sd.innerHTML = sideHtml(j);
+    if (hd) hd.innerHTML = headHtml(j, id);
+  }).catch(() => {});
   if (host) mountPmJobTabs(host, id, { onChange: changed, ...(openTab ? { tab: openTab } : {}) });
+  const drawFlags = () => {
+    const b = document.getElementById("pdbFlagBox"); if (b) b.innerHTML = flagBoxHtml(id);
+    const r = document.getElementById("pdbRail"); if (r) r.innerHTML = railHtml(id);
+  };
+  loadFlags().then(drawFlags);
+  root.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-flagnew]")) { openFlagModal(id, () => loadFlags().then(drawFlags)); return; }
+    const rb = e.target.closest("[data-resolve]");
+    if (!rb) return;
+    const fid = rb.dataset.resolve, note = root.querySelector(`[data-resnote="${fid}"]`)?.value.trim() || "";
+    rb.disabled = true;
+    try { await api(`/pm/flags/${fid}/resolve`, { method: "POST", body: JSON.stringify({ note }) }); await loadFlags(); drawFlags(); }
+    catch (err) { rb.disabled = false; alert(`Couldn't resolve: ${err?.message || err}`); }
+  }, sig);
   openTab = null;
   document.getElementById("pdbRail")?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
   if (!D.jobs.some((x) => x.id === id)) {

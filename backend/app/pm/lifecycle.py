@@ -120,7 +120,7 @@ STEPS = [
      "hint": "Confirms the address, start, site contact, who supplies anchors and lifts, and introduces the PM.",
      "comm": ("order_ack",)},
     {"key": "crew_offer", "stage": "handoff", "who": "crew", "anchor": "assigned", "offset": 1,
-     "label": "Crew boss accepted the job offer", "hint": "Within 24 hours of the offer.", "auto": "offer"},
+     "label": "Crew boss accepted the job offer", "hint": "Within 24 hours of the offer. The crew boss accepts in their portal and the office approves it, or the office records an acceptance by phone or email in Project Setup.", "auto": "offer"},
     {"key": "workdays_set", "stage": "pm_setup", "who": "pm", "anchor": "start", "offset": -7, "live": True,
      "label": "Crew work days set: which days each crew works, weekends, days off",
      "hint": "The plan the crew-days used and crew pay are checked against.", "auto": "pm_setup", "tab": "schedule"},
@@ -270,11 +270,12 @@ def _facts(conn, eids, meta):
         SELECT entity_id, status, sent_at, responded_at FROM work_offers
         WHERE entity_id IN :ids AND status <> 'withdrawn' ORDER BY id""", "ids"), {"ids": eids}).mappings():
         cur = f[r["entity_id"]]["offer"]
-        if cur is None or r["status"] == "accepted" or cur["status"] != "accepted":
+        rank = {"accepted": 3, "crew_accepted": 2, "sent": 1}   # the most advanced offer counts
+        if cur is None or rank.get(r["status"], 0) >= rank.get(cur["status"], 0):
             f[r["entity_id"]]["offer"] = dict(r)
     for r in conn.execute(_q("""
-        SELECT project_qbo_id AS e, form_code, COALESCE(report_date, DATE(submitted_at)) AS d,
-               submitted_at, status, red_flag
+        SELECT id, project_qbo_id AS e, form_code, COALESCE(report_date, DATE(submitted_at)) AS d,
+               submitted_at, status, red_flag, crew_row_id, crew_context
         FROM form_submissions WHERE project_qbo_id IN :ids""", "ids"), {"ids": eids}).mappings():
         f[r["e"]]["subs"][r["form_code"]].append(dict(r))
     for r in conn.execute(_q("""
@@ -380,8 +381,12 @@ def _evidence(step, m, fx, today):
         return True, fx["held"]["crew"], "Call date entered on the checklist"
     if a == "offer" and fx["offer"] and fx["offer"]["status"] == "accepted":
         return True, _d(fx["offer"]["responded_at"]), "Offer accepted"
-    if a == "offer" and fx["crews"]:
-        return True, None, "Crew assigned in Project Setup"
+    # 12/6 (owner): the step is done when the crew boss accepts the offer, or the
+    # office records it as accepted (Setup → Schedules → Crew payments: "sent
+    # outside the app"). A crew merely assigned counts only for jobs that started
+    # before the app tracked offers.
+    if a == "offer" and fx["crews"] and m.get("start") and m["start"] < TRACK_FROM:
+        return True, None, "Crew assigned in Project Setup (before the app tracked offers)"
     if a == "crew_lead" and fx["crews"] and not fx["lead_tbd"]:
         return True, None, "Every crew line has a lead"
     if a == "before":
@@ -449,6 +454,10 @@ def steps_for(m, fx, today):
         if st is None:
             if m["short"] and s.get("short") is False:
                 st, how = "optional", "Optional on short jobs"
+            elif s["key"] == "crew_offer" and fx["offer"] and fx["offer"]["status"] == "sent":
+                st, how = "waiting", "Offer sent: waiting for the crew boss to accept"
+            elif s["key"] == "crew_offer" and fx["offer"] and fx["offer"]["status"] == "crew_accepted":
+                st, how = "waiting", "The crew boss accepted: waiting for the office to approve it in Project Setup"
             elif s["key"] == "setup_ready":
                 st, how = "waiting", "Setup not finished: " + ((fx.get("status") or {}).get("why") or "steps still open")
             elif s.get("live") and s["stage"] == "pm_setup" and m["start"] and today > m["start"] + timedelta(days=GRACE_DAYS):
@@ -636,7 +645,17 @@ def _today(m, fx, today, now):
     planned_today = bool(crews_today) if cal.get("lines") else (today.weekday() < 5)
     if m["start"] and fin and m["start"] <= today <= fin and planned_today and out["crews_today"]:
         out["work_day"] = True
-        got = any(s["d"] == today for s in fx["subs"].get("daily_update", []))
+        # 12/6: one Daily Update per crew line working today (app/forms/daily.py)
+        from app.forms.daily import working_lines, daily_by_line
+        lines = working_lines(cal, tiso) if cal.get("lines") else []
+        subs_today = [s for s in fx["subs"].get("daily_update", []) if s["d"] == today]
+        if lines:
+            byl = daily_by_line(subs_today, lines)
+            n_in = sum(1 for v in byl.values() if v)
+            got = n_in == len(lines)
+            out["daily_lines"] = {"in": n_in, "of": len(lines)}
+        else:
+            got = bool(subs_today)
         photos = sum(1 for k in ("6_project_management/2_construction/2_active_pictures",
                                  "6_project_management/2_construction/4_drawing_updates")
                      for d in fx["docs"].get(k, []) if d == today)
@@ -917,7 +936,7 @@ def compose(conn, eid, kind):
     comms = _comms(conn, [eid]).get(eid, [])
     # Photo links go to the customer portal, not Drive (owner, 2026-11-25).
     portal = portal_link(conn, eid)
-    folders = {k: portal["url"] for k in ("progress", "before", "completion")}
+    folders = {k: f"{portal['url']}&photos={k}" for k in ("progress", "before", "completion")}
     opp, proj, pm, signer = _people(conn, eid)
     j = {"name": m["name"]}
     tpl = _templates(j, opp, proj, pm, signer, crews, folders, comms)
@@ -969,21 +988,27 @@ def compose(conn, eid, kind):
     if out is None:
         raise HTTPException(status_code=400, detail="Unknown email")
     # who to send it to: the job's contacts and its crew bosses
-    from app.pm.contacts import _contacts, _crews as _crew_contacts
+    from app.pm.contacts import _contacts, _crews as _crew_contacts, main_ids
     p = conn.execute(text("SELECT id, email, parent_qbo_id FROM qbo_customers WHERE qbo_id = :e"), {"e": eid}).mappings().first()
     people = []
+    main = main_ids(conn, eid)
     if p:
-        people += [{"name": c["name"], "email": c["email"], "role": c["title"] or "Site contact"} for c in _contacts(conn, p["id"]) if c["email"]]
+        people += [{"name": c["name"], "email": c["email"], "role": c["title"] or "Site contact", "main": c["id"] in main}
+                   for c in _contacts(conn, p["id"]) if c["email"]]
         if p["parent_qbo_id"]:
             par = conn.execute(text("SELECT id FROM qbo_customers WHERE qbo_id = :e"), {"e": p["parent_qbo_id"]}).scalar()
             if par:
-                people += [{"name": c["name"], "email": c["email"], "role": c["title"] or "Customer"} for c in _contacts(conn, par)
-                           if c["email"]]
+                people += [{"name": c["name"], "email": c["email"], "role": c["title"] or "Customer", "main": c["id"] in main}
+                           for c in _contacts(conn, par) if c["email"]]
         for g in _crew_contacts(conn, p["id"], eid):
             if g["boss"].get("email"):
                 people.append({"name": g["boss"]["name"], "email": g["boss"]["email"], "role": f"Crew boss · {g['company']}"})
     if opp and opp.get("email") and not any(x["email"] == opp["email"] for x in people):
         people.insert(0, {"name": opp.get("full_name") or opp["email"], "email": opp["email"], "role": "Quote contact"})
+    # 12/6: customer emails go to the job's main contact(s) when the PM picked any
+    if kind != "crew_kickoff" and any(x.get("main") for x in people):
+        out["to"] = ", ".join(x["email"] for x in people if x.get("main"))
+    people.sort(key=lambda x: not x.get("main"))
     if kind == "crew_kickoff" and not out.get("to"):
         bosses = [x["email"] for x in people if x["role"].startswith("Crew boss")]
         out["to"] = ", ".join(bosses)
@@ -1008,7 +1033,7 @@ def portal_link(conn, eid):
         n = conn.execute(text("""SELECT COUNT(*) FROM customer_portal_access WHERE active = 1
                                  AND (expires_at IS NULL OR expires_at > NOW()) AND customer_qbo_id IN :c""").bindparams(
             bindparam("c", expanding=True)), {"c": chain[1:]}).scalar() or 0
-    return {"url": f"{mailer.app_base_url()}/#/client", "has_access": n > 0, "links": int(n)}
+    return {"url": f"{mailer.app_base_url()}/#/client?p={eid}", "has_access": n > 0, "links": int(n)}
 
 
 @router.get("/project/{eid}/email/{kind}")

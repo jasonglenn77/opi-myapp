@@ -94,6 +94,8 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
         : [`<button type="button" class="pd-btn pmb-act-main" data-complete>Mark complete</button>`]).join("");
     }
     if (s.key === "setup_ready") return b.join("");
+    // the crew boss accepts in their portal, or the office records it in Setup
+    if (s.key === "crew_offer") return s.state === "done" ? "" : `<a class="pd-btn" href="#/setup?job=${encodeURIComponent(qboId)}" title="The office records an offer accepted outside the app in Project Setup → Schedules → Crew payments">In Project Setup</a>`;
     if (s.ticked) b.push(`<button type="button" class="pd-btn" data-step="${s.key}" data-state="open" title="Undo the tick">Reopen</button>`);
     else if (!["done", "not_needed"].includes(s.state)) {
       b.push(`<button type="button" class="pd-btn" data-step="${s.key}" data-state="done">Mark done</button>`);
@@ -128,6 +130,8 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
         ${s.hint && !muted ? `<div class="text-[11px] text-black/45">${esc(s.hint)}</div>` : ""}
         ${s.note && s.ticked ? `<div class="text-[11px] text-black/55 mt-0.5">Note: ${esc(s.note)}</div>` : ""}
         ${s.key === "setup_ready" ? setupDetail() : ""}
+        ${UPLOADS[s.key] ? UPLOADS[s.key].map(([f, lab]) => `<div class="pml-drop" data-upfolder="${f}" data-uplabel="${esc(lab)}">
+            <span>Drop ${esc(/^[A-Z][a-z]/.test(lab) ? lab[0].toLowerCase() + lab.slice(1) : lab)} here, or</span> <button type="button" class="pd-btn" data-pick-up="${f}">Choose files</button></div>`).join("") : ""}
       </div>
       <div class="pml-step-act">${actions(s)}</div>
     </div>`;
@@ -138,8 +142,9 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
   const dailyCard = () => {
     if (!j.start || today < j.start) return `<div class="text-xs text-black/45 px-1">Starts ${shortDay(j.start)}. From the first work day: the crew's Daily Update by ${dl}, receipts the same day, and the customer update.</div>`;
     if (!td.work_day) return `<div class="text-xs text-black/45 px-1">${j.finish && today > j.finish ? "The scheduled work days are over." : "Not a work day today."}</div>`;
-    const crew = td.daily === "in" ? chip("Daily Update in", C.good) : td.daily === "photos" ? chip(`${td.photos} photos in, no Daily Update form`, C.good)
-      : td.daily === "missing" ? chip(`No Daily Update by ${dl}`, C.bad) : chip(`Daily Update due by ${dl}`, C.quiet);
+    const dlx = td.daily_lines && td.daily_lines.of > 1 ? ` (${td.daily_lines.in} of ${td.daily_lines.of} crews)` : "";
+    const crew = td.daily === "in" ? chip(`Daily Update in${dlx}`, C.good) : td.daily === "photos" ? chip(`${td.photos} photos in, no Daily Update form`, C.good)
+      : td.daily === "missing" ? chip(`No Daily Update by ${dl}${dlx}`, C.bad) : chip(`Daily Update due by ${dl}${dlx}`, C.quiet);
     return `<div class="pml-today">
       <div class="pml-today-row"><span class="pml-today-l">Crew</span>${crew}<button type="button" class="pd-btn" data-goto="forms">Forms</button><button type="button" class="pd-btn" data-goto="schedule">Confirm days</button></div>
       <div class="pml-today-row"><span class="pml-today-l">Receipts</span>${td.receipts ? chip(`${td.receipts} since yesterday`, C.info) : chip("None yet", C.quiet)}<button type="button" class="pd-btn" data-goto="receipts">Receipts</button></div>
@@ -243,9 +248,46 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
     ${chgSec}
   </div>`;
 
+  // Upload boxes on steps (12/6): files go to the job's Documents folder the
+  // step reads, so the step ticks itself (the folder tree mirrors OPI's Drive).
+  const upload = async (files, folder, label) => {
+    files = [...(files || [])].filter((f) => f.size > 0 && f.size <= 100 * 1024 * 1024);
+    if (!files.length) return;
+    const box = container.querySelector(`[data-upfolder="${folder}"]`);
+    let ok = 0; const bad = [];
+    for (const [i, f] of files.entries()) {
+      if (box) box.firstElementChild.textContent = `Uploading ${i + 1} of ${files.length}: ${f.name}…`;
+      const fd = new FormData(); fd.append("file", f);
+      try { await api(`/documents/project/${encodeURIComponent(qboId)}?folder=${encodeURIComponent(folder)}`, { method: "POST", body: fd }); ok++; }
+      catch (err) { bad.push(`${f.name}: ${err?.message || err}`); }
+    }
+    if (bad.length) alert(`${ok} uploaded to ${label}. Not uploaded: ${bad.join("; ")}`);
+    opts.onChange?.(); reload();
+  };
+  container.addEventListener("dragover", (e) => {
+    const z = e.target.closest("[data-upfolder]");
+    if (!z) return;
+    e.preventDefault(); z.classList.add("over");
+  }, { signal: ac.signal });
+  container.addEventListener("dragleave", (e) => { const z = e.target.closest("[data-upfolder]"); if (z && !z.contains(e.relatedTarget)) z.classList.remove("over"); }, { signal: ac.signal });
+  container.addEventListener("drop", (e) => {
+    const z = e.target.closest("[data-upfolder]");
+    if (!z) return;
+    e.preventDefault(); z.classList.remove("over");
+    upload(e.dataTransfer?.files, z.dataset.upfolder, z.dataset.uplabel);
+  }, { signal: ac.signal });
+
   container.addEventListener("click", async (e) => {
     const t = e.target.closest("button");
     if (!t || !container.contains(t)) return;
+    if (t.dataset.pickUp) {
+      const z = t.closest("[data-upfolder]");
+      const inp = document.createElement("input");
+      inp.type = "file"; inp.multiple = true;
+      inp.onchange = () => upload(inp.files, z.dataset.upfolder, z.dataset.uplabel);
+      inp.click();
+      return;
+    }
     if (t.dataset.stg) { _stageSel.set(qboId, t.dataset.stg); reload(); return; }
     if (t.hasAttribute("data-complete")) { openCompleteModal(qboId, () => { opts.onChange?.(); reload(); }); return; }
     if (t.hasAttribute("data-reopen")) {
@@ -417,6 +459,12 @@ async function openCompleteModal(qboId, onDone) {
   });
 }
 
+// Steps with an upload box: [Documents folder, what goes in it]
+const UPLOADS = {
+  before_photos: [["6_project_management/2_construction/1_before_pictures", "Before photos"], ["6_project_management/2_construction/3_bols", "BOLs"]],
+  completion_media: [["6_project_management/2_construction/6_project_completion", "Completion form and photos"]],
+};
+
 // ── Work days tab: the PM's management setup and the daily record ───────────
 const DAY_STATE = {
   worked: ["Worked", "wd-worked"], extra: ["Worked (added day)", "wd-worked"], not_worked: ["Didn't work", "wd-not"],
@@ -436,9 +484,8 @@ export async function mountPmSchedule(container, qboId, switchTab) {
   // (12/6: they stacked up, so one click opened two or three pop-ups)
   container._wdAc?.abort();
   const ac = container._wdAc = new AbortController();
-  let subsP = null;   // this job's crew form submissions, fetched the first time a day is opened
-  const daySubs = (day) => (subsP ||= api(`/forms/submissions?project_qbo_id=${encodeURIComponent(qboId)}`).then((r) => r.submissions || []).catch(() => []))
-    .then((all) => all.filter((x) => String(x.report_date || x.submitted_at || "").slice(0, 10) === day));
+  // the day's crews, Daily Updates and planned forms (GET /api/forms/day)
+  const dayInfo = (day) => api(`/forms/day?project_qbo_id=${encodeURIComponent(qboId)}&day=${day}`).catch(() => null);
   const t = w.totals, today = w.today;
   const reasons = w.reasons;
   const save = async (changes, extra = {}) => {
@@ -522,7 +569,7 @@ export async function mountPmSchedule(container, qboId, switchTab) {
   const openDay = async (row, day, preset) => {
     const l = w.lines.find((x) => String(x.row) === String(row));
     const c = (w.cells[String(row)] || {})[day];
-    const act = await daySheet({ l, day, c, today, reasons, preset, subs: daySubs(day) });
+    const act = await daySheet({ l, day, c, today, reasons, preset, info: dayInfo(day), qboId });
     if (act) await save([{ row: +row, day, ...act }]);
   };
 
@@ -555,7 +602,7 @@ export async function mountPmSchedule(container, qboId, switchTab) {
 
 // One day, one pop-up (12/6): pick what happened, add a note (and a reason when
 // the crew didn't work), Save. Below it, the crew forms filed for that day.
-function daySheet({ l, day, c, today, reasons, preset, subs }) {
+function daySheet({ l, day, c, today, reasons, preset, info, qboId }) {
   const past = day <= today;
   const st = c ? c.state : "off";
   const fromDaily = c && c.source === "daily_update";
@@ -594,13 +641,42 @@ function daySheet({ l, day, c, today, reasons, preset, subs }) {
     const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } };
     document.addEventListener("keydown", onKey, true);
     const why = ov.querySelector("[data-why]"), msg = ov.querySelector("[data-msg]");
-    subs.then(async (list) => {
-      const host = ov.querySelector("[data-subs]");
-      if (!host) return;
-      if (!list.length) { host.textContent = past ? "No crew forms filed for this day." : "Forms are filed on the day."; return; }
-      const { submissionRowHtml, openSubmissionModal } = await import("./pm.js");
-      host.innerHTML = list.map((x) => submissionRowHtml(x, { showStatus: true })).join("");
-      host.addEventListener("click", (e) => { const b = e.target.closest("[data-sub]"); if (b) openSubmissionModal(b.dataset.sub, () => {}); });
+    // Crew forms for the day (12/6): each crew's Daily Update, the forms planned
+    // that day with an on/off switch (off = skipped that day), and anything else filed.
+    const subsHost = ov.querySelector("[data-subs]");
+    const drawForms = (d) => {
+      if (!subsHost) return;
+      if (!d) { subsHost.textContent = "Couldn't load the forms for this day."; return; }
+      const open = (id, t) => `<button type="button" class="wd-fopen" data-sub="${id}">${esc(t)}</button>`;
+      const lineRow = (x) => `<div class="wd-frow${l && x.row === l.row ? " me" : ""}"><span class="min-w-0 flex-1 truncate"><b>Daily Update</b> · ${esc(x.company)}${x.lead ? ` · ${esc(x.lead)}` : ""}${x.slot ? ` ${esc(x.slot)}` : ""}</span>
+        ${x.daily.length ? x.daily.map((id, i) => open(id, i ? "Open (another)" : "Filed · open")).join("") : `<span class="wd-fmiss">${past ? "Not filed" : "Due that day"}</span>`}</div>`;
+      const formRow = (f) => {
+        const sw = d.can_edit && f.off !== "weekday"
+          ? `<button type="button" class="pm-switch ${f.off ? "" : "on"}" data-fday="${f.code}" aria-pressed="${!f.off}" title="${f.off ? "Off this day: switch on to expect it" : "Expected this day: switch off to skip it"}"></button>` : "";
+        const state = f.off === "weekday" ? `<span class="text-black/45">Off on ${new Date(`${day}T00:00:00`).toLocaleDateString([], { weekday: "long" })}s (Forms tab)</span>`
+          : f.off ? `<span class="text-black/45">Skipped this day</span>`
+          : f.per_line ? "" : f.filed.length ? f.filed.map((id) => open(id, "Filed · open")).join("") : `<span class="wd-fmiss">${past ? "Not filed" : "Due that day"}</span>`;
+        return `<div class="wd-frow">${sw}<span class="min-w-0 flex-1 truncate"><b>${esc(f.title)}</b>${f.per_line ? " (one per crew)" : " (one per job)"}</span>${state}</div>${f.per_line && !f.off ? d.lines.map(lineRow).join("") : ""}`;
+      };
+      const forms = d.forms.map(formRow).join("");
+      const other = d.other.map((x) => `<div class="wd-frow"><span class="min-w-0 flex-1 truncate">${esc(x.code.replace(/_/g, " "))}</span>${open(x.id, "Filed · open")}</div>`).join("");
+      subsHost.innerHTML = (forms || `<div>No daily forms set for this job (Forms tab).</div>`) + other
+        + (d.can_edit ? `<div class="text-[11px] text-black/45">Switch a form off to skip it this day. Weekdays it's never expected are set on the Forms tab.</div>` : "");
+    };
+    info.then(drawForms);
+    subsHost?.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-sub]");
+      if (b) { const { openSubmissionModal } = await import("./pm.js"); openSubmissionModal(b.dataset.sub, () => {}); return; }
+      const sw = e.target.closest("[data-fday]");
+      if (!sw) return;
+      sw.disabled = true;
+      try {
+        const cfg = await api(`/forms/project-settings/${encodeURIComponent(qboId)}`);
+        const cur = new Set(((cfg.forms || {})[sw.dataset.fday] || {}).skipped_dates || []);
+        if (cur.has(day)) cur.delete(day); else cur.add(day);
+        await api(`/forms/project-settings/${encodeURIComponent(qboId)}`, { method: "PUT", body: JSON.stringify({ forms: { [sw.dataset.fday]: { skipped_dates: [...cur].sort() } } }) });
+        drawForms(await api(`/forms/day?project_qbo_id=${encodeURIComponent(qboId)}&day=${day}`));
+      } catch (err) { sw.disabled = false; msg.textContent = err?.message || String(err); }
     });
     ov.addEventListener("click", (e) => {
       if (e.target === ov || e.target.closest("[data-x]")) return done(null);
@@ -655,7 +731,11 @@ export async function openEmailComposer(qboId, kind, onDone) {
   try { m = await api(`/pm/project/${encodeURIComponent(qboId)}/email/${kind}`); }
   catch (e) { bodyEl.innerHTML = `<div class="text-sm text-red-700 py-4">Couldn't write the email: ${esc(e?.message || String(e))}</div>`; return; }
 
-  const people = m.people || [];
+  let people = m.people || [];
+  const peopleHtml = () => people.length ? `<div class="pmc-people">${people.map((p, i) => `<span class="pmc-person${p.main ? " main" : ""}" title="${esc(p.email)}">
+          <span class="truncate">${p.main ? `<span class="pmc-main" title="Main contact on this job">★</span> ` : ""}<b>${esc(p.name || p.email)}</b> <span class="text-black/45">${esc(p.role || "")}</span></span>
+          <button type="button" data-add="to" data-i="${i}">To</button><button type="button" data-add="cc" data-i="${i}">CC</button></span>`).join("")}</div>`
+    : `<div class="text-[11px] text-black/45">No contacts with an email on this job yet. Add one below.</div>`;
   const extra = [];
   if (m.cost && m.cost.length) extra.push(`<div class="pml-review" style="margin:0"><div class="text-[11px] font-bold uppercase tracking-wide text-amber-800">Usually costs money: check the quote covers it</div><ul class="pml-list">${m.cost.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul></div>`);
   bodyEl.innerHTML = `
@@ -667,10 +747,18 @@ export async function openEmailComposer(qboId, kind, onDone) {
     <div class="grid gap-2">
       <label class="pmc-f"><span>To</span><input class="input text-sm" data-f="to" value="${esc(m.to || "")}" placeholder="name@company.com"></label>
       <label class="pmc-f"><span>CC</span><input class="input text-sm" data-f="cc" value="" placeholder="Optional"></label>
-      ${people.length ? `<div class="pmc-people">${people.map((p, i) => `<span class="pmc-person" title="${esc(p.email)}">
-          <span class="truncate"><b>${esc(p.name || p.email)}</b> <span class="text-black/45">${esc(p.role || "")}</span></span>
-          <button type="button" data-add="to" data-i="${i}">To</button><button type="button" data-add="cc" data-i="${i}">CC</button></span>`).join("")}</div>`
-        : `<div class="text-[11px] text-black/45">No contacts with an email on this job yet. Add them on the Contacts tab.</div>`}
+      <div data-people>${peopleHtml()}</div>
+      <details class="pmc-newc" data-newc><summary>+ Add a contact without leaving this email</summary>
+        <div class="pmc-newc-grid">
+          <input class="input text-sm" data-nc="name" placeholder="Name">
+          <input class="input text-sm" data-nc="email" placeholder="Email">
+          <input class="input text-sm" data-nc="phone" placeholder="Phone">
+          <input class="input text-sm" data-nc="title" placeholder="Role (e.g. Site super)">
+          <select class="input text-sm" data-nc="where"><option value="site">On this job</option><option value="customer">On the customer (all their jobs)</option></select>
+          <label class="text-xs flex items-center gap-1.5"><input type="checkbox" data-nc="main" checked> Main contact for this job</label>
+        </div>
+        <div class="flex items-center gap-2 mt-2"><button type="button" class="pd-btn" data-ncsave>Save and add to To</button><span class="text-xs" data-ncmsg></span></div>
+      </details>
       <label class="pmc-f"><span>Subject</span><input class="input text-sm" data-f="subject" value="${esc(m.subject || "")}"></label>
       <textarea class="input text-sm pmc-body" data-f="body" rows="14">${esc(m.body || "")}</textarea>
       ${m.attach || m.pdf ? `<div class="flex items-center gap-2 flex-wrap text-xs text-black/60"><span>📎 Attach: ${esc(m.attach || "the kickoff checklist PDF")}</span>
@@ -713,6 +801,24 @@ export async function openEmailComposer(qboId, kind, onDone) {
     if (!b) return;
     if (b.hasAttribute("data-x")) close();
     else if (b.dataset.add) addTo(b.dataset.add, people[+b.dataset.i].email);
+    else if (b.hasAttribute("data-ncsave")) {
+      const g = (k) => bodyEl.querySelector(`[data-nc="${k}"]`);
+      const nm = bodyEl.querySelector("[data-ncmsg]");
+      const v = { name: g("name").value.trim(), email: g("email").value.trim(), phone: g("phone").value.trim(),
+        title: g("title").value.trim(), where: g("where").value, main: g("main").checked };
+      if (!v.email) { nm.className = "text-xs text-red-700"; nm.textContent = "Add an email so the message can go to them."; return; }
+      b.disabled = true;
+      try {
+        await api(`/pm/project/${encodeURIComponent(qboId)}/contacts`, { method: "POST", body: JSON.stringify(v) });
+        const me = v.email.toLowerCase();
+        if (!people.some((p) => (p.email || "").toLowerCase() === me)) people = [{ name: v.name, email: v.email, role: v.title || (v.where === "customer" ? "Customer contact" : "Site contact"), main: v.main }, ...people];
+        bodyEl.querySelector("[data-people]").innerHTML = peopleHtml();
+        addTo("to", v.email);
+        ["name", "email", "phone", "title"].forEach((k) => { g(k).value = ""; });
+        nm.className = "text-xs text-emerald-700"; nm.textContent = "Saved to the job's contacts and added to To.";
+      } catch (err) { nm.className = "text-xs text-red-700"; nm.textContent = `Couldn't save: ${err?.message || err}`; }
+      b.disabled = false;
+    }
     else if (b.dataset.pdf) openChecklistPdf(qboId, b.dataset.pdf, b);
     else if (b.hasAttribute("data-open")) {
       const q = [];

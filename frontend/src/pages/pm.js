@@ -4,6 +4,7 @@
 // Documents, Contacts, Crew. Also the crew-form review queue and "My work",
 // shown on the dashboard. (12/5: the old PM board home and detail page were
 // replaced by the dashboard.)
+import { shareChip, handleShareClick } from "../utils/doc-share.js";
 import { api, hasCapability, getToken } from "../api.js";
 import { escapeHtml } from "../utils/html.js";
 import { driveSourceHtml } from "../utils/drive-link.js";
@@ -442,6 +443,7 @@ async function mountPmDocuments(container, qboId) {
         <button type="button" data-view="${f.id}" data-vname="${escapeHtml(f.filename || "")}" class="block max-w-full truncate text-left text-xs font-medium text-ink-900 hover:text-blue-600 hover:underline" title="View ${escapeHtml(f.filename || "")}">${escapeHtml(f.filename || "(unnamed)")}</button>
         <div class="text-[10px] text-black/45">${f.link_only ? "Google file" : fmtBytes(f.size_bytes)}${f.created_at ? " · " + fmtDate(f.created_at) : ""}${f.uploaded_by ? " · " + escapeHtml(f.uploaded_by) : ""}${f.from_drive ? " · " + driveSourceHtml(f) : ""}</div>
       </div>
+      ${shareChip(f)}
       <button type="button" data-dl="${f.id}" title="Download" class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-black/45 hover:bg-black/5 hover:text-blue-600">${DOWNLOAD_ICON}</button>
     </div>`;
 
@@ -518,6 +520,7 @@ async function mountPmDocuments(container, qboId) {
       openDocViewer({ id: Number(vw.getAttribute("data-view")), filename: vw.getAttribute("data-vname") || "" });
       return;
     }
+    if (await handleShareClick(e, (id) => Object.values(files).flat().find((x) => String(x.id) === String(id)))) return;
     const dl = e.target.closest("[data-dl]");
     if (dl) {
       try {
@@ -1364,12 +1367,13 @@ async function mountPmContacts(container, qboId) {
   const person = (c) => `<div class="${ROW}" data-cid="${c.id}">
       <div class="min-w-0"><div class="font-semibold">${escapeHtml(c.name || "(no name)")}</div>${c.title ? `<div class="text-black/50">${escapeHtml(c.title)}</div>` : ""}</div>
       <div>${tel(c.phone)}</div><div class="min-w-0">${mail(c.email)}</div>
-      <div class="flex gap-1 justify-end"><button type="button" class="pm-btn" data-cedit="${c.id}">Edit</button></div></div>`;
+      <div class="flex gap-1 justify-end"><button type="button" class="pm-star${c.main ? " on" : ""}" data-cmain="${c.id}" aria-pressed="${!!c.main}" title="${c.main ? "Main contact for this job: customer emails go here. Click to unmark" : "Make a main contact for this job (customer emails go to main contacts)"}">${c.main ? "★ Main" : "☆ Main"}</button><button type="button" class="pm-btn" data-cedit="${c.id}">Edit</button></div></div>`;
   const form = (where, c = {}) => `<form class="grid gap-2 sm:grid-cols-4 mt-2 text-xs" data-cform="${where}" ${c.id ? `data-id="${c.id}"` : ""}>
       <input class="input" name="name" placeholder="Name" value="${escapeHtml(c.name || "")}">
       <input class="input" name="title" placeholder="Role (site super, GC, receiving…)" value="${escapeHtml(c.title || "")}">
       <input class="input" name="phone" placeholder="Phone" value="${escapeHtml(c.phone || "")}">
       <input class="input" name="email" placeholder="Email" value="${escapeHtml(c.email || "")}">
+      ${c.id ? "" : `<label class="sm:col-span-4 flex items-center gap-2 text-xs font-semibold"><input type="checkbox" name="main" value="1"> Main contact for this job (customer emails go to main contacts)</label>`}
       <div class="sm:col-span-4 flex flex-wrap gap-2"><button class="btn-primary text-xs px-3 py-1.5">${c.id ? "Save" : "Add contact"}</button>
         ${c.id ? `<button type="button" class="pm-btn" data-cremove="${c.id}">Remove</button>` : ""}
         <button type="button" class="pm-btn" data-ccancel>Cancel</button><span class="text-rose-700 self-center" data-cmsg></span></div></form>`;
@@ -1382,7 +1386,13 @@ async function mountPmContacts(container, qboId) {
   function render() {
     const cust = d.customer;
     const allEmails = emails(people());
+    const mains = people().filter((c) => c.main);
     container.innerHTML = `<div class="grid gap-3">
+      <section class="card p-4">
+        <div class="text-sm font-bold">Main contacts</div>
+        <div class="text-xs text-black/50 mt-0.5">Who the customer emails from your steps go to. Star anyone below (site or customer); add a new one with "Add a site contact".</div>
+        <div class="mt-1">${mains.map(person).join("") || `<div class="text-xs text-black/45 py-2">None picked yet: emails start with the quote's contact.</div>`}</div>
+      </section>
       <section class="card p-4">
         <div class="flex flex-wrap items-center gap-2"><div class="text-sm font-bold">Site contacts for this job</div>
           ${allEmails.length ? `<button type="button" class="pm-btn ml-auto" data-copyall>Copy all customer emails</button>` : ""}</div>
@@ -1403,8 +1413,18 @@ async function mountPmContacts(container, qboId) {
           ${crewLine(g.boss, "Crew boss")}${g.leads.map((l) => crewLine(l, "Lead")).join("")}</div>`).join("") || `<div class="text-xs text-black/45 py-2">No crews assigned yet.</div>`}
       </section></div>`;
   }
+  // one set of handlers per container (the tab body survives tab switches)
+  container._ctAc?.abort();
+  const ctAc = container._ctAc = new AbortController();
   container.addEventListener("click", async (e) => {
     const t = e.target;
+    const mn = t.closest("[data-cmain]");
+    if (mn) {
+      mn.disabled = true;
+      try { d = await api(`/pm/project/${encodeURIComponent(qboId)}/main-contact`, { method: "POST", body: JSON.stringify({ contact_id: Number(mn.dataset.cmain), main: mn.getAttribute("aria-pressed") !== "true" }) }); render(); }
+      catch (er) { mn.disabled = false; alert(er?.message || String(er)); }
+      return;
+    }
     if (t.closest("[data-copyall]")) {
       const list = emails(people()).join("; ");
       try { await navigator.clipboard.writeText(list); t.textContent = "Copied"; } catch (_) { t.textContent = list; }
@@ -1433,7 +1453,7 @@ async function mountPmContacts(container, qboId) {
         <input class="input" name="phone" placeholder="Phone" value="${ce.dataset.ph}"><input class="input" name="email" placeholder="Email" value="${ce.dataset.em}">
         <button class="btn-primary text-xs px-3 py-1.5">Save</button><button type="button" class="pm-btn" data-ccancel>Cancel</button></form>`;
     }
-  });
+  }, { signal: ctAc.signal });
   container.addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -1441,10 +1461,10 @@ async function mountPmContacts(container, qboId) {
     try {
       if (f.dataset.crewform) await api(`/pm/crew-contact/${f.dataset.crewform}`, { method: "PATCH", body: JSON.stringify(v) });
       else if (f.dataset.id) await api(`/pm/contacts/${f.dataset.id}`, { method: "PATCH", body: JSON.stringify(v) });
-      else await api(`/pm/project/${encodeURIComponent(qboId)}/contacts`, { method: "POST", body: JSON.stringify({ ...v, where: f.dataset.cform }) });
+      else await api(`/pm/project/${encodeURIComponent(qboId)}/contacts`, { method: "POST", body: JSON.stringify({ ...v, main: v.main === "1", where: f.dataset.cform }) });
       await load();
     } catch (er) { const m = f.querySelector("[data-cmsg]"); if (m) m.textContent = er?.message || String(er); }
-  });
+  }, { signal: ctAc.signal });
   await load();
 }
 

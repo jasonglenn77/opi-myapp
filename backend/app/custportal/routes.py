@@ -47,6 +47,41 @@ DOC_FOLDERS = {"5_purchase_orders": "Purchase orders", "4_quotes": "Quotes & est
                "6_project_management/2_construction/2_active_pictures": "Progress photos",
                "6_project_management/2_construction/4_drawing_updates": "Progress drawings",
                "6_project_management/2_construction/6_project_completion": "Completion"}
+# 12/6: any file the office shares (app/custportal/sharing.py) shows under its folder's name
+DOC_GROUPS = {**DOC_FOLDERS, "1_request_for_quote": "Request for quote", "2_drawings_calcs": "Drawings",
+              "3_bill_of_materials": "Bill of materials", "6_project_management/1_kickoff": "Kickoff",
+              "6_project_management/2_construction/3_bols": "Bills of lading",
+              "6_project_management/2_construction/5_anchor_installation": "Anchor installation",
+              "7_notes": "Notes", "9_marketing": "Photos", "10_crew_documents": "Documents"}
+
+
+def _doc_rows(conn, qbo_id):
+    """The project's files plus its Pipeline row's (quotes and POs are filed on
+    the opportunity once it's linked), with the office's share choice."""
+    opp = conn.execute(text("SELECT id FROM opportunities WHERE project_qbo_id = :p ORDER BY id DESC LIMIT 1"),
+                       {"p": qbo_id}).scalar()
+    return conn.execute(text("""SELECT id, entity_type, folder, original_filename, content_type, created_at, customer_share
+                                FROM documents WHERE drive_removed_at IS NULL AND s3_key IS NOT NULL
+                                  AND ((entity_type = 'project' AND entity_id = :e) OR (entity_type = 'opportunity' AND entity_id = :o))
+                                ORDER BY folder, created_at DESC"""), {"e": qbo_id, "o": str(opp) if opp else "-"}).mappings().all()
+
+
+def _doc_for_customer(conn, c, doc_id):
+    """The document if this customer may open it, else 404."""
+    from app.custportal.sharing import shared
+    d = conn.execute(text("""SELECT entity_type, entity_id, folder, s3_key, original_filename, customer_share
+                             FROM documents WHERE id = :i AND drive_removed_at IS NULL"""), {"i": doc_id}).mappings().first()
+    if not d or not d["s3_key"] or not shared(d["folder"], d["original_filename"], d["customer_share"]):
+        raise HTTPException(404, "Document not found")
+    pid = d["entity_id"]
+    if d["entity_type"] == "opportunity":
+        pid = conn.execute(text("SELECT project_qbo_id FROM opportunities WHERE id = :i"), {"i": d["entity_id"]}).scalar()
+    elif d["entity_type"] != "project":
+        pid = None
+    if not pid:
+        raise HTTPException(404, "Document not found")
+    _own(conn, c, str(pid))
+    return d
 STATUS = {"not_started": "Scheduled", "in_progress": "In progress", "completed": "Complete", "on_hold": "On hold",
           "pending": "Being scheduled", "needs_attention": "Being scheduled", "canceled": "Canceled"}
 
@@ -274,11 +309,9 @@ def project(qbo_id: str, c=Depends(customer)):
         _own(conn, c, qbo_id)
         sc = _sched(conn, {qbo_id}).get(qbo_id)
         inv = _invoices(conn, {qbo_id})
-        docs = conn.execute(text("""SELECT id, folder, original_filename, created_at FROM documents
-                                    WHERE entity_type = 'project' AND entity_id = :e AND drive_removed_at IS NULL AND folder IN :f
-                                    ORDER BY folder, original_filename""").bindparams(bindparam("f", expanding=True)),
-                            {"e": qbo_id, "f": list(DOC_FOLDERS)}).mappings().all()
+        docs = _doc_rows(conn, qbo_id)
         cos = _cos(conn, qbo_id)
+    from app.custportal.sharing import shared
     if not sc:
         raise HTTPException(404, "Project not found")
     return {
@@ -287,8 +320,9 @@ def project(qbo_id: str, c=Depends(customer)):
         "invoices": [{"doc": i["doc_number"], "date": str(i["txn_date"]) if i["txn_date"] else None,
                       "due": str(i["due_date"]) if i["due_date"] else None, "amount": float(i["total_amt"] or 0),
                       "balance": float(i["balance_amt"] or 0)} for i in inv],
-        "documents": [{"id": d["id"], "group": DOC_FOLDERS.get(d["folder"], "Documents"), "name": d["original_filename"],
-                       "date": str(d["created_at"])[:10] if d["created_at"] else None} for d in docs],
+        "documents": [{"id": d["id"], "group": DOC_GROUPS.get(d["folder"], "Documents"), "name": d["original_filename"],
+                       "date": str(d["created_at"])[:10] if d["created_at"] else None} for d in docs
+                      if shared(d["folder"], d["original_filename"], d["customer_share"])],
         "change_orders": cos,
     }
 
@@ -296,11 +330,7 @@ def project(qbo_id: str, c=Depends(customer)):
 @router.get("/file/{doc_id}")
 def file(doc_id: int, c=Depends(customer)):
     with engine.connect() as conn:
-        d = conn.execute(text("SELECT entity_type, entity_id, folder, s3_key, original_filename FROM documents WHERE id = :i"),
-                         {"i": doc_id}).mappings().first()
-        if not d or d["entity_type"] != "project" or d["folder"] not in DOC_FOLDERS or not d["s3_key"]:
-            raise HTTPException(404, "Document not found")
-        _own(conn, c, d["entity_id"])
+        d = _doc_for_customer(conn, c, doc_id)
     return {"url": signed_file_url(d["s3_key"]), "name": d["original_filename"]}
 
 
@@ -381,3 +411,532 @@ def respond(key: str, body: RespondIn, request: Request, c=Depends(customer)):
     except Exception:
         pass
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- dashboard (12/5 redesign)
+# The customer dashboard and project page (frontend pages/client.js) read
+#   GET /api/customer-portal/dashboard          every project with status, dates, money, PM;
+#                                               invoices, payments by month, recent activity
+#   GET /api/customer-portal/project/{qbo_id}   (above, extended) + PM contacts, date ranges,
+#                                               work days, photos, invoice lines + paid dates
+#   GET /api/customer-portal/img/{doc_id}?w=&x=&s=   a photo as a resized JPEG (HEIC too);
+#                                               a signed URL so <img> works without a header
+# Only customer-facing data: what they agreed to (accepted estimates), what was invoiced
+# and paid, dates, the PM's contact, photos and shared documents. Never costs, profit,
+# crew names or pay, internal notes, red flags or other customers' projects.
+import hmac
+import json
+import os
+import re
+import tempfile
+import threading
+import time as _time
+from datetime import date as _date
+
+from fastapi.responses import Response
+
+PHOTO_FOLDERS = {"6_project_management/2_construction/1_before_pictures": "before",
+                 "6_project_management/2_construction/2_active_pictures": "progress",
+                 "6_project_management/2_construction/6_project_completion": "completion"}
+IMG_EXT = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"}
+VID_EXT = {"mp4", "mov", "webm", "m4v"}
+IMG_W = (360, 800, 1600)
+IMG_MAX_BYTES = 60 * 1024 * 1024
+_IMG_DIR = os.path.join(tempfile.gettempdir(), "cpx_img")
+_dash_cache, _dash_lock = {}, threading.Lock()
+DASH_TTL = 60
+
+
+def _ext(name):
+    n = (name or "").lower().rsplit(".", 1)
+    return n[1] if len(n) == 2 else ""
+
+
+def _media_kind(name, ctype):
+    e, ct = _ext(name), (ctype or "").lower()
+    if e in IMG_EXT or (ct.startswith("image/") and ct != "image/vnd.dwg"):
+        return "image"
+    if e in VID_EXT or ct.startswith("video/"):
+        return "video"
+    return None
+
+
+def _sig(doc_id, exp):
+    return hmac.new(JWT_SECRET.encode(), f"cpx-img:{doc_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _img_url(doc_id, w=360):
+    exp = (int(_time.time()) // 86400 + 2) * 86400        # stable for a day, so the browser can cache it
+    return f"/api/customer-portal/img/{doc_id}?w={w}&x={exp}&s={_sig(doc_id, exp)}"
+
+
+def _tree_ids(conn, cq):
+    """The customer and every sub-customer under it (projects and groups), three levels down."""
+    ids, frontier = {str(cq)}, {str(cq)}
+    for _ in range(3):
+        if not frontier:
+            break
+        rows = conn.execute(text("SELECT qbo_id FROM qbo_customers WHERE parent_qbo_id IN :f")
+                            .bindparams(bindparam("f", expanding=True)), {"f": list(frontier)}).all()
+        frontier = {str(r[0]) for r in rows} - ids
+        ids |= frontier
+    return ids
+
+
+def _d(v):
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, _date):
+        return v
+    try:
+        return _date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _work_days(ranges, nw_dates, weekends_off, upto=None):
+    """Distinct work days across the ranges (overage days extend a range), up to `upto` if given."""
+    seen = set()
+    for r in ranges:
+        a, b = r["_s"], r["_e"]
+        if upto is not None:
+            b = min(b, upto)
+        d = a
+        while d <= b:
+            if d.isoformat() not in nw_dates and not (weekends_off and d.weekday() >= 5):
+                seen.add(d)
+            d += timedelta(days=1)
+            if len(seen) > 2000:
+                break
+    return len(seen)
+
+
+def X(sql, *names):
+    t = text(sql)
+    for n in names:
+        t = t.bindparams(bindparam(n, expanding=True))
+    return t
+
+
+def _portfolio(conn, cq, only=None):
+    """Every non-canceled project of the customer (or just `only`), with status,
+    dates, work days, PMs and money. Returns (today, {qbo_id: project}, invoices)."""
+    from app.pm.lifecycle import today_local
+    today = today_local()
+    pids = _project_ids(conn, cq)
+    if only is not None:
+        pids = {only} & pids
+    if not pids:
+        return today, {}, []
+    base = conn.execute(X("""
+        SELECT qc.qbo_id, qc.display_name, p.id pid, p.status pst,
+               (SELECT psi2.status FROM project_schedule_items psi2 WHERE psi2.project_id = p.id
+                ORDER BY psi2.start_date IS NULL, psi2.start_date DESC, psi2.sort_order DESC, psi2.id DESC LIMIT 1) st,
+               pfs.estimate_line_amt contract
+        FROM qbo_customers qc JOIN projects p ON p.qbo_customer_id = qc.id
+        LEFT JOIN project_financial_summary pfs ON pfs.qbo_customer_id = qc.id
+        WHERE qc.qbo_id IN :ids""", "ids"), {"ids": list(pids)}).mappings().all()
+    projs = {}
+    for r in base:
+        if r["st"] == "canceled" or r["pst"] == "canceled":
+            continue
+        projs[str(r["qbo_id"])] = {"id": str(r["qbo_id"]), "name": r["display_name"], "_pid": r["pid"], "_st": r["st"], "_pst": r["pst"],
+                                  "contract": float(r["contract"] or 0), "ranges": [], "pms": [],
+                                  "_nw": set(), "_wo": False}
+    if not projs:
+        return today, {}, []
+    by_pid = {p["_pid"]: p for p in projs.values()}
+    items = conn.execute(X("""
+        SELECT psi.id, psi.project_id, psi.start_date, psi.end_date, psi.overage_days, psi.status, psi.non_working,
+               ph.name pk, ph.seq
+        FROM project_schedule_items psi LEFT JOIN project_phases ph ON ph.id = psi.package_id
+        WHERE psi.project_id IN :p ORDER BY psi.start_date, psi.id""", "p"), {"p": list(by_pid)}).mappings().all()
+    sids = []
+    for it in items:
+        p = by_pid[it["project_id"]]
+        sids.append(it["id"])
+        try:
+            nw = json.loads(it["non_working"]) if isinstance(it["non_working"], str) else (it["non_working"] or {})
+        except ValueError:
+            nw = {}
+        p["_nw"] |= set(nw.get("dates") or [])
+        p["_wo"] = p["_wo"] or bool(nw.get("weekends_off"))
+        if it["start_date"] and it["end_date"] and (it["status"] or "") != "canceled":
+            s, e = _d(it["start_date"]), _d(it["end_date"])
+            ov = int(it["overage_days"] or 0)
+            p["ranges"].append({"s": str(s), "e": str(e), "ov": ov, "_s": s, "_e": e + timedelta(days=ov),
+                                "pk": it["pk"] or (f"Package {it['seq']}" if it["seq"] else None)})
+    if sids:
+        for r in conn.execute(X("""
+            SELECT psi.project_id, pm.id, TRIM(CONCAT(COALESCE(pm.first_name,''),' ',COALESCE(pm.last_name,''))) name,
+                   pm.email, pm.phone, MAX(spm.is_primary) prim
+            FROM project_schedule_item_project_managers spm JOIN project_schedule_items psi ON psi.id = spm.schedule_item_id
+            JOIN project_managers pm ON pm.id = spm.project_manager_id
+            WHERE spm.schedule_item_id IN :s AND spm.unassigned_at IS NULL
+            GROUP BY psi.project_id, pm.id, name, pm.email, pm.phone ORDER BY prim DESC, pm.id""", "s"), {"s": sids}).mappings():
+            p = by_pid[r["project_id"]]
+            if r["name"] and not any(x["name"] == r["name"] for x in p["pms"]):
+                p["pms"].append({"name": r["name"], "email": r["email"], "phone": r["phone"]})
+
+    # invoices (latest copy of each) and the payments applied to them
+    inv = [dict(r) for r in conn.execute(X("""
+        SELECT customer_qbo_id, qbo_id, doc_number, txn_date, due_date, total_amt, balance_amt,
+               JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.DeliveryInfo.DeliveryTime')) sent_at FROM (
+          SELECT t.*, ROW_NUMBER() OVER (PARTITION BY t.qbo_id ORDER BY t.id DESC) rn
+          FROM qbo_transactions t WHERE t.entity_type = 'Invoice' AND t.customer_qbo_id IN :ids) x
+        WHERE rn = 1 ORDER BY txn_date DESC, doc_number DESC""", "ids"), {"ids": list(projs)}).mappings()]
+    by_inv = {str(i["qbo_id"]): i for i in inv}
+    for i in inv:
+        i["paid_on"], i["payments"] = None, []
+    if inv:
+        tree = _tree_ids(conn, cq)
+        pays = conn.execute(X("""
+            SELECT qbo_id, txn_date, total_amt, raw_json FROM (
+              SELECT t.*, ROW_NUMBER() OVER (PARTITION BY t.qbo_id ORDER BY t.id DESC) rn
+              FROM qbo_transactions t WHERE t.entity_type = 'Payment' AND t.customer_qbo_id IN :c) x
+            WHERE rn = 1""", "c"), {"c": list(tree)}).mappings().all()
+        for pr in pays:
+            try:
+                lines = (json.loads(pr["raw_json"]) or {}).get("Line") or []
+            except ValueError:
+                continue
+            for ln in lines:
+                for lt in ln.get("LinkedTxn") or []:
+                    i = by_inv.get(str(lt.get("TxnId"))) if lt.get("TxnType") == "Invoice" else None
+                    if i is not None:
+                        i["payments"].append({"date": str(pr["txn_date"]), "amount": float(ln.get("Amount") or 0), "pid": str(pr["qbo_id"])})
+        for i in inv:
+            if float(i["balance_amt"] or 0) <= 0.005 and i["payments"]:
+                i["paid_on"] = max(x["date"] for x in i["payments"])
+
+    for p in projs.values():
+        rs = p["ranges"]
+        P = [i for i in inv if str(i["customer_qbo_id"]) == p["id"]]
+        p["invoiced"] = round(sum(float(i["total_amt"] or 0) for i in P), 2)
+        p["open"] = round(sum(float(i["balance_amt"] or 0) for i in P), 2)
+        p["paid"] = round(p["invoiced"] - p["open"], 2)
+        p["past_due"] = round(sum(float(i["balance_amt"] or 0) for i in P
+                                  if float(i["balance_amt"] or 0) > 0 and _d(i["due_date"]) and _d(i["due_date"]) < today), 2)
+        p["contract"] = round(max(p["contract"], p["invoiced"]), 2)
+        p["n_invoices"] = len(P)
+        first = min((r["_s"] for r in rs), default=None)
+        last = max((r["_e"] for r in rs), default=None)
+        p["start"], p["end"] = (str(first) if first else None), (str(last) if last else None)
+        st = p["_st"]
+        on = any(r["_s"] <= today <= r["_e"] for r in rs)
+        if st == "completed" or p["_pst"] == "completed":
+            g, label = "done", "Complete"
+        elif on:
+            g, label = "onsite", "On site now"
+        elif last and last < today:
+            g, label = (("onsite", "Finishing up") if (today - last).days <= 14 or st == "in_progress" else ("done", "Complete"))
+        elif first and first > today:
+            g, label = ("soon", "Starting soon") if (first - today).days <= 30 else ("sched", "Scheduled")
+        elif first:
+            g, label = "onsite", "In progress"          # between two visits
+        elif st == "in_progress":
+            g, label = "onsite", "In progress"
+        else:
+            g, label = "sched", "Dates being set"
+        if st == "on_hold" and g != "done":
+            g, label = "sched", "On hold"
+        p["group"], p["status"] = g, label
+        p["wd_total"] = _work_days(rs, p["_nw"], p["_wo"])
+        p["wd_done"] = _work_days(rs, p["_nw"], p["_wo"], upto=today) if first and first <= today else 0
+        if g == "done":
+            p["wd_done"] = p["wd_total"]
+        p["ranges"] = [{k: r[k] for k in ("s", "e", "ov", "pk")} for r in rs]
+        for k in ("_pid", "_st", "_pst", "_nw", "_wo"):
+            p.pop(k, None)
+    return today, projs, inv
+
+
+def _inv_out(i, today):
+    bal = float(i["balance_amt"] or 0)
+    due = _d(i["due_date"])
+    st = "paid" if bal <= 0.005 else ("past_due" if due and due < today else "open")
+    return {"id": str(i["qbo_id"]), "project": str(i["customer_qbo_id"]), "doc": i["doc_number"],
+            "date": str(i["txn_date"]) if i["txn_date"] else None, "due": str(due) if due else None,
+            "amount": float(i["total_amt"] or 0), "balance": bal, "status": st,
+            "days_late": (today - due).days if st == "past_due" else 0,
+            "sent": (i["sent_at"] or "")[:10] or None, "paid_on": i["paid_on"]}
+
+
+def _photo_rows(conn, ids, since=None, limit=None):
+    if not ids:
+        return []
+    q = """SELECT id, entity_id, folder, original_filename, content_type, size_bytes, created_at, drive_modified
+           FROM documents WHERE entity_type = 'project' AND entity_id IN :e AND folder IN :f
+             AND drive_removed_at IS NULL AND s3_key IS NOT NULL AND COALESCE(customer_share, 1) = 1"""
+    if since:
+        q += " AND created_at >= :since"
+    q += " ORDER BY COALESCE(drive_modified, created_at) DESC, id DESC"
+    if limit:
+        q += f" LIMIT {int(limit)}"
+    rows = conn.execute(text(q).bindparams(bindparam("e", expanding=True), bindparam("f", expanding=True)),
+                        {"e": list(ids), "f": list(PHOTO_FOLDERS), "since": since}).mappings().all()
+    out = []
+    for r in rows:
+        k = _media_kind(r["original_filename"], r["content_type"])
+        if not k:
+            continue
+        taken = (r["drive_modified"] or "")[:10] or (str(r["created_at"])[:10] if r["created_at"] else None)
+        out.append({"id": r["id"], "project": str(r["entity_id"]), "set": PHOTO_FOLDERS[r["folder"]], "kind": k,
+                    "name": r["original_filename"], "date": taken,
+                    "thumb": _img_url(r["id"], 360) if k == "image" else None,
+                    "full": _img_url(r["id"], 1600) if k == "image" else None})
+    return out
+
+
+def _build_dashboard(c):
+    with engine.connect() as conn:
+        today, projs, inv = _portfolio(conn, c["customer_qbo_id"])
+        ids = list(projs)
+        # photo counts per project and set, and the latest photos for "recent activity"
+        counts = {}
+        if ids:
+            for r in conn.execute(text("""SELECT entity_id, folder, COUNT(*) n FROM documents
+                                          WHERE entity_type = 'project' AND entity_id IN :e AND folder IN :f
+                                            AND drive_removed_at IS NULL AND s3_key IS NOT NULL AND COALESCE(customer_share, 1) = 1
+                                          GROUP BY entity_id, folder""").bindparams(bindparam("e", expanding=True), bindparam("f", expanding=True)),
+                                  {"e": ids, "f": list(PHOTO_FOLDERS)}).mappings():
+                counts.setdefault(str(r["entity_id"]), {})[PHOTO_FOLDERS[r["folder"]]] = int(r["n"])
+        recent = _photo_rows(conn, ids, since=datetime.utcnow() - timedelta(days=90), limit=400)
+        cover, warm = {}, []
+        for ph in _photo_rows(conn, [p for p in ids if projs[p]["group"] != "done"], limit=600):
+            if ph["kind"] == "image" and ph["project"] not in cover:
+                cover[ph["project"]] = ph["thumb"]
+                warm.append(ph["id"])
+        waiting = []
+        for e in ids:
+            if projs[e]["group"] == "done" and not projs[e]["open"]:
+                continue
+            try:
+                for co in _cos(conn, e):
+                    if co["status"] == "sent":
+                        waiting.append({"project": e, "id": co["id"], "title": co["title"], "amount": co["amount"]})
+            except Exception:
+                pass
+    for e, p in projs.items():
+        p["photos"] = counts.get(e, {})
+        p["cover"] = cover.get(e)
+        p["cos_waiting"] = sum(1 for w in waiting if w["project"] == e)
+
+    # billed and paid by month, last 12 months
+    months = []
+    y, m = today.year, today.month
+    for _ in range(12):
+        months.append(f"{y:04d}-{m:02d}")
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    months.reverse()
+    billed = {k: 0.0 for k in months}
+    paid = {k: 0.0 for k in months}
+    acts = []
+    for i in inv:
+        ym = str(i["txn_date"])[:7] if i["txn_date"] else None
+        if ym in billed:
+            billed[ym] += float(i["total_amt"] or 0)
+        for pmt in i["payments"]:
+            if pmt["date"][:7] in paid:
+                paid[pmt["date"][:7]] += pmt["amount"]
+        if i["txn_date"] and (today - _d(i["txn_date"])).days <= 120:
+            acts.append({"kind": "invoice", "date": str(i["txn_date"]), "project": str(i["customer_qbo_id"]),
+                         "doc": i["doc_number"], "amount": float(i["total_amt"] or 0)})
+    # payments: one entry per payment received (it can cover invoices on several projects)
+    pays = {}
+    for i in inv:
+        for pmt in i["payments"]:
+            if (today - _d(pmt["date"])).days <= 120 and pmt["amount"]:
+                x = pays.setdefault(pmt["pid"], {"kind": "payment", "date": pmt["date"], "project": str(i["customer_qbo_id"]),
+                                                 "projects": [], "amount": 0.0, "docs": []})
+                x["amount"] = round(x["amount"] + pmt["amount"], 2)
+                x["docs"].append(i["doc_number"])
+                if str(i["customer_qbo_id"]) not in x["projects"]:
+                    x["projects"].append(str(i["customer_qbo_id"]))
+    acts += list(pays.values())
+    grp = {}
+    for ph in recent:
+        k = (ph["date"], ph["project"], ph["set"])
+        x = grp.setdefault(k, {"kind": "photos", "date": ph["date"], "project": ph["project"], "set": ph["set"], "n": 0, "thumbs": []})
+        x["n"] += 1
+        if ph["kind"] == "image" and len(x["thumbs"]) < 4:
+            x["thumbs"].append(ph["thumb"])
+            warm.append(ph["id"])
+    acts += list(grp.values())
+    acts.sort(key=lambda a: (a["date"] or "", a["kind"] == "photos"), reverse=True)
+    _warm(warm[:80])
+
+    return {"customer": c["display_name"], "name": c["name"], "today": str(today),
+            "projects": sorted(projs.values(), key=lambda p: (["onsite", "soon", "sched", "done"].index(p["group"]),
+                                                              (p["start"] or "9999") if p["group"] != "done" else "",
+                                                              "" if p["group"] != "done" else str(9999 - int((p["end"] or "0000")[:4])) + (p["end"] or ""))),
+            "invoices": [_inv_out(i, today) for i in inv],
+            "months": [{"ym": k, "billed": round(billed[k], 2), "paid": round(paid[k], 2)} for k in months],
+            "activity": acts[:24], "waiting": waiting}
+
+
+@router.get("/dashboard")
+def dashboard(fresh: int = 0, c=Depends(customer)):
+    key = c["customer_qbo_id"]
+    hit = _dash_cache.get(key)
+    if hit and not fresh and _time.time() - hit[0] < DASH_TTL:
+        out = hit[1]
+    else:
+        out = _build_dashboard(c)
+        with _dash_lock:
+            _dash_cache[key] = (_time.time(), out)
+    return {**out, "name": c["name"]}
+
+
+def _invoice_lines(conn, qbo_ids):
+    """What's printed on each invoice: the priced lines (first line of the description) and any PO number."""
+    if not qbo_ids:
+        return {}
+    out = {}
+    for r in conn.execute(text("""SELECT qbo_id, raw_json FROM (SELECT t.qbo_id, t.raw_json, ROW_NUMBER() OVER (PARTITION BY t.qbo_id ORDER BY t.id DESC) rn
+                                  FROM qbo_transactions t WHERE t.entity_type = 'Invoice' AND t.qbo_id IN :q) x WHERE rn = 1""")
+                          .bindparams(bindparam("q", expanding=True)), {"q": list(qbo_ids)}).mappings():
+        try:
+            d = json.loads(r["raw_json"]) or {}
+        except ValueError:
+            continue
+        lines, po = [], None
+        for ln in d.get("Line") or []:
+            desc = (ln.get("Description") or "").strip()
+            if not po:
+                m = re.search(r"\bP\.?O\.?\s*(?:#|No\.?|Number)?\s*:?\s*([A-Za-z0-9][A-Za-z0-9\-_/]{2,})", desc)
+                if m:
+                    po = m.group(1)
+            if ln.get("DetailType") in ("GroupLineDetail", "SalesItemLineDetail") and abs(float(ln.get("Amount") or 0)) >= 0.005:
+                lines.append({"d": (desc.splitlines() or ["Item"])[0][:140] or "Item", "a": float(ln.get("Amount") or 0)})
+        memo = ((d.get("CustomerMemo") or {}).get("value") or "").strip()
+        out[str(r["qbo_id"])] = {"lines": lines[:30], "po": po, "terms": (d.get("SalesTermRef") or {}).get("name"),
+                                 "memo": memo[:300] if memo and "appreciate your business" not in memo.lower() else None}
+    return out
+
+
+@router.get("/project/{qbo_id}/detail")
+def project_detail(qbo_id: str, c=Depends(customer)):
+    """Everything the project page shows (the dashboard's project plus contacts, photos,
+    invoice lines, documents and change orders)."""
+    with engine.connect() as conn:
+        _own(conn, c, qbo_id)
+        today, projs, inv = _portfolio(conn, c["customer_qbo_id"], only=str(qbo_id))
+        p = projs.get(str(qbo_id))
+        if not p:
+            raise HTTPException(404, "Project not found")
+        photos = _photo_rows(conn, [qbo_id])
+        _warm([x["id"] for x in photos if x["kind"] == "image"][:48])
+        lines = _invoice_lines(conn, [i["qbo_id"] for i in inv])
+        docs = _doc_rows(conn, qbo_id)
+        cos = _cos(conn, qbo_id)
+    from app.custportal.sharing import shared as _is_shared
+    shared = []
+    for d in docs:
+        if d["folder"] in PHOTO_FOLDERS and _media_kind(d["original_filename"], d["content_type"]):
+            continue                      # photos and videos are in the gallery
+        if not _is_shared(d["folder"], d["original_filename"], d["customer_share"]):
+            continue                      # 12/6 owner rule: only what OPI shares or the customer sent
+        shared.append({"id": d["id"], "group": DOC_GROUPS.get(d["folder"], "Documents"), "name": d["original_filename"],
+                       "date": str(d["created_at"])[:10] if d["created_at"] else None, "ext": _ext(d["original_filename"])})
+    invs = []
+    for i in inv:
+        o = _inv_out(i, today)
+        o.update(lines.get(o["id"], {}))
+        o["payments"] = sorted(({"date": x["date"], "amount": x["amount"]} for x in i["payments"]), key=lambda x: x["date"])
+        invs.append(o)
+    return {**p, "today": str(today), "customer": c["display_name"], "photos": photos, "invoices": invs,
+            "documents": shared, "change_orders": cos}
+
+
+@router.get("/img/{doc_id}")
+def image(doc_id: int, w: int = 360, x: int = 0, s: str = ""):
+    """A project photo as a JPEG at width w (HEIC converted). Signed URL instead of a
+    session header so <img> tags work; the signature is made by the endpoints above,
+    which have already checked the photo is on one of the customer's projects."""
+    if x < _time.time() or not hmac.compare_digest(s or "", _sig(doc_id, x)):
+        raise HTTPException(403, "This photo link has expired. Reload the page.")
+    w = min(IMG_W, key=lambda v: abs(v - w))
+    return Response(content=_render(doc_id, w), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+def _render(doc_id, w, quiet=False):
+    """The photo as a JPEG at width w, from the disk cache or made from the S3 original."""
+    path = os.path.join(_IMG_DIR, f"{doc_id}_{w}.jpg")
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return fh.read()
+    with engine.connect() as conn:
+        d = conn.execute(text("SELECT folder, s3_key, original_filename, content_type, size_bytes, customer_share FROM documents WHERE id = :i"),
+                         {"i": doc_id}).mappings().first()
+    if not d or d["customer_share"] == 0 or d["folder"] not in PHOTO_FOLDERS or not d["s3_key"] or _media_kind(d["original_filename"], d["content_type"]) != "image":
+        raise HTTPException(404, "Photo not found")
+    if (d["size_bytes"] or 0) > IMG_MAX_BYTES:
+        raise HTTPException(413, "Photo too large")
+    import io
+    from PIL import Image, ImageOps
+    from app.s3 import AWS_BUCKET, s3_client
+    data = s3_client.get_object(Bucket=AWS_BUCKET, Key=d["s3_key"])["Body"].read()
+    try:
+        if _ext(d["original_filename"]) in ("heic", "heif") or "hei" in (d["content_type"] or ""):
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        im = Image.open(io.BytesIO(data))
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((w, w * 2) if w < 1600 else (w, w))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=80 if w < 1600 else 85, optimize=True, progressive=True)
+        out = buf.getvalue()
+    except Exception:
+        raise HTTPException(415, "This photo can't be shown in the browser")
+    try:
+        os.makedirs(_IMG_DIR, exist_ok=True)
+        tmp = path + f".{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(out)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return out
+
+
+_warm_lock = threading.Lock()
+_warming = set()
+
+
+def _warm(doc_ids, w=360):
+    """Make the first thumbnails of a gallery in the background (4 at a time), so the
+    page's photos appear quickly the first time anyone opens the project."""
+    todo = [i for i in doc_ids if not os.path.exists(os.path.join(_IMG_DIR, f"{i}_{w}.jpg"))]
+    with _warm_lock:
+        todo = [i for i in todo if i not in _warming]
+        _warming.update(todo)
+    if not todo:
+        return
+
+    def run():
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(i):
+            try:
+                _render(i, w)
+            except Exception:
+                pass
+            finally:
+                with _warm_lock:
+                    _warming.discard(i)
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(one, todo))
+    threading.Thread(target=run, daemon=True).start()
+
+
+@router.get("/file/{doc_id}/view")
+def file_view(doc_id: int, c=Depends(customer)):
+    """A signed link that opens in the browser (videos in the lightbox, PDFs in a tab)."""
+    from app.documents.preview import MIME
+    with engine.connect() as conn:
+        d = _doc_for_customer(conn, c, doc_id)
+    return {"url": signed_file_url(d["s3_key"], disposition="inline", content_type=MIME.get(_ext(d["original_filename"]))),
+            "name": d["original_filename"]}

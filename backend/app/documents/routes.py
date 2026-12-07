@@ -5,6 +5,7 @@ table. Folders are gated by stage — estimates show 1-5, jobs/projects show all
 Read/write gated by page.customers.
 """
 from typing import Optional
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from sqlalchemy import text
@@ -191,14 +192,21 @@ def get_entity_documents(entity_type: str, entity_id: str, user=Depends(get_curr
         rows = conn.execute(text(f"""
             SELECT d.id, d.folder, d.original_filename, d.content_type, d.size_bytes, d.created_at,
                    d.source_drive_id, d.drive_path, d.drive_link, d.s3_key, d.drive_removed_at, d.drive_removed_reason,
+                   d.customer_share,
                    TRIM(CONCAT(COALESCE(u.first_name,''),' ',COALESCE(u.last_name,''))) AS uploaded_by
             FROM documents d LEFT JOIN users u ON u.id = d.uploaded_by_user_id
             WHERE {clauses}
             ORDER BY d.created_at DESC
         """), params).mappings().all()
+    from app.custportal.sharing import shared as _cshared, never as _cnever, why as _cwhy
+    on_job = entity_type in ("project", "job") or linked    # only a job's files can reach the customer portal
     files_by_folder = {}
     for r in rows:
         files_by_folder.setdefault(r["folder"], []).append({
+            # 12/6: what the customer portal shows (app/custportal/sharing.py)
+            "customer": {"shown": _cshared(r["folder"], r["original_filename"], r["customer_share"]),
+                         "locked": _cnever(r["folder"], r["original_filename"]), "set": r["customer_share"],
+                         "why": _cwhy(r["folder"], r["original_filename"], r["customer_share"])} if on_job else None,
             "id": r["id"], "filename": r["original_filename"], "content_type": r["content_type"],
             "size_bytes": int(r["size_bytes"] or 0), "created_at": str(r["created_at"]) if r["created_at"] else None,
             "uploaded_by": (r["uploaded_by"] or "").strip() or None,
@@ -252,13 +260,13 @@ async def upload_document(entity_type: str, entity_id: str, folder: str = Query(
         key = build_document_key(own_type, own_id, folder, file.filename or "file")
         s3_client.put_object(Bucket=AWS_BUCKET, Key=key, Body=body,
                              ContentType=file.content_type or "application/octet-stream")
-        conn.execute(text("""
+        new_id = conn.execute(text("""
             INSERT INTO documents (entity_type, entity_id, folder, s3_bucket, s3_key,
                 original_filename, content_type, size_bytes, uploaded_by_user_id)
             VALUES (:t,:i,:f,:b,:k,:fn,:ct,:sz,:u)
         """), {"t": own_type, "i": own_id, "f": folder, "b": AWS_BUCKET, "k": key,
-               "fn": file.filename, "ct": file.content_type, "sz": len(body), "u": user.get("id")})
-    return {"ok": True}
+               "fn": file.filename, "ct": file.content_type, "sz": len(body), "u": user.get("id")}).lastrowid
+    return {"ok": True, "id": new_id}
 
 
 @router.get("/file/{doc_id}/url")
@@ -409,3 +417,26 @@ def delete_document(doc_id: int, user=Depends(get_current_user)):
                 {"d": r["source_drive_id"], "p": (r["drive_path"] or "")[:1024]})
         conn.execute(text("DELETE FROM documents WHERE id=:id"), {"id": doc_id})
     return {"ok": True}
+
+
+class ShareIn(BaseModel):
+    share: Optional[bool] = None      # True = show, False = hide, None = back to the default rule
+
+
+@router.patch("/file/{doc_id}/share")
+def set_customer_share(doc_id: int, body: ShareIn, user=Depends(get_current_user)):
+    """12/6 (owner): the office decides, per file, what the customer portal shows."""
+    _require(user)
+    from app.custportal.sharing import never, shared, why
+    with engine.begin() as conn:
+        d = conn.execute(text("SELECT folder, original_filename FROM documents WHERE id = :i"), {"i": doc_id}).mappings().first()
+        if not d:
+            raise HTTPException(status_code=404, detail="Document not found")
+        if body.share and never(d["folder"], d["original_filename"]):
+            raise HTTPException(status_code=400, detail="Receipts and spreadsheets are never shown to customers. Save it as a PDF to share it.")
+        v = None if body.share is None else int(bool(body.share))
+        conn.execute(text("UPDATE documents SET customer_share = :v, share_set_by = :b, share_set_at = NOW() WHERE id = :i"),
+                     {"v": v, "b": user.get("email"), "i": doc_id})
+    return {"ok": True, "customer": {"shown": shared(d["folder"], d["original_filename"], v),
+                                     "locked": never(d["folder"], d["original_filename"]), "set": v,
+                                     "why": why(d["folder"], d["original_filename"], v)}}

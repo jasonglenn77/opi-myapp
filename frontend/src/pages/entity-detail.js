@@ -2,6 +2,7 @@
 // mirrors OPI's Google Drive 9-folder structure. Reached by clicking a
 // Customers-table row. Folders gated by stage (estimates: 1-5; jobs/projects:
 // all). Upload / download / delete per folder. Backed by /api/documents.
+import { shareChip, handleShareClick } from "../utils/doc-share.js";
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
@@ -110,6 +111,7 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
         <div class="text-[10px] text-black/45">${f.link_only ? "Google file" : fmtBytes(f.size_bytes)}${f.created_at ? " · " + fmtDate(f.created_at) : ""}${f.uploaded_by ? " · " + escapeHtml(f.uploaded_by) : ""}${f.from_drive ? " · " + driveSourceHtml(f) : ""}</div>
       </div>
       <button type="button" data-view="${f.id}" data-vname="${escapeHtml(f.filename || "")}" title="View" class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-black/45 hover:bg-black/5 hover:text-blue-600">${EYE_ICON}</button>
+      ${shareChip(f)}
       <button type="button" data-dl="${f.id}" title="Download" class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-black/45 hover:bg-black/5 hover:text-blue-600">${DOWNLOAD_ICON}</button>
       <button type="button" data-del="${f.id}" data-dname="${escapeHtml(f.filename || "")}" title="Delete" class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-black/40 hover:bg-red-50 hover:text-red-600">${TRASH_ICON}</button>
     </div>`;
@@ -294,6 +296,7 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
         openDocViewer({ id: Number(vw.getAttribute("data-view")), filename: vw.getAttribute("data-vname") || "" });
         return;
       }
+      if (await handleShareClick(e, (id) => Object.values(files).flat().find((x) => String(x.id) === String(id)))) return;
       const dl = e.target.closest("[data-dl]");
       if (dl) {
         try {

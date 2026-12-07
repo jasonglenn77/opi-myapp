@@ -94,7 +94,9 @@ def _crew_covered(conn):
 
 @router.get("")
 def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depends(require_capability(CAP))):
-    today = date.today()
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo("America/Chicago")).date()   # the office's today, not the server's UTC date
     s = date.fromisoformat(start) if start else today - timedelta(days=30)
     e = date.fromisoformat(end) if end else today + timedelta(days=90)
     back = today - timedelta(days=OVERDUE_BACK_DAYS)
@@ -229,3 +231,17 @@ def set_reason(item_type: str, item_id: int, req: ReasonIn, user=Depends(require
             conn.execute(text("DELETE FROM paydate_reasons WHERE item_type = :t AND item_id = :i"), {"t": item_type, "i": item_id})
     record_audit(user, "paydates.reason", item_type, str(item_id), None, {"note": note or None})
     return {"ok": True, "note": note or None}
+
+
+@router.get("/paydays")
+def paydays(n: int = 14, user=Depends(require_capability(CAP))):
+    """Read only (12/5 page redesign): the office's today (America/Chicago; the
+    server runs in UTC) and the next crew paydays, every other Friday from the
+    payroll anchor, so the page can show "crew pay, next run"."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.gsync.payment_import import PAYROLL_ANCHOR
+    today = datetime.now(ZoneInfo("America/Chicago")).date()
+    nxt = today + timedelta(days=(-(today - PAYROLL_ANCHOR).days) % 14)
+    return {"today": today.isoformat(), "anchor": PAYROLL_ANCHOR.isoformat(),
+            "next": [(nxt + timedelta(days=14 * k)).isoformat() for k in range(max(1, min(n, 52)))]}

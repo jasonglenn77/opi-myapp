@@ -8,6 +8,7 @@ An accepted offer feeds the payment schedule (C1).
 Office endpoints gated page.customers; the crew accept/decline is gated
 page.customers OR page.crew_portal.
 """
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -94,6 +95,7 @@ def _offer_rows(conn, where, params):
     rows = conn.execute(text(f"""
         SELECT o.id, o.entity_id, o.crew_id, o.labor_amount, o.scope, o.status,
                o.sent_at, o.responded_at, o.response_note, o.estimate_qbo_id,
+               o.accepted_via, o.approved_at, o.proof_document_id, pd.original_filename AS proof_name,
                COALESCE(pc.id, wc.id) AS company_id,
                TRIM(CONCAT(COALESCE(pc.name, wc.name, ''),
                     CASE WHEN COALESCE(pc.boss_name, wc.boss_name) IS NOT NULL
@@ -101,6 +103,7 @@ def _offer_rows(conn, where, params):
         FROM work_offers o
         LEFT JOIN work_crews wc ON wc.id = o.crew_id
         LEFT JOIN work_crews pc ON pc.id = wc.parent_id
+        LEFT JOIN documents pd ON pd.id = o.proof_document_id
         WHERE {where} ORDER BY o.created_at DESC, o.id DESC
     """), params).mappings().all()
     return [{
@@ -112,6 +115,8 @@ def _offer_rows(conn, where, params):
         "sent_at": str(r["sent_at"]) if r["sent_at"] else None,
         "responded_at": str(r["responded_at"]) if r["responded_at"] else None,
         "response_note": r["response_note"],
+        "accepted_via": r["accepted_via"], "approved_at": str(r["approved_at"]) if r["approved_at"] else None,
+        "proof_document_id": r["proof_document_id"], "proof_name": r["proof_name"],
     } for r in rows]
 
 
@@ -125,7 +130,7 @@ def list_for_project(entity_id: str, user=Depends(get_current_user)):
         labor, scope = _estimate_suggestions(conn, entity_id)
         crews = _crew_options(conn)
     accepted = next((o for o in offers if o["status"] == "accepted"), None)
-    current = accepted or next((o for o in offers if o["status"] == "sent"), None)
+    current = accepted or next((o for o in offers if o["status"] in ("crew_accepted", "sent")), None)
     return {"offers": offers, "current": current, "accepted": accepted,
             "suggested_labor": labor, "suggested_scope": scope, "crews": crews}
 
@@ -425,6 +430,8 @@ class OutsideOffer(BaseModel):
     accepted_date: Optional[str] = None
     note: Optional[str] = None
     estimate_qbo_id: Optional[str] = None
+    via: Optional[str] = None                 # phone | email | text | in_person | other
+    proof_document_id: Optional[int] = None   # the email / signed offer, uploaded first
 
 
 @router.post("/project/{entity_id}/outside")
@@ -447,12 +454,16 @@ def record_outside_offer(entity_id: str, body: OutsideOffer, user=Depends(get_cu
             raise HTTPException(status_code=400, detail="Unknown crew")
         res = conn.execute(text("""
             INSERT INTO work_offers (entity_id, crew_id, labor_amount, scope, status, sent_at, responded_at,
-                                     response_note, created_by_user_id, responded_by_user_id, estimate_qbo_id)
-            VALUES (:e, :c, :amt, :sc, :st, :sent, :acc, :n, :u, :ru, :q)"""),
+                                     response_note, created_by_user_id, responded_by_user_id, estimate_qbo_id,
+                                     accepted_via, approved_at, approved_by_user_id, proof_document_id)
+            VALUES (:e, :c, :amt, :sc, :st, :sent, :acc, :n, :u, :ru, :q, :via, :apr, :ru, :pd)"""),
             {"e": entity_id, "c": company_id, "amt": body.labor_amount or 0, "sc": None,
              "st": "accepted" if acc else "sent", "sent": sent, "acc": acc,
-             "n": ("Sent outside the app" + (f": {body.note}" if body.note else ""))[:500],
-             "u": user.get("id"), "ru": user.get("id") if acc else None, "q": body.estimate_qbo_id})
+             "n": ("Sent outside the app" + (f" · accepted {VIA_LABEL.get(body.via, 'outside the app')}" if acc else "")
+                   + (f": {body.note}" if body.note else ""))[:1000],
+             "u": user.get("id"), "ru": user.get("id") if acc else None, "q": body.estimate_qbo_id,
+             "via": (body.via if body.via in VIA_LABEL else "other") if acc else None,
+             "apr": datetime.now() if acc else None, "pd": body.proof_document_id})
         oid = res.lastrowid
         if acc:
             conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND id <> :i AND status = 'sent'
@@ -637,32 +648,62 @@ def _auto_assign_accepted_offer(offer_id: int, actor_user_id: int):
 class OfferResponse(BaseModel):
     status: str          # accepted | declined
     note: Optional[str] = None
+    # 12/6 (owner): when the office records it, how the crew answered, when, and
+    # the email / receipt as proof (uploaded to the job's documents first)
+    via: Optional[str] = None
+    accepted_date: Optional[str] = None
+    proof_document_id: Optional[int] = None
+
+
+VIA_LABEL = {"phone": "by phone", "email": "by email", "text": "by text", "in_person": "in person",
+             "other": "outside the app", "portal": "in the crew portal"}
+
+
+def _is_office(user):
+    return has_capability(user, PAGE_CUSTOMERS)
 
 
 @router.post("/{offer_id}/respond")
 def respond(offer_id: int, body: OfferResponse, user=Depends(get_current_user)):
+    """The office records the crew's answer (phone, email, text...), which counts
+    as approved; anyone else answering (a crew user) leaves it for the office to
+    approve (12/6 owner: a crew's acceptance waits for the office)."""
     _require_office_or_crew(user)
     if body.status not in ("accepted", "declined"):
         raise HTTPException(status_code=400, detail="status must be accepted or declined")
+    office = _is_office(user)
+    when = None
+    if body.accepted_date:
+        from datetime import date as _date
+        try:
+            when = _date.fromisoformat(body.accepted_date[:10])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Date as YYYY-MM-DD")
+    via = body.via if body.via in VIA_LABEL else ("other" if office else "portal")
+    status = body.status if (body.status == "declined" or office) else "crew_accepted"
     with engine.begin() as conn:
         o = conn.execute(text("SELECT entity_id, status, estimate_qbo_id FROM work_offers WHERE id=:id"),
                          {"id": offer_id}).mappings().first()
         if not o:
             raise HTTPException(status_code=404, detail="Offer not found")
-        if o["status"] not in ("sent",):
+        allowed = ("sent", "crew_accepted") if office else ("sent",)
+        if o["status"] not in allowed:
             raise HTTPException(status_code=400, detail="Only a sent offer can be responded to")
-        conn.execute(text("""UPDATE work_offers SET status=:s, responded_at=NOW(),
-                             responded_by_user_id=:u, response_note=:n WHERE id=:id"""),
-                     {"s": body.status, "u": user.get("id"), "n": (body.note or None), "id": offer_id})
-        if body.status == "accepted":
-            # one accepted crew per estimate (per project for offers made before
-            # 2026-11-19, which name no estimate): withdraw the others waiting
-            conn.execute(text("""UPDATE work_offers SET status='withdrawn'
-                                 WHERE entity_id=:e AND id<>:id AND status='sent'
-                                   AND (:q IS NULL OR estimate_qbo_id <=> :q)"""),
-                         {"e": o["entity_id"], "id": offer_id, "q": o["estimate_qbo_id"]})
-    out = {"ok": True}
-    if body.status == "accepted":
+        word = "Accepted" if body.status == "accepted" else "Declined"
+        note = f"{word} {VIA_LABEL.get(via, '')}".strip() + (f": {body.note.strip()}" if (body.note or "").strip() else "")
+        conn.execute(text("""UPDATE work_offers SET status=:s, responded_at=COALESCE(:w, NOW()),
+                             responded_by_user_id=:u, response_note=:n, accepted_via=:v,
+                             approved_at=:apr, approved_by_user_id=:apu,
+                             proof_document_id=COALESCE(:pd, proof_document_id) WHERE id=:id"""),
+                     {"s": status, "w": when, "u": user.get("id"), "n": note[:1000],
+                      "v": via if body.status == "accepted" else None,
+                      "apr": datetime.now() if status == "accepted" else None,
+                      "apu": user.get("id") if status == "accepted" else None,
+                      "pd": body.proof_document_id, "id": offer_id})
+        if status == "accepted":
+            _withdraw_others(conn, o, offer_id)
+    out = {"ok": True, "status": status}
+    if status == "accepted":
         # Glue (#4): the accepted company goes on the project schedule unless it's
         # already there. The accept above is committed; a glue failure must not
         # un-accept the offer, so it degrades to assigned=false with the reason.
@@ -672,6 +713,69 @@ def respond(offer_id: int, body: OfferResponse, user=Depends(get_current_user)):
             out.update({"assigned": False, "schedule_item_id": None,
                         "assign_error": str(exc)})
     return out
+
+
+def _withdraw_others(conn, o, offer_id):
+    """One accepted crew per estimate (per project for offers made before
+    2026-11-19, which name no estimate): withdraw the others still open."""
+    conn.execute(text("""UPDATE work_offers SET status='withdrawn'
+                         WHERE entity_id=:e AND id<>:id AND status IN ('sent', 'crew_accepted')
+                           AND (:q IS NULL OR estimate_qbo_id <=> :q)"""),
+                 {"e": o["entity_id"], "id": offer_id, "q": o["estimate_qbo_id"]})
+
+
+class ApproveIn(BaseModel):
+    note: Optional[str] = None
+
+
+@router.post("/{offer_id}/approve")
+def approve(offer_id: int, body: ApproveIn, user=Depends(get_current_user)):
+    """The office approves an offer the crew boss accepted in the crew portal:
+    now it counts as accepted and the crew goes on the job's schedule."""
+    _require_office(user)
+    with engine.begin() as conn:
+        o = conn.execute(text("SELECT entity_id, status, estimate_qbo_id, response_note FROM work_offers WHERE id=:id"),
+                         {"id": offer_id}).mappings().first()
+        if not o:
+            raise HTTPException(status_code=404, detail="Offer not found")
+        if o["status"] != "crew_accepted":
+            raise HTTPException(status_code=400, detail="Only an offer the crew accepted can be approved")
+        note = (o["response_note"] or "") + (f" · Approved: {body.note.strip()}" if (body.note or "").strip() else "")
+        conn.execute(text("""UPDATE work_offers SET status='accepted', approved_at=NOW(), approved_by_user_id=:u,
+                             response_note=:n WHERE id=:id"""), {"u": user.get("id"), "n": note[:1000], "id": offer_id})
+        _withdraw_others(conn, o, offer_id)
+    try:
+        from app.audit import record_audit
+        record_audit(user, "crew_offer.approved", "work_offer", offer_id, o["entity_id"], {"note": body.note})
+    except Exception:  # noqa: BLE001
+        pass
+    out = {"ok": True, "status": "accepted"}
+    try:
+        out.update(_auto_assign_accepted_offer(offer_id, int(user.get("id"))))
+    except Exception as exc:  # noqa: BLE001
+        out.update({"assigned": False, "schedule_item_id": None, "assign_error": str(exc)})
+    return out
+
+
+@router.post("/{offer_id}/not-approved")
+def not_approved(offer_id: int, body: ApproveIn, user=Depends(get_current_user)):
+    """The office doesn't approve the crew's acceptance (dates moved, wrong crew...):
+    the offer is withdrawn with the reason; send a new one if needed."""
+    _require_office(user)
+    with engine.begin() as conn:
+        o = conn.execute(text("SELECT status, response_note, entity_id FROM work_offers WHERE id=:id"),
+                         {"id": offer_id}).mappings().first()
+        if not o or o["status"] != "crew_accepted":
+            raise HTTPException(status_code=400, detail="Only an offer the crew accepted can be turned down here")
+        note = " · ".join(x for x in [o["response_note"], "Not approved by the office" + (f": {body.note.strip()}" if (body.note or "").strip() else "")] if x)
+        conn.execute(text("UPDATE work_offers SET status='withdrawn', response_note=:n WHERE id=:id"),
+                     {"n": note[:1000], "id": offer_id})
+    try:
+        from app.audit import record_audit
+        record_audit(user, "crew_offer.not_approved", "work_offer", offer_id, o["entity_id"], {"note": body.note})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True}
 
 
 @router.post("/{offer_id}/withdraw")

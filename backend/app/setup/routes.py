@@ -558,6 +558,7 @@ def _row(o, d, today):
         "job_schedule_differs": d.get("js_diff", {}).get(str(o["project_qbo_id"]), 0) if o["project_qbo_id"] else 0,
         "crew_paid_differs": len(cdiffs), "crew_diffs": cdiffs,
         "offers_waiting": sum(1 for x in (d["offers"].get(o["project_qbo_id"], []) if o["project_qbo_id"] else []) if x["status"] == "sent"),
+        "offers_to_approve": sum(1 for x in (d["offers"].get(o["project_qbo_id"], []) if o["project_qbo_id"] else []) if x["status"] == "crew_accepted"),
         "title": o["title"], "quote_number": o["quote_number"], "project_qbo_id": o["project_qbo_id"],
         "project_internal_id": o["project_internal_id"], "project_name": o["project_name"],
         "customer": o["customer"] or o["customer_name_raw"], "dealer": o["dealer"],
@@ -576,6 +577,8 @@ def _row(o, d, today):
         "comments": _comment_counts(o, d).get("", 0),
         **_contract(o, d),
     }
+    if row["offers_to_approve"]:     # 12/6: a crew accepted in the crew portal; the office approves
+        row["flags"].insert(0, {"tone": "bad", "text": "Crew accepted an offer: approve it in Schedules"})
     # To do: won jobs; a live project with no won pipeline row too (2026-12-04,
     # owner) when it has an estimate and steps left, or a change has it open for
     # re-review. Placeholder customers with no estimate ("1000 - Unassigned

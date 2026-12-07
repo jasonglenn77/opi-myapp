@@ -183,3 +183,8 @@ def crew_documents(project_qbo_id: str = Query(...), sess=Depends(get_user_or_cr
         "uploaded_at": str(r["created_at"]) if r["created_at"] else None,
         "url": signed_file_url(r["s3_key"]),
     } for r in rows]}
+
+
+# Dashboard + job view + offer answers (12/6 crew portal redesign) live in
+# home.py on this same router; imported last so it can use my_projects.
+from app.crewportal import home as _home  # noqa: E402,F401

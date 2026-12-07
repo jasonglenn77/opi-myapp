@@ -13,6 +13,7 @@ import { usersPage } from "./pages/users.js";
 import { teamsPage } from "./pages/teams.js";
 import { quickBooksPage } from "./pages/quickbooks.js";
 import { estimatePage } from "./pages/estimate.js";
+import { estimatingPage } from "./pages/estimating.js";
 import { cashflowPage } from "./pages/cashflow.js";
 import { revenuePage } from "./pages/revenue.js";
 import { crewPortalPage } from "./pages/crew.js";
@@ -61,6 +62,7 @@ const ROUTE_CAPS = {
   "#/customers":  "page.customers",
   "#/pipeline":   "page.estimate",
   "#/estimate":   "page.estimate",
+  "#/estimating": "page.estimate",
   "#/schedule":   "page.schedule",
   "#/schedule2":  "page.schedule",
   "#/assignment": "page.assignment",
@@ -331,6 +333,7 @@ async function routePage() {
   // tracking, and project estimates get a purpose-built view during the project
   // flow. The page fn + endpoints/data are kept for that future buildout.
   if (hash === "#/estimates" || hash.startsWith("#/estimates")) { location.hash = "#/pipeline"; return; }
+  if (hash.startsWith("#/estimating")) return estimatingPage(route);   // guided estimating tool (new)
   if (hash.startsWith("#/estimate") || hash === "#/base-quoting-metrics") return estimatePage(route);
 
   // placeholder pages

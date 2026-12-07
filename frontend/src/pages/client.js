@@ -1,127 +1,405 @@
-// Customer portal (public route #/client): a customer opens the private link
-// OnPoint gave them (#/client?k=<token>) and sees their projects: status and
-// dates, invoices and balances, documents, and change orders to approve or
-// decline. Uses its own session (localStorage opi_client_session), never a
-// staff token. Backend: backend/app/custportal/routes.py.
-import { showAuth, brandHeader } from "../shell.js";
-import { escapeHtml as esc } from "../utils/html.js";
-import { day, money0, money2 } from "../utils/ui.js";
+// Customer portal (public route #/client), redesigned 12/5 in the Projects
+// dashboard's look. A customer opens the private link OnPoint gave them
+// (#/client?k=<token>) and gets a 30-day customer session (localStorage
+// opi_client_session, never a staff token). Backend: backend/app/custportal/routes.py.
+//
+//   #/client                    dashboard: tiles that filter (active projects, contract
+//                               value, invoiced, paid, open balance + past due), a timeline
+//                               of their projects, change orders waiting on them, recent
+//                               activity (photos, invoices, payments), charts (billed and
+//                               paid by month, open invoices by age, billed so far per
+//                               project), their projects by group, and their invoices.
+//   #/client/project/<id>       one project (pages/client-project.js): PM contact, progress,
+//                               dates, change orders to approve, photos with a lightbox,
+//                               invoices, shared documents. Also #/client?p=<id>
+//                               (optionally &photos=before|progress|completion).
+import { showAuth } from "../shell.js";
+import {
+  KEY, DAY as DAYMS, capi, esc, pd, days, fd, fdy, range, m$, m0, pct, plural, ini, G, ORDER, tone, chip, invChip,
+  SETS, MON, wireTips, swap,
+} from "./client-ui.js";
+import { projectHtml, wireProject } from "./client-project.js";
 
-const KEY = "opi_client_session";
-const STATUS_TONE = { "In progress": "bg-emerald-50 text-emerald-800 border-emerald-200", Scheduled: "bg-sky-50 text-sky-800 border-sky-200",
-  "Being scheduled": "bg-slate-50 text-slate-700 border-slate-200", "On hold": "bg-amber-50 text-amber-800 border-amber-200",
-  Complete: "bg-slate-100 text-slate-700 border-slate-200" };
+let D = null, loadedAt = 0, loadedFor = null, loading = null;
+let lastMode = null;
+const st = { kf: null, grp: "all", q: "", inv: "open", age: null, showDone: false, invAll: false };
 
-async function capi(path, opts = {}) {
-  const t = localStorage.getItem(KEY);
-  const res = await fetch(`/api/customer-portal${path}`, { ...opts, headers: { "Content-Type": "application/json", ...(t ? { Authorization: `Bearer ${t}` } : {}) } });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) { const e = new Error(body.detail || "Something went wrong"); e.status = res.status; throw e; }
-  return body;
+async function load(fresh = false) {
+  const tok = localStorage.getItem(KEY);
+  if (!fresh && D && loadedFor === tok && Date.now() - loadedAt < 60000) return D;
+  if (loading) return loading;
+  loading = capi(`/dashboard${fresh ? "?fresh=1" : ""}`).then((d) => {
+    const P = {};
+    for (const p of d.projects) P[p.id] = p;
+    d.P = P;
+    D = d; loadedAt = Date.now(); loadedFor = tok;
+    return d;
+  }).finally(() => { loading = null; });
+  return loading;
+}
+
+function root() {
+  showAuth();
+  const r = document.getElementById("authRoot");
+  r.className = "cpx-root";
+  return r;
+}
+
+function frame(inner, d) {
+  const who = d ? `<div class="cpx-who"><b>${esc(d.customer || "")}</b>${d.name ? `<span>${esc(d.name)}</span>` : ""}</div>` : "";
+  return `<div class="cpx" id="cpx">
+    <header class="cpx-top"><div class="cpx-topin">
+      <a class="cpx-brand" href="#/client" aria-label="Your projects"><img src="/assets/opi-wordmark-light.webp" alt="" width="40" height="40">
+        <span><b>OnPoint Installers</b><small>Customer portal</small></span></a>
+      ${who}
+      ${d ? `<button type="button" class="cpx-out" id="cpxOut">Sign out</button>` : ""}
+    </div></header>
+    <main class="cpx-main">${inner}</main>
+    <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</footer>
+  </div>`;
+}
+
+function message(title, text, tone2 = "") {
+  root().innerHTML = frame(`<div class="card cpx-c cpx-msg ${tone2}"><h1>${esc(title)}</h1><p>${esc(text)}</p></div>`);
 }
 
 export async function clientPage() {
-  showAuth();
-  const root = document.getElementById("authRoot");
-  root.className = "min-h-[100vh] overflow-auto px-4 py-6";
-  const shell = (inner) => `<div class="max-w-3xl mx-auto"><div class="mb-5 flex items-center justify-between gap-3">${brandHeader().replace("Internal Ops Portal", "Customer Portal")}<button type="button" id="clOut" class="text-sm text-white/60 hover:text-white">Sign out</button></div>${inner}
-    <div class="mt-8 text-center text-xs text-white/40">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</div></div>`;
-  const bindOut = () => document.getElementById("clOut")?.addEventListener("click", () => { localStorage.removeItem(KEY); location.hash = "#/client"; clientPage(); });
+  const r = root();
+  let hash = location.hash;
 
   // A link token in the URL: trade it for a session, then drop it from the address bar.
-  const k = (location.hash.match(/[?&]k=([^&]+)/) || [])[1];
+  const k = (hash.match(/[?&]k=([^&]+)/) || [])[1];
   if (k) {
+    if (!r.querySelector("#cpx")) r.innerHTML = frame(`<div class="cpx-loading">Opening your projects…</div>`);
     try {
       const s = await capi("/login", { method: "POST", body: JSON.stringify({ token: decodeURIComponent(k) }) });
       localStorage.setItem(KEY, s.session);
+      D = null;
     } catch (e) {
-      root.innerHTML = shell(`<div class="card p-6"><div class="text-lg font-extrabold">This link doesn't work</div><div class="text-sm text-black/60 mt-1">${esc(e.message)}</div></div>`);
+      message("This link doesn't work", e.message);
       return;
     }
-    history.replaceState(null, "", location.pathname + "#/client");
+    hash = hash.replace(/([?&])k=[^&]*&?/, "$1").replace(/[?&]$/, "");
+    history.replaceState(null, "", location.pathname + hash);
+  }
+  // #/client?p=<id>: the same as #/client/project/<id>
+  const p = (hash.match(/[?&]p=([^&]+)/) || [])[1];
+  if (p) {
+    const ph = (hash.match(/[?&]photos=([a-z]+)/) || [])[1];
+    hash = `#/client/project/${p}${ph ? `?photos=${ph}` : ""}`;
+    history.replaceState(null, "", location.pathname + hash);
   }
   if (!localStorage.getItem(KEY)) {
-    root.innerHTML = shell(`<div class="card p-6"><div class="text-lg font-extrabold">Your projects with OnPoint Installers</div><div class="text-sm text-black/60 mt-1">Open the private link OnPoint Installers sent you to see your projects. If you don't have one, ask your project manager.</div></div>`);
-    bindOut();
+    message("Your projects with OnPoint Installers", "Open the private link OnPoint Installers sent you to see your projects. If you don't have one, ask your project manager.");
     return;
   }
 
-  const m = location.hash.match(/^#\/client\/project\/([^?]+)/);
+  const m = hash.match(/^#\/client\/project\/([^?]+)/);
+  const id = m ? decodeURIComponent(m[1]) : null;
+  const mode = id ? "project" : "dash";
+  if (!D && !r.querySelector("#cpx")) r.innerHTML = frame(`<div class="cpx-loading">Loading your projects…</div>`);
   try {
-    if (m) await projectView(decodeURIComponent(m[1]));
-    else await listView();
+    await load();
   } catch (e) {
-    if (e.status === 401) { localStorage.removeItem(KEY); return clientPage(); }
-    root.innerHTML = shell(`<div class="card p-6 text-sm text-rose-700">${esc(e.message)}</div>`);
+    if (e.status === 401) { localStorage.removeItem(KEY); D = null; return clientPage(); }
+    message("Something went wrong", e.message, "bad");
+    return;
   }
-  bindOut();
+  if (location.hash !== hash && !location.hash.startsWith(hash)) return;   // the user moved on
 
-  async function listView() {
-    const d = await capi("/projects");
-    const waiting = d.projects.reduce((a, p) => a + p.change_orders_waiting, 0);
-    root.innerHTML = shell(`
-      <div class="mb-4"><div class="text-2xl font-extrabold">${esc(d.customer)}</div><div class="text-white/60 text-sm">Your projects with OnPoint Installers</div></div>
-      <div class="grid grid-cols-2 gap-3 mb-4">
-        <div class="card p-4"><div class="text-[10px] uppercase tracking-wide font-bold text-black/45">Open balance</div><div class="text-2xl font-extrabold tabular-nums">${money0(d.balance)}</div></div>
-        <div class="card p-4"><div class="text-[10px] uppercase tracking-wide font-bold text-black/45">Waiting on you</div><div class="text-2xl font-extrabold tabular-nums ${waiting ? "text-amber-700" : ""}">${waiting}</div><div class="text-xs text-black/50">change order${waiting === 1 ? "" : "s"} to approve</div></div>
-      </div>
-      <div class="grid gap-3">${d.projects.map((p) => `
-        <a href="#/client/project/${encodeURIComponent(p.qbo_id)}" class="card p-4 block hover:shadow-lg transition-shadow">
-          <div class="flex items-start gap-3">
-            <div class="min-w-0 flex-1"><div class="font-extrabold text-ink-900">${esc(p.name)}</div>
-              <div class="text-sm text-black/60">${p.start ? `${day(p.start)} to ${day(p.end)}` : "Dates being set"}${p.pm ? ` · PM ${esc(p.pm)}` : ""}</div></div>
-            <span class="text-xs font-bold border rounded-full px-2 py-0.5 ${STATUS_TONE[p.status] || STATUS_TONE["Being scheduled"]}">${esc(p.status)}</span>
-          </div>
-          <div class="flex flex-wrap gap-4 mt-2 text-sm text-black/70"><span>Invoiced ${money0(p.invoiced)}</span><span class="${p.balance > 0 ? "font-bold text-ink-900" : ""}">Balance ${money0(p.balance)}</span>
-            ${p.change_orders_waiting ? `<span class="font-bold text-amber-700">${p.change_orders_waiting} change order${p.change_orders_waiting === 1 ? "" : "s"} to approve</span>` : ""}</div>
-        </a>`).join("") || `<div class="card p-6 text-sm text-black/60">No projects yet.</div>`}</div>`);
+  const flip = lastMode && lastMode !== mode;
+  lastMode = mode;
+  if (mode === "project") {
+    swap(() => {
+      r.innerHTML = frame(projectHtml(D, id), D);
+      const signal = wireCommon(r);
+      wireProject(D, id, hash, { signal, reload: () => load(true) });
+      window.scrollTo({ top: 0 });
+    }, flip);
+    return;
   }
+  swap(() => {
+    r.innerHTML = frame(dashHtml(), D);
+    wireCommon(r);
+    wireDash();
+  }, flip);
+  if (flip) window.scrollTo({ top: 0 });
+}
 
-  async function projectView(id) {
-    const p = await capi(`/project/${encodeURIComponent(id)}`);
-    const groups = {};
-    for (const d of p.documents) (groups[d.group] ||= []).push(d);
-    root.innerHTML = shell(`
-      <a href="#/client" class="text-sm text-white/70 hover:text-white">← All projects</a>
-      <div class="mt-2 mb-4"><div class="text-2xl font-extrabold">${esc(p.name)}</div>
-        <div class="text-white/60 text-sm">${esc(p.status)}${p.start ? ` · ${day(p.start)} to ${day(p.end)}` : ""}${p.pm ? ` · Project manager ${esc(p.pm)}` : ""}</div></div>
-      ${p.change_orders.length ? `<section class="card p-4 mb-3"><div class="font-extrabold text-ink-900 mb-2">Change orders</div>
-        <div class="grid gap-2">${p.change_orders.map((c) => `
-          <div class="rounded-xl border border-black/10 p-3" data-co="${esc(c.id)}">
-            <div class="flex flex-wrap items-start gap-2"><div class="min-w-0 flex-1"><div class="font-bold text-ink-900">${esc(c.title)}${c.number && !String(c.title).includes(c.number) ? ` <span class="font-normal text-black/50">#${esc(c.number)}</span>` : ""}</div>
-              ${c.scope || c.reason ? `<div class="text-sm text-black/65 whitespace-pre-line">${esc(c.scope || c.reason)}</div>` : ""}
-              <div class="text-xs text-black/50">${c.date ? day(c.date) : ""}</div></div>
-              <div class="text-right"><div class="font-extrabold tabular-nums">${money2(c.amount)}</div>
-                <div class="text-xs font-bold ${c.status === "sent" ? "text-amber-700" : c.status === "approved" ? "text-emerald-700" : "text-rose-700"}">${c.status === "sent" ? "Waiting on you" : c.status === "approved" ? "Approved" : "Declined"}</div></div></div>
-            ${c.response ? `<div class="text-xs text-black/55 mt-1">${c.response.decision === "approved" ? "Approved" : "Declined"} by ${esc(c.response.by)} on ${esc(c.response.at)}${c.response.note ? `: “${esc(c.response.note)}”` : ""}</div>` : ""}
-            ${c.status === "sent" ? `<div class="mt-3 grid gap-2">
-              <input class="input" data-f="name" placeholder="Type your full name to sign" autocomplete="name">
-              <textarea class="input text-sm" rows="2" data-f="note" placeholder="Note to OnPoint (optional)"></textarea>
-              <div class="flex gap-2"><button type="button" class="btn-primary" data-d="approved">Approve</button><button type="button" class="pd-btn" data-d="declined">Decline</button></div>
-              <div class="text-xs text-rose-700 min-h-[1rem]" data-err></div></div>` : ""}
-          </div>`).join("")}</div></section>` : ""}
-      <section class="card p-4 mb-3"><div class="font-extrabold text-ink-900 mb-2">Invoices</div>
-        ${p.invoices.length ? `<div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead><tr class="text-left text-xs text-black/50"><th class="py-1">Invoice</th><th>Date</th><th>Due</th><th class="text-right">Amount</th><th class="text-right">Balance</th></tr></thead><tbody>
-          ${p.invoices.map((i) => `<tr class="border-t border-black/[0.06]"><td class="py-2 font-semibold">#${esc(i.doc || "")}</td><td>${day(i.date)}</td><td>${day(i.due)}</td><td class="text-right">${money2(i.amount)}</td><td class="text-right ${i.balance > 0 ? "font-bold" : "text-emerald-700"}">${i.balance > 0 ? money2(i.balance) : "Paid"}</td></tr>`).join("")}
-          </tbody></table></div>` : `<div class="text-sm text-black/55">No invoices yet.</div>`}</section>
-      <section class="card p-4"><div class="font-extrabold text-ink-900 mb-2">Documents</div>
-        ${Object.keys(groups).length ? Object.entries(groups).map(([g, list]) => `<div class="mb-2"><div class="text-xs font-bold uppercase tracking-wide text-black/45 mb-1">${esc(g)}</div>
-          ${list.map((d) => `<button type="button" class="block w-full text-left text-sm font-semibold text-brand-600 hover:underline py-1" data-doc="${d.id}">${esc(d.name)}</button>`).join("")}</div>`).join("")
-          : `<div class="text-sm text-black/55">No documents shared yet.</div>`}</section>`);
-    root.querySelectorAll("[data-doc]").forEach((b) => b.addEventListener("click", async () => {
-      const w = window.open("", "_blank");
-      try { const r = await capi(`/file/${b.dataset.doc}`); if (w) w.location = r.url; else location.href = r.url; } catch (e) { w?.close(); alert(e.message); }
-    }));
-    root.querySelectorAll("[data-co] [data-d]").forEach((b) => b.addEventListener("click", async () => {
-      const box = b.closest("[data-co]");
-      const name = box.querySelector('[data-f="name"]').value.trim();
-      const err = box.querySelector("[data-err]");
-      if (name.length < 2) { err.textContent = "Type your full name to sign."; return; }
-      if (b.dataset.d === "approved" && !confirm(`Approve this change order as ${name}?`)) return;
-      try {
-        await capi(`/change-order/${encodeURIComponent(box.dataset.co)}/respond`, { method: "POST", body: JSON.stringify({ decision: b.dataset.d, name, note: box.querySelector('[data-f="note"]').value }) });
-        projectView(id);
-      } catch (e) { err.textContent = e.message; }
-    }));
+let pageAc = null;
+function wireCommon(r) {
+  pageAc?.abort();
+  pageAc = new AbortController();
+  const sig = { signal: pageAc.signal };
+  r.querySelector("#cpxOut")?.addEventListener("click", () => {
+    localStorage.removeItem(KEY); D = null;
+    history.replaceState(null, "", location.pathname + "#/client");
+    clientPage();
+  }, sig);
+  wireTips(r, pageAc.signal);
+  window.addEventListener("hashchange", () => { if (!location.hash.startsWith("#/client")) pageAc?.abort(); }, sig);
+  return pageAc.signal;
+}
+const pageSignal = () => pageAc?.signal;
+
+// ── dashboard ───────────────────────────────────────────────────────────────
+const active = (p) => p.group !== "done";
+const yearAgo = () => { const t = pd(D.today); return new Date(t.getFullYear(), t.getMonth() - 11, 1); };   // the chart's 12 months
+const inv12 = () => D.invoices.filter((i) => pd(i.date) >= yearAgo());
+const AGE = [["cur", "Not due yet", -1e9, 0, "var(--cpx-on)"], ["a1", "1–30 days", 1, 30, "#fbbf24"], ["a2", "31–60", 31, 60, "#f59e0b"],
+  ["a3", "61–90", 61, 90, "#ea580c"], ["a4", "90+ days", 91, 1e9, "#e11d48"]];
+const ageOf = (i) => AGE.find((b) => i.days_late >= b[2] && i.days_late <= b[3]) || AGE[0];
+
+function projFilter(p) {
+  if (st.kf === "active" && !active(p)) return false;
+  if (st.kf === "invoiced" && !D.invoices.some((i) => i.project === p.id && pd(i.date) >= yearAgo())) return false;
+  if (st.kf === "paid" && !(p.invoiced > 0 && p.open <= 0)) return false;
+  if (st.kf === "open" && !(p.open > 0)) return false;
+  if (st.grp !== "all" && p.group !== st.grp) return false;
+  if (st.q && !p.name.toLowerCase().includes(st.q.toLowerCase())) return false;
+  return true;
+}
+
+function dashHtml() {
+  const first = (D.name || "").split(/\s+/)[0];
+  const act = D.projects.filter(active);
+  return `
+    <div class="cpx-hello"><div><h1>${first ? `Welcome back, ${esc(first)}` : "Your projects"}</h1>
+      <p>${esc(D.customer)} · ${plural(act.length, "active project")} with OnPoint Installers</p></div>
+      <button type="button" class="pd-btn" id="cpxRefresh" title="Load the latest">Refresh</button></div>
+    ${waitingHtml()}
+    <div class="cpx-kpis" id="cpxKpis">${kpis()}</div>
+    <div class="cpx-r2">
+      <section class="card cpx-c"><div class="cpx-hd"><h2>Timeline</h2><span class="cpx-sub">last month to 4 months ahead; the white line in a bar is how far along the work is</span>
+        <span class="cpx-r cpx-leg">${ORDER.map((g) => `<span><i style="background:${G[g].c}"></i>${G[g].label}</span>`).join("")}</span></div>
+        <div class="cpx-tlwrap" id="cpxTl">${timeline()}</div></section>
+      <section class="card cpx-c cpx-actc"><div class="cpx-hd"><h2>Recent activity</h2></div><div class="cpx-act" id="cpxAct">${activity()}</div></section>
+    </div>
+    <div class="cpx-r3" id="cpxCharts">${charts()}</div>
+    <section class="card cpx-c" id="cpxProjects">${projectsHtml()}</section>
+    <section class="card cpx-c" id="cpxInvoices">${invoicesHtml()}</section>`;
+}
+
+function waitingHtml() {
+  if (!D.waiting.length) return "";
+  return `<div class="cpx-wait">${D.waiting.map((w) => `<a href="#/client/project/${encodeURIComponent(w.project)}?co=1" class="cpx-waitrow">
+    <span class="ic">!</span><span class="t"><b>Waiting on you: ${esc(w.title)}</b><small>${esc(D.P[w.project]?.name || "")} · ${m0(w.amount)} · review and approve or decline</small></span><span class="go">Review ›</span></a>`).join("")}</div>`;
+}
+
+function kpis() {
+  const P = D.projects, act = P.filter(active), sum = (a, f) => a.reduce((s, x) => s + (f(x) || 0), 0);
+  const n = (g) => act.filter((p) => p.group === g).length;
+  const cv = sum(act, (p) => p.contract), cb = sum(act, (p) => p.invoiced);
+  const I = inv12(), iv = sum(I, (i) => i.amount), ip = sum(I, (i) => i.amount - i.balance);
+  const open = D.invoices.filter((i) => i.balance > 0), ob = sum(open, (i) => i.balance);
+  const late = open.filter((i) => i.status === "past_due"), lb = sum(late, (i) => i.balance);
+  const T = [
+    ["active", "Active projects", String(act.length), [n("onsite") && `${n("onsite")} on site`, n("soon") && `${n("soon")} starting soon`, n("sched") && `${n("sched")} scheduled`].filter(Boolean).join(" · ") || "none right now", "var(--cpx-on)"],
+    ["active", "Contract value", m$(cv), `<span class="cpx-mb"><i style="width:${pct(cb, cv)}%"></i></span>${m$(cb)} billed · ${m$(Math.max(0, cv - cb))} still to bill`, "var(--cpx-brand)", "cv"],
+    ["invoiced", "Invoiced", m$(iv), `${plural(I.length, "invoice")} in the last 12 months`, "var(--cpx-soon)"],
+    ["paid", "Paid", m$(ip), `<span class="cpx-mb"><i style="width:${pct(ip, iv)}%;background:var(--cpx-on)"></i></span>${Math.round(pct(ip, iv))}% of what was invoiced in 12 months`, "var(--cpx-on)"],
+    ["open", "Open balance", m$(ob), late.length ? `<b class="cpx-badt">${m$(lb)} past due</b> · ${plural(late.length, "invoice")}` : open.length ? `${plural(open.length, "open invoice")}, none past due` : "nothing owed. Thank you!", late.length ? "#e11d48" : "var(--cpx-sched)"],
+  ];
+  return T.map(([k, l, v, c, h, x]) => `<button type="button" class="card cpx-kpi" data-k="${k}"${x ? ` data-x="${x}"` : ""} style="--hue:${h}" aria-pressed="${st.kf === k && (x ? st.kx === x : !st.kx)}">
+    <span class="k">${l}</span><span class="v${k === "open" && late.length ? " bad" : ""}">${v}</span><span class="c">${c}</span></button>`).join("");
+}
+
+function timeline() {
+  const today = pd(D.today), t0 = new Date(+today - 30 * DAYMS), t1 = new Date(+today + 122 * DAYMS);
+  const span = days(t0, t1), X = (d) => pct(days(t0, d), span);
+  const J = D.projects.filter(projFilter).filter((p) => p.ranges.some((r) => pd(r.e) >= t0 && pd(r.s) <= t1));
+  let ax = "", gl = "";
+  for (let d = new Date(t0); d <= t1; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+    if (d.getDay() === 1) { gl += `<i class="gl" style="left:${X(d)}%"></i>`; ax += `<span class="w" style="left:${X(d)}%">${d.getDate()}</span>`; }
+    if (d.getDate() === 1) ax += `<span class="m" style="left:calc(${X(d)}% + 3px)">${MON[d.getMonth()]}${d.getMonth() === 0 ? " " + d.getFullYear() : ""}</span>`;
   }
+  const tod = `<i class="cpx-today" style="left:${X(today)}%"></i>`;
+  let h = `<div class="cpx-tl"><div class="cpx-tlh"><div class="cpx-tlh-l">Project</div><div class="ax">${ax}<i class="cpx-today" style="left:${X(today)}%;top:auto;height:8px"><span>Today</span></i></div></div>`;
+  for (const g of ORDER) {
+    const R = J.filter((p) => p.group === g).sort((a, b) => (a.start || "").localeCompare(b.start || ""));
+    if (!R.length) continue;
+    h += `<div class="cpx-tg" style="--hue:${G[g].c}"><div><i class="sw"></i>${G[g].label} <span class="n">${R.length}</span></div><div class="trk">${tod}</div></div>`;
+    for (const p of R) {
+      let lab = 0;
+      const prog = p.wd_total ? pct(p.wd_done, p.wd_total) : 0;
+      const bars = p.ranges.map((r) => {
+        const a = pd(r.s), b = new Date(+pd(r.e) + DAYMS * (1 + (r.ov || 0)));
+        if (b < t0 || a > t1) return "";
+        const l = X(a < t0 ? t0 : a), w = Math.max(0.8, X(b > t1 ? t1 : b) - l);
+        const tip = `${p.name}|${p.ranges.length > 1 && r.pk ? r.pk + ": " : ""}${fd(r.s)} – ${fd(new Date(+pd(r.e) + DAYMS * (r.ov || 0)))}|${p.status}${p.wd_total ? ` · ${p.wd_done} of ${p.wd_total} work days` : ""}|${Math.round(pct(p.invoiced, p.contract))}% billed`;
+        return `<span class="bar${a < t0 ? " cl" : ""}${b > t1 ? " cr" : ""}" style="left:${l}%;width:${w}%;--hue:${G[g].c};--hue2:${G[g].c2}" data-tip="${esc(tip)}">${w > 12 && !lab++ ? esc(p.status) : ""}<span class="bf"><i style="width:${prog}%"></i></span></span>`;
+      }).join("");
+      h += `<div class="cpx-tr" tabindex="0" role="link" data-p="${esc(p.id)}"><div class="nm"><b title="${esc(p.name)}">${esc(p.name)}</b></div><div class="trk">${gl}${tod}${bars}</div></div>`;
+    }
+  }
+  h += `</div>`;
+  if (!J.length) h = `<div class="cpx-empty">No project dates in this window${st.kf || st.grp !== "all" || st.q ? " for this filter" : ""}.</div>`;
+  const nd = D.projects.filter(projFilter).filter((p) => !p.ranges.length && active(p));
+  if (nd.length) h += `<div class="cpx-nod"><span>Dates being set:</span>${nd.map((p) => `<button type="button" data-p="${esc(p.id)}">${esc(p.name)}</button>`).join("")}</div>`;
+  return h;
+}
+
+function activity() {
+  const A = D.activity.slice(0, 14);
+  if (!A.length) return `<p class="cpx-sub">Nothing new in the last few months.</p>`;
+  return A.map((a) => {
+    const p = D.P[a.project], nm = p ? esc(p.name) : "";
+    if (a.kind === "photos") {
+      return `<a class="cpx-ai" href="#/client/project/${encodeURIComponent(a.project)}?photos=${a.set}"><span class="ic cpx-v">▣</span>
+        <span class="t"><b>${plural(a.n, `${SETS[a.set].toLowerCase()} photo`)} added</b><small>${nm} · ${fd(a.date)}</small>
+        ${a.thumbs.length ? `<span class="th">${a.thumbs.map((u) => `<img src="${esc(u)}" alt="" loading="lazy">`).join("")}</span>` : ""}</span></a>`;
+    }
+    if (a.kind === "invoice") {
+      return `<a class="cpx-ai" href="#/client/project/${encodeURIComponent(a.project)}?inv=1"><span class="ic cpx-info">$</span>
+        <span class="t"><b>Invoice #${esc(a.doc || "")} · ${m0(a.amount)}</b><small>${nm} · ${fd(a.date)}</small></span></a>`;
+    }
+    const more = (a.projects || []).length > 1 ? ` · ${a.projects.length} projects` : ` · ${nm}`;
+    return `<a class="cpx-ai" href="#/client/project/${encodeURIComponent(a.project)}?inv=1"><span class="ic cpx-good">✓</span>
+      <span class="t"><b>Payment received · ${m0(a.amount)}</b><small>Invoice${a.docs.length > 1 ? "s" : ""} #${esc(a.docs.slice(0, 4).join(", #"))}${a.docs.length > 4 ? "…" : ""}${more} · ${fd(a.date)}</small></span></a>`;
+  }).join("");
+}
+
+function charts() {
+  const ms = D.months, mx = Math.max(1, ...ms.map((m) => Math.max(m.billed, m.paid)));
+  const lab = (ym) => { const [y, m] = ym.split("-"); return MON[m - 1] + (m === "01" ? " " + y.slice(2) : ""); };
+  const cur = D.today.slice(0, 7);
+  let h = `<section class="card cpx-c"><div class="cpx-hd"><h2>Billed and paid, by month</h2><span class="cpx-r cpx-leg"><span><i style="background:var(--cpx-soon)"></i>Invoiced</span><span><i style="background:var(--cpx-on)"></i>Paid</span></span></div>
+    <div class="cpx-cols">${ms.map((m) => `<div class="col" data-tip="${esc(`${lab(m.ym)}${m.ym === cur ? " (so far)" : ""}|Invoiced ${m0(m.billed)}|Paid ${m0(m.paid)}`)}"><i style="height:${pct(m.billed, mx)}%;background:var(--cpx-soon)"></i><i style="height:${pct(m.paid, mx)}%;background:var(--cpx-on)"></i></div>`).join("")}</div>
+    <div class="cpx-xl">${ms.map((m) => `<span>${lab(m.ym)}</span>`).join("")}</div>
+    <p class="cpx-sub cpx-mt">12 months: ${m$(ms.reduce((s, m) => s + m.billed, 0))} invoiced, ${m$(ms.reduce((s, m) => s + m.paid, 0))} paid.</p></section>`;
+
+  const open = D.invoices.filter((i) => i.balance > 0);
+  const ag = AGE.map((b) => { const I = open.filter((i) => ageOf(i) === b); return { b, n: I.length, v: I.reduce((s, i) => s + i.balance, 0) }; });
+  const am = Math.max(1, ...ag.map((x) => x.v));
+  h += `<section class="card cpx-c"><div class="cpx-hd"><h2>Open invoices by age</h2><span class="cpx-sub">days past the due date; click a column to list them</span></div>
+    ${open.length ? `<div class="cpx-cols cpx-age">${ag.map((x) => `<button type="button" class="col${st.age === x.b[0] ? " sel" : ""}" data-age="${x.b[0]}" data-tip="${esc(`${x.b[1]}${x.b[0] === "cur" ? "" : " past due"}|${plural(x.n, "invoice")} · ${m0(x.v)}`)}" aria-label="${esc(`${x.b[1]}: ${m0(x.v)}`)}"><em>${x.v ? m$(x.v) : ""}</em><i style="height:${pct(x.v, am)}%;background:${x.b[4]}"></i></button>`).join("")}</div>
+    <div class="cpx-xl">${AGE.map((b) => `<span>${b[1]}</span>`).join("")}</div>` : `<div class="cpx-allpaid"><b>All paid up</b><span>No open invoices. Thank you!</span></div>`}</section>`;
+
+  const act = D.projects.filter((p) => active(p) && p.contract > 0).sort((a, b) => b.contract - a.contract).slice(0, 8);
+  const cm = Math.max(1, ...act.map((p) => p.contract));
+  h += `<section class="card cpx-c"><div class="cpx-hd"><h2>Billed so far, active projects</h2><span class="cpx-sub">click one to open it</span></div>
+    ${act.length ? `<div class="cpx-hb">${act.map((p) => `<button type="button" data-p="${esc(p.id)}"><span class="nm" title="${esc(p.name)}">${esc(p.name)}</span>
+      <span class="tk" style="width:${Math.max(6, pct(p.contract, cm))}%" data-tip="${esc(`${p.name}|Contract ${m0(p.contract)}|Paid ${m0(p.paid)} · Invoiced, not paid ${m0(p.open)}|Still to bill ${m0(Math.max(0, p.contract - p.invoiced))}`)}"><i style="width:${pct(p.paid, p.contract)}%;background:var(--cpx-on)"></i><i style="width:${pct(p.open, p.contract)}%;background:var(--cpx-soon)"></i></span>
+      <span class="vv">${m$(p.contract)}</span></button>`).join("")}</div>
+    <div class="cpx-leg cpx-mt"><span><i style="background:var(--cpx-on)"></i>Paid</span><span><i style="background:var(--cpx-soon)"></i>Invoiced, not yet paid</span><span><i style="background:#e2e8f0"></i>Still to bill</span></div>`
+    : `<p class="cpx-sub">No active projects right now.</p>`}</section>`;
+  return h;
+}
+
+function projectsHtml() {
+  const L = D.projects.filter(projFilter);
+  const counts = Object.fromEntries(ORDER.map((g) => [g, D.projects.filter((p) => p.group === g).length]));
+  const fl = { active: "Active projects", invoiced: "Invoiced in the last 12 months", paid: "Paid in full", open: "With an open balance" }[st.kf];
+  let h = `<div class="cpx-hd"><h2>Your projects</h2><span class="cpx-sub">${plural(L.length, "project")}${fl ? ` · ${fl}` : ""}</span>
+      ${st.kf ? `<button type="button" class="cpx-fx" data-clear="1">${esc(fl)} ×</button>` : ""}
+      <input type="search" class="input cpx-search cpx-r" id="cpxQ" placeholder="Search your projects" value="${esc(st.q)}" aria-label="Search your projects"></div>
+    <div class="cpx-chips" role="group" aria-label="Show">${[["all", "All", D.projects.length], ...ORDER.map((g) => [g, G[g].label, counts[g]])].filter(([, , n], ix) => ix === 0 || n)
+      .map(([k, l, n]) => `<button type="button" class="cpx-chip" data-g="${k}" aria-pressed="${st.grp === k}">${k !== "all" ? `<i style="background:${G[k].c}"></i>` : ""}${l} <small>${n}</small></button>`).join("")}</div>`;
+  if (!L.length) return h + `<div class="cpx-empty">No projects match.</div>`;
+  for (const g of ORDER) {
+    let R = L.filter((p) => p.group === g);
+    if (!R.length) continue;
+    const total = R.length, cap = g === "done" && !st.showDone && st.grp !== "done" && !st.q ? 6 : 1e9;
+    R = R.slice(0, cap);
+    h += `<div class="cpx-gh" style="--hue:${G[g].c}"><i></i>${G[g].label} <span>${total}</span></div><div class="cpx-pgrid">${R.map(card).join("")}</div>`;
+    if (total > R.length) h += `<button type="button" class="pd-btn cpx-more" data-more="done">Show all ${total} completed projects</button>`;
+  }
+  return h;
+}
+
+function card(p) {
+  const prog = p.wd_total ? pct(p.wd_done, p.wd_total) : 0, bill = pct(p.invoiced, p.contract);
+  const pm = p.pms[0];
+  return `<a class="cpx-pc" href="#/client/project/${encodeURIComponent(p.id)}" style="--hue:${G[p.group].c}">
+    ${p.cover ? `<span class="cv"><img src="${esc(p.cover)}" alt="" loading="lazy"></span>` : `<span class="cv none"><span>${esc(ini(p.name.replace(/^\d+\s*-\s*/, "").replace(/[^A-Za-z\s]/g, " ").trim()))}</span></span>`}
+    <span class="bd"><span class="top">${chip(p.status, tone(p))}${p.cos_waiting ? chip("Needs your approval", "warn") : ""}${p.past_due > 0 ? chip("Past due", "bad") : ""}</span>
+      <b class="nm">${esc(p.name)}</b>
+      <span class="dt">${esc(range(p.start, p.end))}${pm ? ` · PM ${esc(pm.name)}` : ""}</span>
+      ${p.group !== "done" && p.wd_total ? `<span class="ln"><span>Work days</span><span>${p.wd_done} of ${p.wd_total}</span></span><span class="cpx-pb"><i style="width:${prog}%;background:${G[p.group].c}"></i></span>` : ""}
+      <span class="ln"><span>Billed ${m$(p.invoiced)} of ${m$(p.contract)}</span><span class="${p.open > 0 ? (p.past_due > 0 ? "cpx-badt" : "b") : "cpx-goodt"}">${p.open > 0 ? `${m$(p.open)} open` : p.invoiced > 0 ? "Paid" : ""}</span></span>
+      <span class="cpx-pb"><i style="width:${bill}%;background:var(--cpx-brand)"></i></span></span></a>`;
+}
+
+function invoicesHtml() {
+  let I = D.invoices.slice();
+  const tabs = [["open", "Open", I.filter((i) => i.balance > 0).length], ["past_due", "Past due", I.filter((i) => i.status === "past_due").length], ["paid", "Paid", I.filter((i) => i.status === "paid").length], ["all", "All", I.length]];
+  if (st.inv === "open") I = I.filter((i) => i.balance > 0);
+  else if (st.inv !== "all") I = I.filter((i) => i.status === st.inv);
+  if (st.age) I = I.filter((i) => i.balance > 0 && ageOf(i)[0] === st.age);
+  if (st.kf === "invoiced") I = I.filter((i) => pd(i.date) >= yearAgo());
+  if (st.q) I = I.filter((i) => (D.P[i.project]?.name || "").toLowerCase().includes(st.q.toLowerCase()) || String(i.doc || "").includes(st.q));
+  if (st.inv === "open" || st.inv === "past_due") I.sort((a, b) => (a.due || "").localeCompare(b.due || ""));
+  const tot = I.reduce((s, i) => s + i.balance, 0), cap = st.invAll ? 1e9 : 20;
+  const ageL = st.age ? AGE.find((b) => b[0] === st.age)[1] : null;
+  return `<div class="cpx-hd"><h2>Invoices</h2><span class="cpx-sub">${plural(I.length, "invoice")}${tot > 0 ? ` · ${m0(tot)} open` : ""}</span>
+      ${ageL ? `<button type="button" class="cpx-fx" data-age-clear="1">${esc(ageL)}${st.age === "cur" ? "" : " past due"} ×</button>` : ""}
+      <div class="tabs cpx-r" role="tablist">${tabs.map(([k, l, n]) => `<button type="button" role="tab" class="tab" data-inv="${k}" aria-selected="${st.inv === k}">${l} <small>${n}</small></button>`).join("")}</div></div>
+    ${I.length ? `<div class="cpx-it"><div class="cpx-ir hd"><span>Invoice</span><span>Project</span><span>Date</span><span>Due</span><span class="r">Amount</span><span class="r">Balance</span><span>Status</span></div>
+      ${I.slice(0, cap).map((i) => `<a class="cpx-ir" href="#/client/project/${encodeURIComponent(i.project)}?inv=${encodeURIComponent(i.id)}">
+        <span class="no">#${esc(i.doc || "")}</span><span class="pj" title="${esc(D.P[i.project]?.name || "")}">${esc(D.P[i.project]?.name || "")}</span>
+        <span class="dt"><small>Dated </small>${fd(i.date)}${pd(i.date)?.getFullYear() !== pd(D.today).getFullYear() ? ", " + pd(i.date).getFullYear() : ""}</span>
+        <span class="du"><small>Due </small>${i.due ? fdy(i.due) : "—"}</span>
+        <span class="r am">${m0(i.amount)}</span><span class="r bl ${i.balance > 0 ? "b" : ""}">${i.balance > 0 ? m0(i.balance) : "—"}</span>
+        <span class="cpx-sc">${invChip(i)}${i.paid_on ? `<small>${fd(i.paid_on)}</small>` : ""}</span></a>`).join("")}</div>
+      ${I.length > cap ? `<button type="button" class="pd-btn cpx-more" data-inv-all="1">Show all ${I.length}</button>` : ""}`
+    : `<div class="cpx-empty">${st.inv === "open" || st.inv === "past_due" ? "No open invoices. You're all paid up." : "No invoices here."}</div>`}`;
+}
+
+function refresh(parts = ["k", "tl", "c", "p", "i"]) {
+  const set = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
+  if (parts.includes("k")) set("cpxKpis", kpis());
+  if (parts.includes("tl")) set("cpxTl", timeline());
+  if (parts.includes("c")) set("cpxCharts", charts());
+  if (parts.includes("p")) {
+    const q = document.getElementById("cpxQ"), focused = document.activeElement === q, pos = q?.selectionStart;
+    set("cpxProjects", projectsHtml());
+    if (focused) { const n = document.getElementById("cpxQ"); n.focus(); try { n.setSelectionRange(pos, pos); } catch (_) { /* search inputs */ } wireSearch(); } else wireSearch();
+  }
+  if (parts.includes("i")) set("cpxInvoices", invoicesHtml());
+}
+
+function wireSearch() {
+  let qt;
+  document.getElementById("cpxQ")?.addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); refresh(["tl", "p", "i"]); }, 180); }, { signal: pageSignal() });
+}
+
+function wireDash() {
+  const r = document.getElementById("cpx"), sig = { signal: pageSignal() };
+  wireSearch();
+  r.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-p],[data-k],[data-g],[data-inv],[data-age],[data-age-clear],[data-more],[data-inv-all],[data-clear]");
+    if (!t || !r.contains(t)) return;
+    const d = t.dataset;
+    if (d.p) { location.hash = `#/client/project/${encodeURIComponent(d.p)}`; return; }
+    if (d.k) {
+      const same = st.kf === d.k && (st.kx || null) === (d.x || null);
+      st.kf = same ? null : d.k; st.kx = same ? null : d.x || null;
+      if (st.kf === "open") { st.inv = "open"; }
+      if (st.kf === "paid") { st.inv = "paid"; }
+      if (st.kf === "invoiced") { st.inv = "all"; }
+      swap(() => refresh());
+      if (st.kf) document.getElementById(st.kf === "open" || st.kf === "invoiced" ? "cpxInvoices" : "cpxProjects")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (d.clear) { st.kf = null; st.kx = null; refresh(); return; }
+    if (d.g) { st.grp = d.g; refresh(["tl", "p"]); return; }
+    if (d.inv) { st.inv = d.inv; st.invAll = false; refresh(["i"]); return; }
+    if (d.ageClear) { st.age = null; refresh(["c", "i"]); return; }
+    if (d.age) {
+      st.age = st.age === d.age ? null : d.age; st.inv = "open"; st.invAll = false; refresh(["c", "i"]);
+      if (st.age) document.getElementById("cpxInvoices")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (d.more) { st.showDone = true; refresh(["p"]); return; }
+    if (d.invAll) { st.invAll = true; refresh(["i"]); }
+  }, sig);
+  r.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.classList.contains("cpx-tr")) location.hash = `#/client/project/${encodeURIComponent(e.target.dataset.p)}`;
+  }, sig);
+  document.getElementById("cpxRefresh")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await load(true); swap(() => { document.querySelector("#cpx .cpx-main").innerHTML = dashHtml(); wireSearch(); }); }
+    catch (err) { alert(err.message); }
+    finally { const b = document.getElementById("cpxRefresh"); if (b) b.disabled = false; }
+  }, sig);
 }

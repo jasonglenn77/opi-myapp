@@ -865,6 +865,8 @@ class FormSubmit(BaseModel):
     report_date: Optional[str] = None   # YYYY-MM-DD — the day the answers are
                                         # FOR (recurring forms backfill missed
                                         # days); defaults to today
+    crew_row_id: Optional[int] = None   # Daily Update: which crew line it's for
+                                        # (12/6; inferred when the filer has one)
 
 
 @router.post("/submit")
@@ -911,6 +913,11 @@ def submit_form(body: FormSubmit, actor=Depends(get_user_or_crew)):
         # (same shape receipts.submitted_by uses; crew-token behavior unchanged).
         from app.receipts.routes import submitted_by_context
         crew_context = submitted_by_context(conn, actor, body.project_qbo_id)
+        # 12/6: the Daily Update is one per crew line (app/forms/daily.py)
+        crew_row_id = None
+        if body.form_code == "daily_update":
+            from app.forms.daily import infer_row
+            crew_row_id = infer_row(conn, actor, body.project_qbo_id, report_date, body.crew_row_id)
 
     flags = _compute_red_flags(tpl["definition"], body.answers or {})
     explicit = (body.red_flag_reason or "").strip() or None
@@ -923,11 +930,11 @@ def submit_form(body: FormSubmit, actor=Depends(get_user_or_crew)):
     with engine.begin() as conn:
         sub_id = conn.execute(text("""
             INSERT INTO form_submissions
-                (project_qbo_id, form_code, crew_context, answers, report_date,
+                (project_qbo_id, form_code, crew_context, crew_row_id, answers, report_date,
                  red_flag, red_flag_reason)
-            VALUES (:p, :f, :ctx, :ans, :rd, :rf, :rr)
+            VALUES (:p, :f, :ctx, :crow, :ans, :rd, :rf, :rr)
         """), {"p": body.project_qbo_id, "f": body.form_code,
-               "ctx": json.dumps(crew_context), "ans": json.dumps(body.answers or {}),
+               "ctx": json.dumps(crew_context), "crow": crew_row_id, "ans": json.dumps(body.answers or {}),
                "rd": report_date.isoformat(),
                "rf": 1 if red_flag else 0, "rr": reason}).lastrowid
 

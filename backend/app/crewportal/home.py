@@ -1,0 +1,389 @@
+"""
+Crew portal dashboard + job view (12/6 redesign of #/field).
+
+  GET  /api/crew-portal/dashboard          crew token: everything the home screen needs
+  GET  /api/crew-portal/job/{eid}          crew token (or a PM user token, pmview): one job
+  POST /api/crew-portal/offers/{id}/respond  crew BOSS token: accept / decline a work offer
+
+Scope (hard rules, enforced here, never in the browser):
+  * a crew only ever sees jobs from crew_project_ids (the assignment chain);
+  * crew LINES (work days, Daily Updates) are filtered to the crew's own: a boss
+    (passcode on the company row) sees the company's lines, a lead only lines
+    where they are the lead. Other companies on the same job are never named;
+  * pay and offers are BOSS only and come from the boss's company alone
+    (pay schedules whose crew resolves to that company; 'sheet_covered'
+    schedules repeat another schedule's payments, so they're left out);
+  * no contract value, customer invoices, OPI costs or margins anywhere.
+
+"Today" is America/Chicago (app.pm.lifecycle.today_local).
+
+Forms: the status engine rows (forms.routes.form_status_rows) give one-time and
+as-needed forms; the Daily Update is one per CREW LINE per day (forms/daily.py),
+so it is listed once per of the crew's own lines working today. Other recurring
+forms are one per job (any crew can file it). A form the PM switched off for
+today (skipped date / excluded weekday) shows as "off today", never as due.
+"""
+from collections import defaultdict
+from datetime import date, timedelta
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import bindparam, text
+
+from app.audit import record_audit
+from app.crewauth.routes import get_crew_session, get_user_or_crew, require_crew_project
+from app.db import engine
+from app.permissions import PAGE_PM_PORTAL, has_capability
+
+from .routes import router, my_projects
+
+WORKING = ("planned", "worked", "extra", "unconfirmed", "assumed")
+RECURRING = ("daily", "every_other_day", "weekly")
+PAY_COLS = 6
+
+
+def _today():
+    from app.pm.lifecycle import today_local
+    return today_local()
+
+
+def _x(sql, *names):
+    return text(sql).bindparams(*[bindparam(n, expanding=True) for n in names])
+
+
+def _is_boss(conn, sess):
+    if sess.get("kind") != "crew" or sess.get("crew_id") is None:
+        return False
+    return bool(conn.execute(text("SELECT parent_id IS NULL FROM work_crews WHERE id = :c"),
+                             {"c": int(sess["crew_id"])}).scalar())
+
+
+def _mine(lines, sess, boss):
+    """The crew's own lines from a pm.workdays calendar (user/pmview: all)."""
+    if sess.get("kind") != "crew":
+        return list(lines)
+    cid = int(sess["crew_id"])
+    if boss:
+        return [l for l in lines if l.get("company_id") == cid]
+    return [l for l in lines if l.get("lead_id") == cid]
+
+
+def _line_label(l, boss, user):
+    # A lead only sees their own line; a boss sees their own company's lines,
+    # so the lead name (or "Crew <slot>") tells them apart.
+    if user:
+        sub = l.get("lead") or (f"Crew {l['slot']}" if l.get("slot") else None)
+        return f"{l.get('company') or 'Crew'}{' · ' + sub if sub else ''}"
+    return l.get("lead") or (f"Crew {l['slot']}" if l.get("slot") else (l.get("company") or "Your crew"))
+
+
+def _pms(conn, eids):
+    out = defaultdict(list)
+    if not eids:
+        return out
+    for r in conn.execute(_x("""
+        SELECT qc.qbo_id AS e, m.id, TRIM(CONCAT(COALESCE(m.first_name,''),' ',COALESCE(m.last_name,''))) AS name,
+               m.phone, m.email, MAX(spm.is_primary) AS prim
+        FROM qbo_customers qc JOIN projects p ON p.qbo_customer_id = qc.id
+        JOIN project_schedule_items psi ON psi.project_id = p.id
+        JOIN project_schedule_item_project_managers spm ON spm.schedule_item_id = psi.id AND spm.unassigned_at IS NULL
+        JOIN project_managers m ON m.id = spm.project_manager_id
+        WHERE qc.qbo_id IN :e
+        GROUP BY qc.qbo_id, m.id, m.first_name, m.last_name, m.phone, m.email
+        ORDER BY prim DESC, m.last_name""", "e"), {"e": list(eids)}).mappings():
+        out[str(r["e"])].append({"name": r["name"], "phone": r["phone"] or None, "email": r["email"] or None})
+    return out
+
+
+def _site(conn, eid, name):
+    """Site city: the PM's kickoff 'address' answer, else the quote's city/state,
+    else the "<quote#> - <customer> - <City, ST>" project name."""
+    v = conn.execute(text("""SELECT value FROM project_kickoff_responses
+                             WHERE entity_id = :e AND field_key = 'address' AND COALESCE(value,'') <> ''
+                             ORDER BY updated_at DESC LIMIT 1"""), {"e": str(eid)}).scalar()
+    if v:
+        return str(v).strip()
+    try:
+        r = conn.execute(text("""SELECT e.project_city, e.project_state FROM opportunities o
+                                 JOIN estimates e ON e.id = o.app_estimate_id
+                                 WHERE o.project_qbo_id = :e ORDER BY o.id DESC LIMIT 1"""),
+                         {"e": str(eid)}).mappings().first()
+    except Exception:  # noqa: BLE001 — optional source
+        r = None
+    if r and (r["project_city"] or r["project_state"]):
+        return ", ".join(x for x in (r["project_city"], r["project_state"]) if x)
+    parts = [p.strip() for p in (name or "").split(" - ")]
+    return parts[-1] if len(parts) >= 3 and "," in parts[-1] else None
+
+
+def _today_subs(conn, eid, day):
+    return [dict(r) for r in conn.execute(text("""
+        SELECT id, form_code, crew_context, crew_row_id, status, red_flag
+        FROM form_submissions
+        WHERE project_qbo_id = :p AND COALESCE(report_date, DATE(submitted_at)) = :d"""),
+        {"p": str(eid), "d": day}).mappings()]
+
+
+ENGINE_STATE = {"done_today": "done", "done": "done", "due_today": "due", "due": "due",
+                "overdue": "late", "upcoming": "later", "pending": "later",
+                "as_needed": "as_needed", "not_required": "not_required"}
+
+
+def _job_forms(conn, eid, cal, mine_today, today, boss, user):
+    """Forms for one job today, crew-scoped. One row per form, except the Daily
+    Update: one row per of the crew's lines working today."""
+    from app.forms.routes import form_status_rows
+    from app.forms.daily import daily_by_line, working_lines
+    rows, _pstatus, _win = form_status_rows(conn, str(eid))
+    subs = _today_subs(conn, eid, today)
+    all_today = working_lines(cal, today.isoformat())
+    daily = daily_by_line([s for s in subs if s["form_code"] == "daily_update"], all_today)
+    out = []
+    for r in rows:
+        code, cad = r["form_code"], r["cadence"]
+        off = (cad in RECURRING and (today.weekday() in (r.get("exclude_weekdays") or [])
+                                     or today.isoformat() in (r.get("skipped_dates") or [])))
+        base = {"code": code, "title": r["title"], "cadence": cad, "required": r["required"],
+                "count": r["submissions_count"], "overdue_days": r["overdue_days"] or 0,
+                "engine": r["status"], "off": bool(off)}
+        if code == "daily_update" and r["required"] and mine_today:
+            for l in mine_today:
+                done = bool(daily.get(l["row"]))
+                out.append({**base, "per_line": True, "row": l["row"], "line": _line_label(l, boss, user),
+                            "state": "done" if done else ("off" if off else "due")})
+            continue
+        st = ENGINE_STATE.get(r["status"], "later")
+        if cad in RECURRING and off and st in ("due", "late"):
+            st = "off"
+        if cad in RECURRING and code != "daily_update" and any(s["form_code"] == code for s in subs):
+            st = "done"
+        out.append({**base, "per_line": code == "daily_update", "state": st})
+    return out
+
+
+def _company_schedules(conn, cid, eid=None):
+    """Pay schedules of a crew company (schedule crew = the company or one of its
+    leads), without the 'sheet_covered' copies."""
+    return conn.execute(text(f"""
+        SELECT s.id, s.entity_id, s.estimate_doc_number, qc.display_name AS job
+        FROM project_payment_schedules s
+        LEFT JOIN work_crews wc ON wc.id = s.crew_id
+        LEFT JOIN qbo_customers qc ON qc.qbo_id = s.entity_id
+        WHERE COALESCE(s.source, 'app') <> 'sheet_covered'
+          AND (s.crew_id = :c OR wc.parent_id = :c){' AND s.entity_id = :e' if eid else ''}
+    """), {"c": int(cid), **({"e": str(eid)} if eid else {})}).mappings().all()
+
+
+def _installments(conn, sched_ids):
+    if not sched_ids:
+        return []
+    return conn.execute(_x("""
+        SELECT id, schedule_id, seq, pay_date, amount, housing, status
+        FROM project_payment_installments WHERE schedule_id IN :s
+        ORDER BY pay_date IS NULL, pay_date, seq, id""", "s"), {"s": list(sched_ids)}).mappings().all()
+
+
+def _f(v):
+    return round(float(v or 0), 2)
+
+
+# ── dashboard ───────────────────────────────────────────────────────────────
+@router.get("/dashboard")
+def crew_dashboard(sess=Depends(get_crew_session)):
+    from app.pm.workdays import calendars
+    today = _today()
+    mp = my_projects(sess=sess)
+    with engine.connect() as conn:
+        boss = _is_boss(conn, sess)
+        live = mp["active"] + mp["upcoming"]
+        eids = [j["qbo_id"] for j in live]
+        cals = calendars(conn, eids, today) if eids else {}
+        pms = _pms(conn, eids)
+        jobs = []
+        for j in live:
+            e = j["qbo_id"]
+            cal = cals.get(e) or {}
+            mine = _mine(cal.get("lines") or [], sess, boss)
+            cells = cal.get("cells") or {}
+            ranges = sorted(({"s": str(l["start"]), "e": str(l["end"]), "line": _line_label(l, boss, False)}
+                             for l in mine), key=lambda r: r["s"])
+            mine_today = [l for l in mine if (cells.get(l["row"], {}).get(today.isoformat()) or {}).get("state") in WORKING]
+            on_site = any(l["start"] <= today <= l["end"] for l in mine)
+            starts = [l["start"] for l in mine if l["start"] > today]
+            worked = sum(1 for l in mine for iso, c in (cells.get(l["row"]) or {}).items()
+                         if c["state"] in ("worked", "extra", "assumed") and iso[:7] == today.isoformat()[:7])
+            week0 = today - timedelta(days=today.weekday())
+            week = sum(1 for l in mine for iso, c in (cells.get(l["row"]) or {}).items()
+                       if c["planned"] and week0.isoformat() <= iso <= (week0 + timedelta(days=6)).isoformat())
+            job = {"id": e, "name": j["name"], "status": j["status"],
+                   "bucket": "active" if j in mp["active"] else "upcoming",
+                   "start": min((r["s"] for r in ranges), default=j["start_date"]),
+                   "end": max((r["e"] for r in ranges), default=j["end_date"]),
+                   "ranges": ranges, "on_site": on_site, "work_day": bool(mine_today),
+                   "next_start": str(min(starts)) if starts else None,
+                   "lines": len(mine), "pm": (pms.get(e) or [None])[0],
+                   "site": _site(conn, e, j["name"]), "worked_month": worked, "planned_week": week,
+                   "forms": []}
+            if on_site or j["status"] == "in_progress":
+                try:
+                    job["forms"] = _job_forms(conn, e, cal, mine_today, today, boss, False)
+                except Exception as exc:  # noqa: BLE001 — one job's forms never sink the page
+                    job["forms_error"] = str(exc)[:200]
+            jobs.append(job)
+
+        pay = offers = None
+        if boss:
+            cid = int(sess["crew_id"])
+            sch = _company_schedules(conn, cid)
+            names = {s["id"]: (s["entity_id"], s["job"]) for s in sch}
+            by_date, ytd = defaultdict(lambda: {"amt": 0.0, "jobs": set()}), 0.0
+            for i in _installments(conn, list(names)):
+                d = i["pay_date"]
+                if i["status"] == "paid":
+                    if d and d.year == today.year:
+                        ytd += float(i["amount"] or 0)
+                elif d and d >= today:
+                    b = by_date[d]
+                    b["amt"] += float(i["amount"] or 0)
+                    b["jobs"].add(names[i["schedule_id"]][1] or names[i["schedule_id"]][0])
+            nxt = [{"date": str(d), "amount": _f(b["amt"]), "jobs": sorted(x for x in b["jobs"] if x)}
+                   for d, b in sorted(by_date.items()) if b["amt"] > 0][:PAY_COLS]
+            pay = {"upcoming": nxt, "paid_ytd": _f(ytd), "year": today.year}
+            offers = [{"id": r["id"], "job_id": r["entity_id"], "job": r["job"],
+                       "amount": _f(r["labor_amount"]), "scope": r["scope"], "status": r["status"],
+                       "sent_at": str(r["sent_at"]) if r["sent_at"] else None}
+                      for r in conn.execute(text("""
+                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at, o.status, qc.display_name AS job
+                          FROM work_offers o JOIN work_crews wc ON wc.id = o.crew_id
+                          LEFT JOIN qbo_customers qc ON qc.qbo_id = o.entity_id
+                          WHERE o.status IN ('sent', 'crew_accepted') AND (o.crew_id = :c OR wc.parent_id = :c)
+                          ORDER BY o.sent_at DESC, o.id DESC"""), {"c": cid}).mappings()]
+
+    undated = [j for j in jobs if not j["ranges"]]
+    return {"today": today.isoformat(), "role": "boss" if boss else "lead",
+            "crew": mp["crew"], "label": sess.get("label"),
+            "jobs": jobs, "undated": len(undated),
+            "past": [{"id": p["qbo_id"], "name": p["name"], "start": p["start_date"], "end": p["end_date"]}
+                     for p in mp["past"]],
+            "pay": pay, "offers": offers}
+
+
+# ── one job ────────────────────────────────────────────────────────────────
+@router.get("/job/{eid}")
+def crew_job(eid: str, sess=Depends(get_user_or_crew)):
+    from app.pm.workdays import calendars, REASON_LABEL
+    from app.projects.routes import _latest_status
+    user = sess.get("kind") == "user"
+    if user and not has_capability(sess["user"], PAGE_PM_PORTAL):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    today = _today()
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT qbo_id, display_name FROM qbo_customers WHERE qbo_id = :e"),
+                           {"e": eid}).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Project not found")
+        require_crew_project(conn, sess, eid)
+        boss = _is_boss(conn, sess)
+        status = (_latest_status(conn, eid) or "").lower()
+        cal = calendars(conn, [eid], today).get(eid) or {}
+        mine = _mine(cal.get("lines") or [], sess, boss)
+        cells = cal.get("cells") or {}
+        mine_today = [l for l in mine if (cells.get(l["row"], {}).get(today.isoformat()) or {}).get("state") in WORKING]
+        lines = []
+        for l in mine:
+            days = {}
+            for iso, c in (cells.get(l["row"]) or {}).items():
+                days[iso] = {"st": c["state"], **({"why": REASON_LABEL.get(c["reason"], c["reason"])}
+                                                  if c["state"] == "not_worked" and c.get("reason") else {})}
+            t = l.get("totals") or {}
+            lines.append({"row": l["row"], "label": _line_label(l, boss, user), "start": str(l["start"]),
+                          "end": str(l["end"]), "days": days,
+                          "totals": {"planned": t.get("planned", 0), "worked": t.get("worked", 0) + t.get("assumed", 0),
+                                     "left": t.get("left", 0), "not_worked": t.get("not_worked", 0)}})
+        try:
+            forms = _job_forms(conn, eid, cal, mine_today, today, boss, user)
+        except Exception as exc:  # noqa: BLE001
+            forms, forms_err = [], str(exc)[:200]
+        else:
+            forms_err = None
+        pms = _pms(conn, [eid]).get(eid) or []
+        win = conn.execute(text("""
+            SELECT MIN(psi.start_date) s, MAX(psi.end_date) e FROM projects p
+            JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
+            JOIN project_schedule_items psi ON psi.project_id = p.id
+            WHERE qc.qbo_id = :e AND COALESCE(psi.status, '') <> 'canceled'"""), {"e": eid}).mappings().first() or {}
+        pay = None
+        if boss:
+            sch = _company_schedules(conn, int(sess["crew_id"]), eid)
+            rows = [{"date": str(i["pay_date"]) if i["pay_date"] else None, "amount": _f(i["amount"]),
+                     "housing": _f(i["housing"]) if i["housing"] else 0, "paid": i["status"] == "paid"}
+                    for i in _installments(conn, [s["id"] for s in sch])]
+            pay = {"rows": rows, "total": _f(sum(r["amount"] for r in rows)),
+                   "paid": _f(sum(r["amount"] for r in rows if r["paid"]))}
+        site = _site(conn, eid, row["display_name"])
+    s = min((l["start"] for l in lines), default=str(win["s"]) if win.get("s") else None)
+    e = max((l["end"] for l in lines), default=str(win["e"]) if win.get("e") else None)
+    return {"today": today.isoformat(), "id": str(row["qbo_id"]), "name": row["display_name"],
+            "site": site, "status": status, "read_only": status in ("completed", "canceled"),
+            "start": s, "end": e, "pms": pms, "role": "user" if user else ("boss" if boss else "lead"),
+            "on_site": any(l["start"] <= today.isoformat() <= l["end"] for l in lines),
+            "work_day": bool(mine_today), "lines": lines, "forms": forms, "forms_error": forms_err,
+            "pay": pay}
+
+
+# ── offers (boss) ───────────────────────────────────────────────────────────
+class OfferAnswer(BaseModel):
+    status: str                 # accepted | declined
+    note: Optional[str] = None
+
+
+@router.post("/offers/{offer_id}/respond")
+def crew_offer_respond(offer_id: int, body: OfferAnswer, sess=Depends(get_crew_session)):
+    """A crew boss accepts or declines an offer sent to their company.
+    12/6 (owner): an acceptance waits for the office ('crew_accepted'); the
+    office approves it in Project Setup, and only then does the crew go on the
+    job's schedule. The sender and the office get a bell either way."""
+    if body.status not in ("accepted", "declined"):
+        raise HTTPException(status_code=400, detail="status must be accepted or declined")
+    with engine.begin() as conn:
+        if not _is_boss(conn, sess):
+            raise HTTPException(status_code=403, detail="Only the crew boss can answer offers")
+        cid = int(sess["crew_id"])
+        o = conn.execute(text("""
+            SELECT o.id, o.entity_id, o.status, o.estimate_qbo_id, o.created_by_user_id, qc.display_name AS job
+            FROM work_offers o JOIN work_crews wc ON wc.id = o.crew_id
+            LEFT JOIN qbo_customers qc ON qc.qbo_id = o.entity_id
+            WHERE o.id = :id AND (o.crew_id = :c OR wc.parent_id = :c)"""),
+            {"id": offer_id, "c": cid}).mappings().first()
+        if not o:
+            raise HTTPException(status_code=404, detail="Offer not found")
+        if o["status"] != "sent":
+            raise HTTPException(status_code=400, detail="This offer was already answered or withdrawn")
+        who = sess.get("label") or sess.get("crew_name") or "the crew boss"
+        note = f"{'Accepted' if body.status == 'accepted' else 'Declined'} in the crew portal by {who}"
+        if (body.note or "").strip():
+            note += f": {body.note.strip()}"
+        new_status = "crew_accepted" if body.status == "accepted" else "declined"
+        conn.execute(text("""UPDATE work_offers SET status = :s, responded_at = NOW(),
+                             responded_by_user_id = NULL, response_note = :n,
+                             accepted_via = :v WHERE id = :id"""),
+                     {"s": new_status, "n": note[:1000], "v": "portal" if body.status == "accepted" else None, "id": offer_id})
+    record_audit({"id": None, "email": f"crew:{who}"}, f"crew_offer.{body.status}", "work_offer",
+                 offer_id, o["job"], {"crew_id": cid, "entity_id": o["entity_id"]})
+    out = {"ok": True, "status": new_status}
+    try:
+        from app.help.notify import notify, users_with_capability
+        to = set(users_with_capability("page.assignment"))
+        if o["created_by_user_id"]:
+            to.add(int(o["created_by_user_id"]))
+        crew = sess.get("crew_name") or "A crew"
+        title = (f"{crew} accepted the offer on {o['job'] or o['entity_id']}: approve it" if body.status == "accepted"
+                 else f"{crew} declined the offer on {o['job'] or o['entity_id']}")
+        notify(to, "crew.offer", title,
+               body=note + ("\nApprove it in Project Setup → Schedules to put the crew on the job." if body.status == "accepted" else ""),
+               link=f"#/setup?job={o['entity_id']}", subject=str(o["entity_id"]),
+               dedupe_key=f"crew.offer:{offer_id}:{body.status}")
+    except Exception:  # noqa: BLE001 — a missed bell never undoes the answer
+        pass
+    return out

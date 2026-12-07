@@ -227,11 +227,11 @@ export const TOURS = {
   "#/pay-dates": {
     title: "Invoice & Pay Dates",
     steps: [
-      { title: "Every money date, all jobs", body: "Every invoice to send, payment to collect, crew payment and planned expense across all projects, by date, so nothing slips. The same rows as each project's Billing & Schedule tab." },
-      { el: "#pdRoot .su-kpis", title: "What's late and what's coming", body: "Invoices overdue to send, payments late, crew pay past due, and the next two weeks in and out." },
-      { el: "#pdRoot .su-bar-row .tabs", title: "What to show", body: "Invoices and crew pay, only invoices, only crew pay, planned expenses, or the QuickBooks bills and card charges already booked to each job." },
-      { el: "#pdFilters", title: "Filters", body: "By week or by job, date range, only overdue, a PM, a crew, or search." },
-      { el: "#pdList", title: "Change a date here", body: "Overdue rows sit at the top in red. Change a date or amount and the project's schedule changes too; the PM is told." },
+      { title: "Every money date, all jobs", body: "Every invoice to send, payment to collect, crew payment and planned expense across all projects, so nothing slips. The same rows as each project's Billing & Schedule tab." },
+      { el: "#ipdTiles", title: "What's late and what's coming", body: "Invoices to send in the next 14 days, invoices overdue to send, payments late, crew pay on the next pay run, crew pay past due, and lines with no date. Click a tile to show only those; click it again to clear." },
+      { el: "#ipdStrip", title: "Week by week", body: "Invoices (money in) against crew pay (money out) each week, with paydays marked. Click a week, or Overdue, late or no date, to show only it. The date range and Show past weeks are here too." },
+      { el: "#ipdTb", title: "Views and filters", body: "• By job: one row per job; click it to open its lines.\n• By week: every line by week, overdue first.\n• QuickBooks bills: bills and card charges already booked to each job.\nSearch, a PM, a crew, or what to show (invoices, crew pay, planned expenses)." },
+      { el: "#ipdBody", title: "Change a date here", body: "Open a job and change a date or type a reason: it saves when you leave the box. The project's schedule changes too and the PM is told. Billing & schedule opens the job's full schedule without leaving the page." },
       { title: "Next", body: "• Invoicing day to day → Ashley's Tracker\n• What it does to cash → Cash Plan" },
     ],
   },

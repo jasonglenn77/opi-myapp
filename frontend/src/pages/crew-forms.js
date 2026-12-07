@@ -1,77 +1,39 @@
-// Crew Field Forms (#/field) — Phase 2. PUBLIC route (like #/set-password):
-// no user account. A crew lead types their 4-6 digit passcode once; the device
-// remembers a 30-day crew token in localStorage. From there: pick a project,
-// pick a form (Kickoff Update / Daily Update / Completion), answer the
-// questions, media goes straight to POST /api/forms/upload (into the project's
-// S3 Documents tree), submit via POST /api/forms/submit.
+// Crew Portal (#/field). PUBLIC route (like #/set-password): no user account.
+// A crew lead or boss types their 4-6 digit passcode once; the device keeps a
+// 30-day crew token in localStorage.
 //
-// Built for phones in the field:
-//   * big touch targets, opaque surfaces, explicit dark text (ff-* CSS)
-//   * drafts persist to localStorage per project+form (flaky connectivity)
-//   * uploads happen immediately with per-file progress, so a submission is
-//     just a small JSON POST at the end.
+// 12/6 redesign, in the Projects Dashboard style (pages/field-portal.js builds
+// the views, crewportal/home.py serves them, crew-scoped server-side):
+//   #/field          the crew's dashboard: tiles (on site today, starting soon,
+//                    forms due today, next pay + paid this year for a boss),
+//                    Today (each job on site: work day or not, forms due with a
+//                    one-tap Fill, a Daily Update row per crew line), a timeline
+//                    of their jobs, upcoming pay Fridays (boss), offers waiting
+//                    (boss), finished jobs.
+//   #/field?p=<id>   one job: header with the PM's phone, meters, the forms
+//                    (due / done / as needed; Daily Update one row per crew
+//                    line), the PM's work-day calendar (read-only), the pay
+//                    schedule (boss), documents the PM shares, receipts.
+// Dashboard <-> job uses the View Transitions API (not with reduced motion).
+// Form filling, uploads, drafts (per project + form + crew line, on this
+// phone), receipts and the success screens are unchanged sub-screens.
+// A boss sees only their company; a lead only their own lines. Never another
+// crew company, OPI's contract value, invoices, costs or margins.
 //
-// Crew Portal (2026-09-22): home is the AUTHORITATIVE assigned-project list
-// from GET /api/crew-portal/my-projects (Active / Upcoming / Past buckets via
-// the office assignment chain; boss master code sees every crew's projects).
-// Scoping is enforced SERVER-SIDE — a crew token 403s on any project not
-// assigned to its crew. Past (completed) projects are read-only: forms render
-// disabled, no submit/upload; the PM-curated "10 Crew Documents" folder stays
-// viewable. Recents + add-by-number survive only as a "having trouble?"
-// fallback; #/field?p=<id> deep links still jump straight in. NO financials
-// anywhere on this page (hard rule).
-// PM VIEW (Crew Portal step 3): #/field?p=<id>&pmview=1 renders this same
-// page authenticated by the PM's normal USER login — no passcode gate, a
-// persistent banner, and every submission recorded on behalf of the crew
-// (the backend stamps crew_context {on_behalf:true, user, crew}). The home
-// project list stays crew-only; pmview always enters via ?p= and routes
-// "home" back to the PM Portal.
+// PM VIEW: #/field?p=<id>&pmview=1 renders the same job view authenticated by
+// the PM's normal USER login: a persistent banner, every crew line, no pay,
+// and every submission recorded on behalf of the crew.
 import { showAuth, brandHeader } from "../shell.js";
 import { api, getToken } from "../api.js";
 import { escapeHtml } from "../utils/html.js";
-import { createFormRenderer, FORM_SHORT, TOGGLE_LABEL } from "../utils/form-render.js";
+import { createFormRenderer, FORM_SHORT } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs, fillMarkedThumbs } from "../utils/drawing-markup.js";
+import { dashHtml, jobHtml, railHtml } from "./field-portal.js";
 
 const TOKEN_KEY = "opi_crew_session";      // {token, crew, role, label}
-const RECENT_KEY = "opi_field_recent";     // [{qbo_id, name, ts}]
-const DRAFT_KEY = (qbo, form) => `opi_field_draft_${qbo}_${form}`;
+const DRAFT_KEY = (qbo, form, row) => `opi_field_draft_${qbo}_${form}${row != null && row !== "" ? `_r${row}` : ""}`;
 
-const CADENCE_SHORT = {
-  one_time: "One-time",
-  daily: "Daily",
-  every_other_day: "Every other day",
-  weekly: "Weekly",
-  as_needed: "As needed",
-};
 const RECURRING = new Set(["daily", "every_other_day", "weekly"]);
-
-// Cadence status hint on the form cards (from GET /forms/templates — the
-// backend status engine). Text always present, color is reinforcement only.
-function statusHintHtml(t) {
-  if (t.required === false) return `<span style="color:rgba(0,0,0,.45);font-weight:700">not required</span>`;
-  if (t.cadence === "as_needed" || t.status === "as_needed") {
-    return `<span style="color:rgba(0,0,0,.55);font-weight:700">${Number(t.submissions_count || 0)} submitted</span>`;
-  }
-  // The PM excluded/skipped today for this form (5-day crews, excused days).
-  const offBit = t.off_today ? ` · <span style="color:rgba(0,0,0,.45);font-weight:700">off day today</span>` : "";
-  switch (t.status) {
-    case "done_today": return `<span style="color:#059669;font-weight:800">done today ✓</span>`;
-    case "done":       return `<span style="color:#059669;font-weight:800">done ✓</span>` + offBit;
-    case "due_today":
-      if (t.code === "daily_update") {   // Leo: due by 7 PM Central (pm/reminders.py)
-        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", hourCycle: "h23" }).format(new Date()));
-        return h >= 19
-          ? `<span style="color:#b91c1c;font-weight:800">late: was due by 7 PM</span>`
-          : `<span style="color:#b45309;font-weight:800">due today by 7 PM</span>`;
-      }
-      return `<span style="color:#b45309;font-weight:800">due today</span>`;
-    case "due":        return `<span style="color:#b45309;font-weight:800">due</span>`;
-    case "overdue":    return `<span style="color:#b91c1c;font-weight:800">overdue${t.overdue_days ? ` · ${t.overdue_days} missed` : ""}</span>` + offBit;
-    case "pending":    return `<span style="color:rgba(0,0,0,.45)">later in the project</span>`;
-    case "upcoming":   return `<span style="color:rgba(0,0,0,.45)">upcoming</span>`;
-    default:           return "";
-  }
-}
 
 // ── device session helpers ───────────────────────────────────────────────────
 function getSession() {
@@ -82,23 +44,16 @@ function setSession(s) {
 }
 function clearSession() {
   try { localStorage.removeItem(TOKEN_KEY); } catch (_) {}
+  C.dash = null; C.at = 0; C.tpl = {}; C.checked = false;
 }
-function getRecents() {
-  try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch (_) { return []; }
+function loadDraft(qbo, form, row) {
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY(qbo, form, row))) || null; } catch (_) { return null; }
 }
-function rememberProject(p) {
-  const list = getRecents().filter((r) => String(r.qbo_id) !== String(p.qbo_id));
-  list.unshift({ qbo_id: String(p.qbo_id), name: p.name || `Project ${p.qbo_id}`, ts: Date.now() });
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 8))); } catch (_) {}
+function saveDraft(qbo, form, answers, row) {
+  try { localStorage.setItem(DRAFT_KEY(qbo, form, row), JSON.stringify({ ts: Date.now(), answers })); } catch (_) {}
 }
-function loadDraft(qbo, form) {
-  try { return JSON.parse(localStorage.getItem(DRAFT_KEY(qbo, form))) || null; } catch (_) { return null; }
-}
-function saveDraft(qbo, form, answers) {
-  try { localStorage.setItem(DRAFT_KEY(qbo, form), JSON.stringify({ ts: Date.now(), answers })); } catch (_) {}
-}
-function clearDraft(qbo, form) {
-  try { localStorage.removeItem(DRAFT_KEY(qbo, form)); } catch (_) {}
+function clearDraft(qbo, form, row) {
+  try { localStorage.removeItem(DRAFT_KEY(qbo, form, row)); } catch (_) {}
 }
 
 // ── pmview helpers ───────────────────────────────────────────────────────────
@@ -193,8 +148,25 @@ function receiptUpload(projectQboId, category, file, onProgress) {
   return xhrUpload(`/api/receipts/upload?${qs}`, file, onProgress);
 }
 
-// ── page entry ───────────────────────────────────────────────────────────────
+// ── page entry + routing ─────────────────────────────────────────────────────
 let _state = null; // per-mount view state
+// Survives re-mounts (every #/field hash change re-enters crewFormsPage):
+// the dashboard payload (60 s), templates per job (30 s), the once-per-load
+// session check and the last view drawn (for the view transition).
+const C = { dash: null, at: 0, tpl: {}, checked: false, view: null };
+
+const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Swap the page, animated between dashboard and job (View Transitions API). */
+function swap(view, draw) {
+  const flip = C.view && C.view !== view && document.startViewTransition && !reduced();
+  C.view = view;
+  if (flip) document.startViewTransition(draw); else draw();
+}
+/** Go to a #/field route; re-renders directly when the hash is already there. */
+function go(hash) {
+  if (location.hash === hash) crewFormsPage(_state?.routeFn);
+  else location.hash = hash;
+}
 
 export async function crewFormsPage(routeFn) {
   showAuth();
@@ -217,44 +189,48 @@ export async function crewFormsPage(routeFn) {
   const sess = getSession();
   if (!sess?.token) return renderLogin();
 
-  // Remembered device: validate quietly. Only a real 401 clears the token —
-  // offline/transient errors keep the session (field connectivity is flaky).
-  renderShell(`<div class="ff-card" style="text-align:center"><div class="ff-muted" style="padding:18px 0">Checking your session…</div></div>`);
-  try {
-    const info = await crewApi("/crew-auth/session");
-    setSession({ ...sess, ...info });     // refresh crew/role/label
-  } catch (e) {
-    if (e.status === 401) { clearSession(); return renderLogin("Your code was changed or expired — enter the new code."); }
-    // transient: continue with the stored session
+  // Remembered device: validate quietly once per page load. Only a real 401
+  // clears the token — offline/transient errors keep the session.
+  if (!C.checked) {
+    if (!C.view) renderShell(`<div class="ff-card" style="text-align:center"><div class="ff-muted" style="padding:18px 0">Checking your session…</div></div>`);
+    try {
+      const info = await crewApi("/crew-auth/session");
+      setSession({ ...sess, ...info });     // refresh crew/role/label
+      C.checked = true;
+    } catch (e) {
+      if (e.status === 401) { clearSession(); return renderLogin("Your code was changed or expired — enter the new code."); }
+    }
   }
 
-  // Deep link: #/field?p=<project_qbo_id>
-  const qs = new URLSearchParams((location.hash.split("?")[1] || ""));
-  const p = qs.get("p");
+  const p = qs0.get("p");
   if (p) return openProject(p);
   renderHome();
 }
 
-function renderShell(inner) {
-  _state.root.innerHTML = `
-    <div class="ff-wrap px-1">
+function renderShell(inner, wide = false) {
+  _state.root.innerHTML = wide
+    ? `<div class="crx" id="crx"><div class="crx-brand">${brandHeader()}</div>${inner}
+         <div class="crx-foot">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal</div></div>`
+    : `<div class="ff-wrap px-1">
       <div class="mb-4 flex justify-center">${brandHeader()}</div>
       ${inner}
-      <div class="mt-4 text-center text-xs text-white/50">© ${new Date().getFullYear()} OnPoint Installers · Field Forms</div>
+      <div class="mt-4 text-center text-xs text-white/50">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal</div>
     </div>`;
+  if (!wide) C.view = "form";
 }
 
 // ── passcode gate ────────────────────────────────────────────────────────────
 function renderLogin(notice) {
+  C.view = "login";
   renderShell(`
     <div class="ff-card">
       <div class="ff-h1 mb-1">Crew sign in</div>
-      <div class="ff-muted mb-4" style="font-size:14px">Enter your crew code to open the field forms.</div>
+      <div class="ff-muted mb-4" style="font-size:14px">Enter your crew code to open your jobs and forms.</div>
       ${notice ? `<div class="ff-err mb-3">${escapeHtml(notice)}</div>` : ""}
       <form id="ffLoginForm">
         <input id="ffCode" class="ff-code-input mb-3" type="password" inputmode="numeric" autocomplete="one-time-code"
                pattern="[0-9]{4,6}" maxlength="6" placeholder="••••" aria-label="Crew code" />
-        <button class="ff-btn" type="submit" id="ffLoginBtn">Open forms</button>
+        <button class="ff-btn" type="submit" id="ffLoginBtn">Open my jobs</button>
         <div id="ffLoginMsg" class="mt-3" style="min-height:22px"></div>
       </form>
       <div class="ff-hint mt-2" style="text-align:center">4-6 digits. Ask the OPI office if you don't have a code.</div>
@@ -271,16 +247,17 @@ function renderLogin(notice) {
     try {
       const d = await crewApi("/crew-auth/login", { method: "POST", body: JSON.stringify({ code }) });
       setSession({ token: d.token, crew: d.crew, role: d.role, label: d.label });
-      renderHome();
+      C.checked = true; C.dash = null;
+      go("#/field");
     } catch (err) {
-      btn.disabled = false; btn.textContent = "Open forms";
+      btn.disabled = false; btn.textContent = "Open my jobs";
       msg.innerHTML = `<div class="ff-err">${err.status === 401 ? "That code didn't work. Check it and try again." : "Couldn't sign in: " + escapeHtml(err.message || String(err))}</div>`;
       input.select?.();
     }
   };
 }
 
-// ── home: session banner + project picker ────────────────────────────────────
+// ── session banner (form screens) ────────────────────────────────────────────
 function sessionBanner() {
   if (isPmView()) {
     // Persistent PM-view banner (replaces the crew session banner).
@@ -312,17 +289,11 @@ function bindSwitch() {
   });
 }
 
-// ── assigned-project list (server-scoped, the authoritative home) ───────────
 function fmtDate(iso) {
   if (!iso) return null;
   const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number);
   if (!y || !m || !d) return null;
   return `${m}/${d}/${String(y).slice(2)}`;
-}
-function fmtRange(a, b) {
-  const s = fmtDate(a), e = fmtDate(b);
-  if (s && e) return `${s} – ${e}`;
-  return s || e || "Dates TBD";
 }
 function fmtSize(bytes) {
   const n = Number(bytes || 0);
@@ -331,218 +302,182 @@ function fmtSize(bytes) {
   return `${n} B`;
 }
 
-async function loadMyProjects(force) {
-  if (_state.projects && !force) return _state.projects;
-  const d = await crewApi("/crew-portal/my-projects");
-  _state.projects = d;
+// ── data ─────────────────────────────────────────────────────────────────────
+async function loadDash(fresh = false) {
+  if (!fresh && C.dash && Date.now() - C.at < 60000) return C.dash;
+  const d = await crewApi("/crew-portal/dashboard");
+  C.dash = d; C.at = Date.now();
   return d;
 }
+async function loadTemplates(qboId, fresh = false) {
+  const hit = C.tpl[qboId];
+  if (!fresh && hit && Date.now() - hit.at < 30000) return hit.data;
+  const data = await portalApi(`/forms/templates?project_qbo_id=${encodeURIComponent(qboId)}`);
+  C.tpl[qboId] = { data, at: Date.now() };
+  return data;
+}
+/** After a submission: forget what changed so the next screen is fresh. */
+function invalidate(qboId) { C.at = 0; delete C.tpl[qboId]; delete C.job?.[qboId]; }
 
-/** Find a project row + its bucket in the cached my-projects payload. */
-function findProjectMeta(qboId) {
-  const d = _state.projects;
-  if (!d) return null;
-  for (const bucket of ["active", "upcoming", "past"]) {
-    const row = (d[bucket] || []).find((r) => String(r.qbo_id) === String(qboId));
-    if (row) return { row, bucket };
+// ── dashboard (#/field) ──────────────────────────────────────────────────────
+const dst = { kf: null };   // the tile filter on the timeline
+
+async function renderHome() {
+  if (!C.dash) renderShell(`<div class="card crx-c"><p class="crx-sub">Loading your jobs…</p></div>`, true);
+  let D;
+  try { D = await loadDash(); }
+  catch (e) {
+    if (handleAuthError(e)) return;
+    renderShell(`<div class="crx-top"><div class="crx-hello"><h1>Your jobs</h1></div><div class="crx-tools"><button type="button" class="crx-dk" id="ffSwitch">Switch code</button></div></div>
+      <div class="card crx-c"><div class="ff-err">Couldn't load your jobs — check your connection. ${escapeHtml(e.message || String(e))}</div>
+      <button type="button" class="crx-btn mt-3" id="crxRetry">Try again</button></div>`, true);
+    bindSwitch();
+    document.getElementById("crxRetry")?.addEventListener("click", () => renderHome());
+    return;
   }
-  return null;
+  if (new URLSearchParams(location.hash.split("?")[1] || "").get("p") || !location.hash.startsWith("#/field")) return;   // moved on
+  swap("dash", () => { renderShell(dashHtml(D, dst), true); wireDash(D); });
 }
 
-function projCardHtml(r, past) {
-  const badge = past ? ` <span class="ff-badge">completed</span>` : "";
-  const pmBit = r.pm_names ? ` · PM: ${escapeHtml(r.pm_names)}` : "";
-  return `
-    <button type="button" class="ff-row mb-2${past ? " ff-past" : ""}" data-proj="${escapeHtml(r.qbo_id)}">
-      <div style="min-width:0;flex:1">
-        <div class="ff-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.name)}</div>
-        <div class="ff-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${badge ? badge.trim() + " " : ""}${escapeHtml(r.customer || "")}</div>
-        <div class="ff-hint">${escapeHtml(fmtRange(r.start_date, r.end_date))}${pmBit}</div>
-      </div>
-      <span style="color:rgba(0,0,0,.3);font-size:20px">›</span>
-    </button>`;
-}
-
-async function renderHome(err) {
-  renderShell(`<div class="ff-card" style="text-align:center"><div class="ff-muted" style="padding:18px 0">Loading your projects…</div></div>`);
-  let data = null, loadErr = null;
-  try {
-    data = await loadMyProjects(true);
-  } catch (e) {
-    if (e.status === 401) { clearSession(); return renderLogin("Your session expired — enter your code again."); }
-    loadErr = e;                        // transient: fall back to the manual picker
-    data = _state.projects;             // any earlier successful load
-  }
-
-  const section = (title, list, past) => {
-    if (!list || !list.length) return "";
-    return `<div class="ff-sechead">${escapeHtml(title)}</div>${list.map((r) => projCardHtml(r, past)).join("")}`;
-  };
-  const lists = data
-    ? section("Active", data.active) + section("Upcoming", data.upcoming) + section("Past", data.past, true)
-    : "";
-  const none = data && !data.active?.length && !data.upcoming?.length && !data.past?.length
-    ? `<div class="ff-note mb-2">No projects are assigned to your crew yet — check with your OPI PM.</div>`
-    : "";
-
-  // Secondary fallback only — the list above is authoritative.
-  const recents = getRecents();
-  const recentRows = recents.map((r) => `
-    <button type="button" class="ff-row mb-2" data-proj="${escapeHtml(r.qbo_id)}">
-      <div style="min-width:0;flex:1">
-        <div class="ff-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.name)}</div>
-        <div class="ff-hint">Project #${escapeHtml(r.qbo_id)}</div>
-      </div>
-      <span style="color:rgba(0,0,0,.3);font-size:20px">›</span>
-    </button>`).join("");
-
-  renderShell(`
-    ${sessionBanner()}
-    <div class="ff-card">
-      <div class="ff-h1 mb-1">Your projects</div>
-      <div class="ff-muted mb-4" style="font-size:14px">Pick the project you're working on.</div>
-      ${err ? `<div class="ff-err mb-3">${escapeHtml(err)}</div>` : ""}
-      ${loadErr ? `<div class="ff-err mb-3">Couldn't load your project list — check your connection. ${escapeHtml(loadErr.message || String(loadErr))}</div>` : ""}
-      ${none}
-      ${lists}
-      <details class="mt-3">
-        <summary class="ff-hint" style="font-weight:700;cursor:pointer">Having trouble? Enter a project #</summary>
-        <div class="mt-2">
-          ${recentRows}
-          <form id="ffAddForm" style="display:flex;gap:8px">
-            <input id="ffProjId" class="ff-input" inputmode="numeric" placeholder="Project # from your PM" style="flex:1" />
-            <button class="ff-btn" type="submit" style="width:auto;flex:none;padding-left:20px;padding-right:20px">Open</button>
-          </form>
-        </div>
-      </details>
-    </div>`);
-
+function wireDash(D) {
   bindSwitch();
-  document.querySelectorAll("[data-proj]").forEach((b) =>
-    b.addEventListener("click", () => openProject(b.getAttribute("data-proj"))));
-  document.getElementById("ffAddForm").onsubmit = (e) => {
-    e.preventDefault();
-    const v = (document.getElementById("ffProjId").value || "").trim();
-    if (v) openProject(v);
-  };
+  const root = document.getElementById("crx");
+  if (!root) return;
+  document.getElementById("crxRefresh")?.addEventListener("click", async (e) => {
+    e.currentTarget.disabled = true;
+    try { await loadDash(true); } catch (_) { /* keep the old view */ }
+    renderShell(dashHtml(C.dash || D, dst), true); wireDash(C.dash || D);
+  });
+  root.addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-fill],[data-job],[data-k],[data-offer]");
+    if (!t || !root.contains(t)) return;
+    if (t.dataset.fill) { const [jid, code, row] = t.dataset.fill.split("|"); return openForm(jid, code, row, "dash"); }
+    if (t.dataset.job) return go(`#/field?p=${encodeURIComponent(t.dataset.job)}`);
+    if (t.dataset.offer) return answerOffer(t, D);
+    if (t.dataset.k) {
+      const k = t.dataset.k;
+      if (k === "onsite" || k === "soon") {
+        dst.kf = dst.kf === k ? null : k;
+        renderShell(dashHtml(D, dst), true); wireDash(D);
+        document.getElementById("crxTl")?.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "nearest" });
+      } else {
+        document.getElementById(k === "forms" ? "crxToday" : "crxPay")?.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "start" });
+      }
+    }
+  });
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.classList?.contains("crx-tr")) go(`#/field?p=${encodeURIComponent(e.target.dataset.job)}`);
+  });
 }
 
-// ── project view: form cards ─────────────────────────────────────────────────
-async function openProject(qboId) {
-  renderShell(`<div class="ff-card" style="text-align:center"><div class="ff-muted" style="padding:18px 0">Loading project…</div></div>`);
-  // Header meta + the past/read-only flag come from the assigned-project
-  // list; load it quietly if a deep link skipped home (best effort — the
-  // server enforces scope regardless).
-  if (!_state.projects && !isPmView()) {   // my-projects stays crew-only
-    try { await loadMyProjects(); } catch (e) {
-      if (handleAuthError(e)) return;
-    }
+async function answerOffer(btn, D) {
+  const o = (D.offers || []).find((x) => String(x.id) === btn.dataset.offer);
+  if (!o) return;
+  const accept = btn.dataset.ans === "accepted";
+  let note = null;
+  if (accept) {
+    if (!confirm(`Accept the job ${o.job || ""} for $${Math.round(o.amount).toLocaleString("en-US")}?\nThe office confirms it, then puts your crew on the job's schedule.`)) return;
+  } else {
+    note = prompt(`Decline ${o.job || "this job"}? You can add a reason for the office (optional):`, "");
+    if (note === null) return;
   }
-  let data;
+  btn.closest(".crx-of")?.querySelectorAll("button").forEach((b) => { b.disabled = true; });
   try {
-    data = await portalApi(`/forms/templates?project_qbo_id=${encodeURIComponent(qboId)}`);
+    await crewApi(`/crew-portal/offers/${o.id}/respond`, { method: "POST", body: JSON.stringify({ status: btn.dataset.ans, note: note || null }) });
+    C.at = 0;
+    const D2 = await loadDash(true);
+    renderShell(dashHtml(D2, dst), true); wireDash(D2);
   } catch (e) {
     if (handleAuthError(e)) return;
-    if (isPmView()) {
-      renderShell(`${sessionBanner()}<div class="ff-card"><div class="ff-err">Couldn't load project #${escapeHtml(String(qboId))}: ${escapeHtml(e.message || String(e))}</div></div>`);
-      return;
-    }
-    if (e.status === 403) return renderHome("This project isn't assigned to your crew — check with your PM.");
-    return renderHome(e.status === 404
-      ? `Project #${qboId} wasn't found. Double-check the number with your PM.`
-      : `Couldn't load that project: ${e.message || e}`);
+    btn.closest(".crx-of")?.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    alert(`Couldn't send your answer: ${e.message || e}`);
   }
-  if (!isPmView()) rememberProject(data.project);
-  else _state.pmProjectId = String(data.project?.qbo_id || qboId);
-  renderProject(data);
 }
 
-function renderProject(data) {
-  const proj = data.project;
-  const meta = findProjectMeta(proj.qbo_id);
-  const past = meta?.bucket === "past";
-  const row = meta?.row || {};
-  const card = (t) => {
-    const secs = (t.definition?.sections || []);
-    const enabled = secs.filter((s) => s.enabled);
-    const toggled = secs.filter((s) => (s.toggle || "always") !== "always");
-    const chips = toggled.length
-      ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${toggled.map((s) =>
-          `<span class="ff-chip ${s.enabled ? "ff-chip-on" : "ff-chip-off"}">${escapeHtml(TOGGLE_LABEL[s.toggle] || s.title)}${s.enabled ? "" : " off"}</span>`).join("")}</div>`
-      : "";
-    const draft = past ? null : loadDraft(proj.qbo_id, t.code);
-    const notRequired = t.required === false;
-    const cadenceBit = t.cadence ? `${escapeHtml(CADENCE_SHORT[t.cadence] || t.cadence)} · ` : "";
-    const hint = past
-      ? `<span style="color:rgba(0,0,0,.5);font-weight:700">${Number(t.submissions_count || 0)} submitted · view only</span>`
-      : statusHintHtml(t);
-    return `
-      <button type="button" class="ff-row mb-2" data-form="${escapeHtml(t.code)}" ${notRequired ? `style="opacity:.55"` : ""}>
-        <div style="min-width:0;flex:1">
-          <div class="ff-label">${escapeHtml(FORM_SHORT[t.code] || t.title)}</div>
-          <div class="ff-hint">${cadenceBit}${hint}${draft ? ` · <span style="color:#b45309;font-weight:800">draft saved</span>` : ""}</div>
-          ${chips}
-        </div>
-        <span style="color:rgba(0,0,0,.3);font-size:20px">›</span>
-      </button>`;
-  };
-
-  // Not-required forms stay openable but sit de-emphasized at the bottom.
-  const tpls = data.templates || [];
-  const requiredCards = tpls.filter((t) => t.required !== false).map(card).join("");
-  const optionalTpls = tpls.filter((t) => t.required === false);
-  const optionalCards = optionalTpls.length
-    ? `<div class="ff-hint mt-3 mb-2" style="font-weight:700">Not required for this project</div>
-       ${optionalTpls.map(card).join("")}`
-    : "";
-  const cards = requiredCards + optionalCards;
-
-  const dates = fmtRange(row.start_date || proj.start_date, row.end_date || proj.end_date);
-  const pmBit = row.pm_names ? ` · PM: ${escapeHtml(row.pm_names)}` : "";
-  const banner = past ? `<div class="ff-banner mb-3">Project completed — view only</div>` : "";
-
-  const backBtn = isPmView()
-    ? `<button type="button" id="ffBackHome" class="ff-btn2 mb-3">← PM Portal</button>`
-    : `<button type="button" id="ffBackHome" class="ff-btn2 mb-3">← All projects</button>`;
-
-  renderShell(`
-    ${sessionBanner()}
-    ${backBtn}
-    <div class="ff-card">
-      ${banner}
-      <div class="ff-h1">${escapeHtml(proj.name || "Project")}</div>
-      ${row.customer ? `<div class="ff-hint">${escapeHtml(row.customer)}</div>` : ""}
-      <div class="ff-hint mb-4">${escapeHtml(dates)}${pmBit} · Project #${escapeHtml(String(proj.qbo_id))}</div>
-      ${cards || `<div class="ff-note">No forms are available right now.</div>`}
-    </div>
-    <div class="ff-card mt-3">
-      <div class="ff-h1" style="font-size:17px">Documents</div>
-      <div class="ff-hint mb-2">Shared by your PM for this project.</div>
-      <div id="ffDocs"><div class="ff-muted" style="font-size:13px;padding:6px 0">Loading documents…</div></div>
-    </div>
-    <div class="ff-card mt-3">
-      <div class="ff-h1" style="font-size:17px">Receipts</div>
-      <div class="ff-hint mb-2">Job receipts — travel, materials, propane/fuel. Snap it as soon as you buy.</div>
-      <div id="ffReceipts"><div class="ff-muted" style="font-size:13px;padding:6px 0">Loading receipts…</div></div>
-      ${past ? "" : `<button type="button" id="ffRcAdd" class="ff-btn mt-3">＋ Add receipt</button>`}
-    </div>`);
-
-  bindSwitch();
-  document.getElementById("ffBackHome")?.addEventListener("click", () => {
-    if (isPmView()) {
-      location.hash = `#/pm/project/${encodeURIComponent(String(proj.qbo_id))}`;
-      return;
-    }
-    renderHome();
+// ── job view (#/field?p=<id>) ────────────────────────────────────────────────
+async function openProject(qboId) {
+  qboId = String(qboId);
+  const pm = isPmView();
+  if (C.view !== "job") renderShell(`<div class="card crx-c"><p class="crx-sub">Loading the job…</p></div>`, true);
+  let J, D = null;
+  try {
+    [J, D] = await Promise.all([
+      portalApi(`/crew-portal/job/${encodeURIComponent(qboId)}`),
+      pm ? null : loadDash().catch(() => C.dash),
+    ]);
+  } catch (e) {
+    if (handleAuthError(e)) return;
+    const msg = e.status === 403 ? "This job isn't assigned to your crew — check with your PM."
+      : e.status === 404 ? `Job #${qboId} wasn't found. Double-check with your PM.`
+      : `Couldn't load that job: ${e.message || e}`;
+    renderShell(`${pm ? sessionBanner() : `<a class="crx-back" href="#/field">← Dashboard</a>`}<div class="card crx-c" style="margin-top:12px"><div class="ff-err">${escapeHtml(msg)}</div></div>`, true);
+    return;
+  }
+  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("p");
+  if (want !== qboId) return;   // the user moved on
+  if (pm) _state.pmProjectId = String(J.id || qboId);
+  C.job = { ...(C.job || {}), [qboId]: J };
+  swap("job", () => {
+    const draft = (f) => !!loadDraft(J.id, f.code, f.row);
+    const banner = pm ? `<div class="crx-pmbar">${sessionBanner()}</div>` : "";
+    renderShell(banner + jobHtml(J, { rail: D ? railHtml(D, J.id) : null, draft }), true);
+    wireJob(J);
   });
-  document.querySelectorAll("[data-form]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const t = (data.templates || []).find((x) => x.code === b.getAttribute("data-form"));
-      if (t) renderForm(data, t, past);
-    }));
-  document.getElementById("ffRcAdd")?.addEventListener("click", () => renderReceiptForm(data));
-  loadCrewDocuments(proj.qbo_id);
-  loadCrewReceipts(proj.qbo_id);
+  window.scrollTo({ top: 0 });
+}
+
+function wireJob(J) {
+  bindSwitch();
+  const root = document.getElementById("crx");
+  if (!root) return;
+  root.addEventListener("click", (e) => {
+    const f = e.target.closest("[data-fill]");
+    if (f) { const [jid, code, row] = f.dataset.fill.split("|"); openForm(jid, code, row, "job"); return; }
+    const er = e.target.closest("[data-earlier]");
+    if (er) { er.closest(".crx-cal")?.classList.add("all"); er.remove(); return; }
+    const d = e.target.closest(".crx-grid [data-tip]");
+    if (d) {
+      root.querySelectorAll(".crx-d.sel").forEach((x) => x.classList.remove("sel"));
+      d.classList.add("sel");
+      const note = d.closest(".crx-cal")?.parentElement?.querySelector(".crx-calnote");
+      if (note) note.textContent = d.dataset.tip;
+    }
+  });
+  document.getElementById("ffRcAdd")?.addEventListener("click", () => renderReceiptForm({ project: { qbo_id: J.id, name: J.name } }));
+  document.getElementById("crxRail")?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  loadCrewDocuments(J.id);
+  loadCrewReceipts(J.id);
+}
+
+/** The form screen's back button: where it goes (see backTo). */
+function backLabel(proj) {
+  return !isPmView() && _state.from === "dash" ? "Dashboard" : (proj.name || "Project");
+}
+/** Back to wherever a form was opened from (the dashboard or the job). */
+function backTo(qboId) {
+  if (isPmView() || _state.from !== "dash") return openProject(qboId);
+  return renderHome();
+}
+
+/** Fill (or view) one form: fetch the job's templates, open the renderer. */
+async function openForm(qboId, code, row, from) {
+  _state.from = from;
+  let data;
+  try { data = await loadTemplates(qboId); }
+  catch (e) {
+    if (handleAuthError(e)) return;
+    alert(`Couldn't open the form: ${e.message || e}`);
+    return;
+  }
+  const tpl = (data.templates || []).find((x) => x.code === code);
+  if (!tpl) { alert("That form isn't available on this job any more."); return; }
+  const J = C.job?.[qboId];
+  const dj = C.dash?.jobs?.find((j) => j.id === qboId);
+  const readOnly = J ? J.read_only : dj ? false : !!(C.dash?.past || []).find((p) => p.id === qboId);
+  const f = (J?.forms || dj?.forms || []).find((x) => x.code === code && String(x.row ?? "") === String(row ?? ""));
+  const rowN = row !== undefined && row !== "" ? Number(row) : null;
+  window.scrollTo({ top: 0 });
+  renderForm(data, tpl, readOnly, { row: rowN, line: f?.line || null });
 }
 
 // ── Crew Documents (the "10 Crew Documents" folder, read-only) ──────────────
@@ -700,7 +635,7 @@ function renderReceiptForm(data) {
     </div>`);
 
   bindSwitch();
-  document.getElementById("ffBackProj")?.addEventListener("click", () => renderProject(data));
+  document.getElementById("ffBackProj")?.addEventListener("click", () => openProject(qbo));
 
   // Receipt file: camera capture, file picker, or drag & drop — one slot.
   let pickedFile = null;
@@ -812,10 +747,14 @@ function renderReceiptSuccess(data, res) {
 // The section/question rendering + branch logic live in the SHARED renderer
 // (utils/form-render.js) — the same module the PM's form preview uses, so the
 // preview always matches what the crew sees here.
-function renderForm(data, tpl, readOnly) {
+function renderForm(data, tpl, readOnly, opts = {}) {
   const proj = data.project;
   const qbo = String(proj.qbo_id);
   const code = tpl.code;
+  // Daily Update: one per crew LINE per day (forms/daily.py). The line picked on
+  // the dashboard/job travels as crew_row_id; drafts are kept per line too.
+  const row = code === "daily_update" && opts.row != null && !Number.isNaN(opts.row) ? opts.row : null;
+  const lineBit = row != null && opts.line ? ` · ${escapeHtml(opts.line)}` : "";
 
   // Past (completed) project: the form renders view-only — inputs disabled,
   // no submit/upload, no drafts. (Submitted answers are NOT shown here; the
@@ -824,7 +763,7 @@ function renderForm(data, tpl, readOnly) {
     const ro = createFormRenderer(tpl, { answers: {}, preview: true });
     renderShell(`
       ${sessionBanner()}
-      <button type="button" id="ffBackProj" class="ff-btn2 mb-3">← ${escapeHtml(proj.name || "Project")}</button>
+      <button type="button" id="ffBackProj" class="ff-btn2 mb-3">← ${escapeHtml(backLabel(proj))}</button>
       <div class="ff-card">
         <div class="ff-banner mb-3">Project completed — view only</div>
         <div class="ff-h1">${escapeHtml(tpl.title)}</div>
@@ -832,7 +771,7 @@ function renderForm(data, tpl, readOnly) {
         <div class="ff-preview" id="ffRoBody">${ro.html() || `<div class="ff-note">This form has no sections.</div>`}</div>
       </div>`);
     bindSwitch();
-    document.getElementById("ffBackProj")?.addEventListener("click", () => renderProject(data));
+    document.getElementById("ffBackProj")?.addEventListener("click", () => backTo(qbo));
     const roHost = document.getElementById("ffRoBody");
     if (roHost) {
       ro.attach(roHost);   // yes/no stays tappable to explore branches
@@ -846,11 +785,11 @@ function renderForm(data, tpl, readOnly) {
     }
     return;
   }
-  const draft = loadDraft(qbo, code);
+  const draft = loadDraft(qbo, code, row);
   const answers = (draft && draft.answers) || {};
   const uploadsInFlight = new Set();
 
-  const persist = () => saveDraft(qbo, code, answers);
+  const persist = () => saveDraft(qbo, code, answers, row);
 
   const renderer = createFormRenderer(tpl, {
     answers,
@@ -877,13 +816,13 @@ function renderForm(data, tpl, readOnly) {
         : `Filling this in for an earlier day? Pick that day — otherwise leave today.`}${tpl.off_today ? " Today is an off day for this form." : ""}</div>
       <input type="date" id="ffReportDate" class="ff-input" value="${todayIso}" max="${todayIso}"
              ${notStarted ? "disabled" : (startIso ? `min="${escapeHtml(startIso)}"` : "")} />
-    </div>`;
+    </div>${code === "daily_update" && row == null ? `<div id="ffCrewPick"></div>` : ""}`;
 
   renderShell(`
     ${sessionBanner()}
-    <button type="button" id="ffBackProj" class="ff-btn2 mb-3">← ${escapeHtml(proj.name || "Project")}</button>
+    <button type="button" id="ffBackProj" class="ff-btn2 mb-3">← ${escapeHtml(backLabel(proj))}</button>
     <div class="ff-card">
-      <div class="ff-h1">${escapeHtml(tpl.title)}</div>
+      <div class="ff-h1">${escapeHtml(tpl.title)}${lineBit}</div>
       <div class="ff-hint">${escapeHtml(proj.name || "")} · answers save on this phone until you submit</div>
       ${datePicker}
       <form id="ffForm">
@@ -894,7 +833,22 @@ function renderForm(data, tpl, readOnly) {
     </div>`);
 
   bindSwitch();
-  document.getElementById("ffBackProj")?.addEventListener("click", () => renderProject(data));
+  document.getElementById("ffBackProj")?.addEventListener("click", () => backTo(qbo));
+  // 12/6: a Daily Update is per crew line. Opened without a line (e.g. the PM
+  // filing for a crew), ask which crew when more than one works that day.
+  const crewPick = document.getElementById("ffCrewPick");
+  const loadCrews = async () => {
+    if (!crewPick) return;
+    const day = document.getElementById("ffReportDate")?.value || todayIso;
+    let d = null;
+    try { d = await portalApi(`/forms/day?project_qbo_id=${encodeURIComponent(qbo)}&day=${day}`); } catch (_) { d = null; }
+    const ls = (d && d.lines) || [];
+    crewPick.innerHTML = ls.length > 1 ? `<div class="ff-q" style="margin-top:14px"><div class="ff-label mb-1">Which crew is this for?</div>
+      <div class="ff-hint" style="margin-bottom:6px">${ls.length} crews work this day; each crew files its own Daily Update.</div>
+      <select id="ffCrewRow" class="ff-input"><option value="">Pick the crew…</option>${ls.map((l) => `<option value="${l.row}">${escapeHtml([l.company, l.lead, l.slot].filter(Boolean).join(" · "))}${l.daily && l.daily.length ? " (already filed)" : ""}</option>`).join("")}</select></div>` : "";
+  };
+  loadCrews();
+  document.getElementById("ffReportDate")?.addEventListener("change", loadCrews);
   const form = document.getElementById("ffForm");
 
   async function handleFiles(key, files) {
@@ -1040,6 +994,13 @@ function renderForm(data, tpl, readOnly) {
     const clean = {};
     for (const k of Object.keys(answers)) if (activeKeys.has(k)) clean[k] = answers[k];
 
+    const pickEl = document.getElementById("ffCrewRow");
+    const pickedRow = pickEl && pickEl.value ? Number(pickEl.value) : null;
+    if (pickEl && pickedRow == null) {
+      msg.innerHTML = `<div class="ff-err">Pick which crew this Daily Update is for.</div>`;
+      pickEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
     btn.disabled = true; btn.textContent = "Submitting…"; msg.innerHTML = "";
     const reportDate = document.getElementById("ffReportDate")?.value || null;
     if (reportDate && (reportDate > todayIso || (!notStarted && startIso && reportDate < startIso))) {
@@ -1052,9 +1013,11 @@ function renderForm(data, tpl, readOnly) {
       const res = await portalApi("/forms/submit", {
         method: "POST",
         body: JSON.stringify({ project_qbo_id: qbo, form_code: code, answers: clean,
+                               ...((row ?? pickedRow) != null ? { crew_row_id: row ?? pickedRow } : {}),
                                ...(reportDate && reportDate !== todayIso ? { report_date: reportDate } : {}) }),
       });
-      clearDraft(qbo, code);
+      clearDraft(qbo, code, row);
+      invalidate(qbo);
       renderSuccess(data, tpl, res);
     } catch (err) {
       btn.disabled = false; btn.textContent = `Submit ${FORM_SHORT[code] || "form"}`;
@@ -1078,13 +1041,14 @@ function renderSuccess(data, tpl, res) {
       ${flag}
       <div style="display:grid;gap:10px;margin-top:18px">
         <button type="button" id="ffDone1" class="ff-btn">Back to ${escapeHtml(data.project?.name || "project")}</button>
-        <button type="button" id="ffDone2" class="ff-btn2">${isPmView() ? "Back to PM Portal" : "All projects"}</button>
+        <button type="button" id="ffDone2" class="ff-btn2">${isPmView() ? "Back to PM Portal" : "Dashboard"}</button>
       </div>
     </div>`);
   bindSwitch();
-  document.getElementById("ffDone1")?.addEventListener("click", () => openProject(data.project.qbo_id));
+  const qid = String(data.project?.qbo_id || "");
+  document.getElementById("ffDone1")?.addEventListener("click", () => (isPmView() ? openProject(qid) : go(`#/field?p=${encodeURIComponent(qid)}`)));
   document.getElementById("ffDone2")?.addEventListener("click", () => {
-    if (isPmView()) { location.hash = `#/pm/project/${encodeURIComponent(String(data.project?.qbo_id || ""))}`; return; }
-    renderHome();
+    if (isPmView()) { location.hash = `#/pm/project/${encodeURIComponent(qid)}`; return; }
+    go("#/field");
   });
 }

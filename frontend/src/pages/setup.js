@@ -67,6 +67,7 @@ export async function setupPage(routeFn) {
     noqbo: ["Not in QuickBooks", (j) => stepOf(j, "qbo_project").state !== "done"],
     firstinv: ["First invoice to send", (j) => stepOf(j, "first_invoice").state === "todo"],
     soon: ["Starting soon with gaps", (j) => j.flags.some((f) => f.text.startsWith("Starts in"))],
+    approve: ["Crew offers to approve", (j) => (j.offers_to_approve || 0) > 0],
     offers: ["Crew offers waiting", (j) => (j.offers_waiting || 0) > 0],
     jsdiff: ["Job Schedule differs", (j) => (j.job_schedule_differs || 0) > 0],
     crewdiff: ["Crew paid differs", (j) => (j.crew_paid_differs || 0) > 0],
@@ -182,6 +183,7 @@ export async function setupPage(routeFn) {
       ${tile("noqbo", "Won, project still to create", true)}
       ${tile("firstinv", "In QuickBooks, nothing invoiced")}
       ${tile("soon", "Within 14 days, no PM, crew or dates", true)}
+      ${tile("approve", "The crew accepted in the crew portal: approve it", true)}
       ${tile("offers", "Sent, no answer yet")}
       ${tile("jsdiff", "The sheet says other dates or crews", true)}
       ${tile("crewdiff", "QuickBooks paid a crew the app or sheet doesn't show", true)}

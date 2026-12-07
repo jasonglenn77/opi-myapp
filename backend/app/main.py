@@ -57,11 +57,13 @@ from app.phases.routes import router as phases_router
 from app.packages.routes import router as packages_router
 from app.pm.routes import router as pm_router
 from app.pm.contacts import router as pm_contacts_router
+from app.pm.flags import router as pm_flags_router
 from app.pm.lifecycle import router as pm_lifecycle_router
 from app.pm.dashboard import router as pm_dashboard_router
 from app.pm.workdays import router as pm_workdays_router
 from app.crewauth.routes import router as crewauth_router
 from app.forms.routes import router as forms_router
+from app.forms.daily import router as forms_day_router
 from app.crewportal.routes import router as crewportal_router
 from app.receipts.routes import router as receipts_router
 from app.gsync.routes import router as review_router
@@ -86,6 +88,7 @@ from app.coregister.routes import router as coregister_router
 from app.sandbox.routes import router as sandbox_router
 from app.website.routes import router as website_router
 from app.schedule2.routes import router as schedule2_router
+from app.estimating.routes import router as estimating_router
 
 app = FastAPI()
 
@@ -124,11 +127,13 @@ app.include_router(phases_router)
 app.include_router(packages_router)
 app.include_router(pm_router)
 app.include_router(pm_contacts_router)
+app.include_router(pm_flags_router)
 app.include_router(pm_lifecycle_router)
 app.include_router(pm_dashboard_router)
 app.include_router(pm_workdays_router)
 app.include_router(crewauth_router)
 app.include_router(forms_router)
+app.include_router(forms_day_router)
 app.include_router(crewportal_router)
 app.include_router(receipts_router)
 app.include_router(review_router)
@@ -154,6 +159,7 @@ app.include_router(coregister_router)
 app.include_router(sandbox_router)
 app.include_router(website_router)
 app.include_router(schedule2_router)
+app.include_router(estimating_router)
 
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 

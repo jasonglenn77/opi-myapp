@@ -110,7 +110,8 @@ const scrollState = (el) => {
 };
 
 const addDaysIso = (iso, n) => { const t = new Date(`${String(iso).slice(0, 10)}T00:00:00`); t.setDate(t.getDate() + n); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
-const OFFER_CHIP = { accepted: ["Offer accepted", "bl-oc-ok"], sent: ["Offer sent", "bl-oc-sent"], declined: ["Declined", "bl-oc-bad"] };
+const OFFER_CHIP = { accepted: ["Offer accepted", "bl-oc-ok"], crew_accepted: ["Offer to approve", "bl-oc-warn"], sent: ["Offer sent", "bl-oc-sent"], declined: ["Declined", "bl-oc-bad"] };
+const VIA = { phone: "by phone", email: "by email", text: "by text", in_person: "in person", portal: "in the crew portal", other: "outside the app" };
 const offerChip = (o, a, short) => {
   if (o && OFFER_CHIP[o.status]) { const [t, c] = OFFER_CHIP[o.status]; return `<span class="bl-oc ${c}">${short ? t.replace("Offer ", "") : t}</span>`; }
   if (a && !a.crew_id) return `<span class="bl-oc bl-oc-quiet">${short ? "no crew" : "No crew yet"}</span>`;
@@ -612,7 +613,7 @@ function render(container, entityId, d) {
       ? `<div class="px-4 py-1 text-[11.5px] text-black/55 flex items-center gap-1.5 flex-wrap">First copied from the crew Payment Schedule in Google Drive${cs.source_modified ? ` (file updated ${escapeHtml(shortDate(cs.source_modified))})` : ""}. Edit it here: the sheet is read for reference only and never changes it (Data Review lists where they differ).
           ${cs.source_doc_id ? `<button type="button" data-srcdoc="${cs.source_doc_id}" data-srcname="${escapeHtml(cs.source_file_name || "Payment Schedule")}" class="src-doc-btn" title="Open the file this schedule was read from">${DOC_ICON} ${escapeHtml(cs.source_file_name || "Payment Schedule")}</button>` : ""}</div>`
       : cs.source ? `<div class="px-4 py-1 text-[11.5px] text-black/45">No crew payment schedule entered for this estimate: the estimate's labor split evenly across bi-weekly paydays.</div>` : "";
-    return `<details class="group/ce border-b border-black/[0.06]" data-okey="crew-est:${escapeHtml(String(a.qbo_id))}">
+    return `<details class="group/ce border-b border-black/[0.06]" data-okey="crew-est:${escapeHtml(String(a.qbo_id))}"${a.offer && a.offer.status === "crew_accepted" ? " open" : ""}>
       <summary class="flex items-center gap-2 px-4 py-2 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-black/[0.015] flex-wrap">
         <svg class="w-3 h-3 text-black/30 transition-transform group-open/ce:rotate-90 shrink-0" viewBox="0 0 20 20" fill="currentColor"><path d="M7 5l6 5-6 5z"/></svg>
         <span class="text-[12.5px] font-semibold text-ink-900">Estimate #${escapeHtml(a.doc || "—")}</span>
@@ -675,8 +676,11 @@ function render(container, entityId, d) {
     const btns = (more) => `<span class="ml-auto flex items-center gap-2.5 flex-wrap">${more}<button type="button" data-est-script="${escapeHtml(a.qbo_id)}" class="text-[11.5px] font-semibold text-blue-600 hover:underline">Offer email</button></span>`;
     const outside = `<button type="button" data-est-outside="${escapeHtml(a.qbo_id)}" class="text-[11.5px] font-semibold text-black/50 hover:underline" title="The offer went out by email, text or the Drive sheet: record when (and if it was accepted)">Sent outside the app</button>`;
     const proj = o && o.project_level ? ` <span class="text-black/45">(one offer for the whole project, before offers per estimate)</span>` : "";
-    if (o && o.status === "accepted") return `<div class="bl-offer bl-offer-ok"><b>✓ Offer accepted</b> ${escapeHtml(cn)} · ${money(o.labor_amount || lab)}${o.responded_at ? ` · ${shortDate(o.responded_at)}` : ""}${proj}${btns("")}</div>`;
-    if (o && o.status === "sent") return `<div class="bl-offer bl-offer-sent"><b>Offer sent</b> to ${escapeHtml(cn)}${o.sent_at ? ` ${shortDate(o.sent_at)}` : ""}, no answer yet${proj}${btns(`<button type="button" data-offer-accept="${o.id}" class="text-[11.5px] font-bold text-emerald-700 hover:underline">Record accepted</button><button type="button" data-offer-withdraw="${o.id}" class="text-[11.5px] font-semibold text-black/50 hover:underline">Withdraw</button>`)}</div>`;
+    const proof = o && o.proof_document_id ? ` · <button type="button" data-srcdoc="${o.proof_document_id}" data-srcname="${escapeHtml(o.proof_name || "")}" class="text-[11.5px] font-semibold text-blue-600 hover:underline" title="Open the email or receipt">📎 ${escapeHtml(o.proof_name || "Proof")}</button>` : "";
+    const noteLine = o && o.response_note ? `<span class="bl-offer-note">${escapeHtml(o.response_note)}</span>` : "";
+    if (o && o.status === "accepted") return `<div class="bl-offer bl-offer-ok"><b>✓ Offer accepted</b> ${escapeHtml(cn)} · ${money(o.labor_amount || lab)}${o.responded_at ? ` · ${shortDate(o.responded_at)}` : ""}${o.accepted_via ? ` ${escapeHtml(VIA[o.accepted_via] || "")}` : ""}${proof}${proj}${btns("")}${noteLine}</div>`;
+    if (o && o.status === "crew_accepted") return `<div class="bl-offer bl-offer-approve"><b>${escapeHtml(cn)} accepted in the crew portal</b>${o.responded_at ? ` ${shortDate(o.responded_at)}` : ""} · ${money(o.labor_amount || lab)}. Approve it to put the crew on this job.${proj}${btns(`<button type="button" data-offer-approve="${o.id}" class="text-[12px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg px-3 py-1">Approve</button><button type="button" data-offer-noapprove="${o.id}" class="text-[11.5px] font-semibold text-rose-700 hover:underline">Not approved…</button>`)}${noteLine}</div>`;
+    if (o && o.status === "sent") return `<div class="bl-offer bl-offer-sent"><b>Offer sent</b> to ${escapeHtml(cn)}${o.sent_at ? ` ${shortDate(o.sent_at)}` : ""}, no answer yet${proj}${btns(`<button type="button" data-offer-accept="${o.id}" class="text-[11.5px] font-bold text-emerald-700 hover:underline" title="The crew accepted by phone, email or text: record it with a note and the email">Record accepted…</button><button type="button" data-offer-withdraw="${o.id}" class="text-[11.5px] font-semibold text-black/50 hover:underline">Withdraw</button>`)}</div>`;
     if (!a.crew_id) return `<div class="bl-offer bl-offer-none">Pick the crew company for this estimate (Assignment) to send its offer.</div>`;
     if (!(a.crew_installments || []).length) return `<div class="bl-offer bl-offer-none">Offer: build this payment schedule first (it goes out with the offer).</div>`;
     return `<div class="bl-offer bl-offer-none">${o && o.status === "declined" ? `<b>${escapeHtml(cn)} declined.</b> ` : "<b>Offer not sent</b> "}${escapeHtml(cn)} · ${money(lab)}${btns(`${outside}<button type="button" data-est-send="${escapeHtml(a.qbo_id)}" class="text-[12px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg px-3 py-1">Send offer…</button>`)}</div>`;
@@ -1013,13 +1017,73 @@ function render(container, entityId, d) {
     // record a sent offer as accepted (office-side)
     const oAccept = e.target.closest("[data-offer-accept]");
     if (oAccept) {
-      oAccept.disabled = true;
+      // 12/6 (owner): the crew accepted outside the portal (phone, email, text):
+      // record how, when, a note, and attach the email as proof.
+      const line = oAccept.closest(".bl-offer");
+      if (!line || line.nextElementSibling?.matches("[data-accept-form]")) return;
+      const oid = oAccept.getAttribute("data-offer-accept");
+      const t0 = new Date(), iso0 = `${t0.getFullYear()}-${String(t0.getMonth() + 1).padStart(2, "0")}-${String(t0.getDate()).padStart(2, "0")}`;
+      const f = document.createElement("form");
+      f.setAttribute("data-accept-form", "");
+      f.className = "bl-outside";
+      f.innerHTML = `<b class="text-[12px]">Crew accepted outside the portal</b>
+        <label>How <select name="via" class="input text-xs py-1"><option value="phone">Phone call</option><option value="email">Email</option><option value="text">Text</option><option value="in_person">In person</option><option value="other">Other</option></select></label>
+        <label>When <input name="when" type="text" value="${mdy(iso0)}" placeholder="mm/dd/yy" class="input text-xs py-1 w-[6rem]"></label>
+        <label class="bl-outside-note">Note <input name="note" type="text" placeholder="e.g. Ruben accepted on a call with Ashley" class="input text-xs py-1 w-full"></label>
+        <label class="bl-outside-file">Email or receipt <input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.heic,.eml,.msg,.doc,.docx,.txt" class="text-xs"></label>
+        <button type="submit" class="bl-sum-btn">Record accepted</button><button type="button" data-accept-cancel class="text-[11.5px] text-black/50 hover:underline">Cancel</button>`;
+      line.after(f);
+      f.querySelector("[data-accept-cancel]").addEventListener("click", () => f.remove());
+      f.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(f), btn = f.querySelector("[type=submit]");
+        let when;
+        try { when = parseDateInput(fd.get("when")); } catch (err) { panelNote(container, err.message); return; }
+        btn.disabled = true;
+        try {
+          let proof = null;
+          const file = fd.get("file");
+          if (file && file.size) {
+            const up = new FormData(); up.append("file", file);
+            const u = await api(`/documents/project/${encodeURIComponent(entityId)}?folder=7_notes`, { method: "POST", body: up });
+            proof = u && u.id ? u.id : null;
+          }
+          const r = await api(`/offers/${oid}/respond`, { method: "POST", body: JSON.stringify({ status: "accepted", via: fd.get("via"), accepted_date: when, note: String(fd.get("note") || "").trim() || null, proof_document_id: proof }) });
+          assignToast(r);
+          await reload();
+        } catch (err) { btn.disabled = false; panelNote(container, "Couldn't record it: " + (err?.message || "error")); }
+      });
+      return;
+    }
+    const oApprove = e.target.closest("[data-offer-approve]");
+    if (oApprove) {
+      oApprove.disabled = true;
       try {
-        const r = await api(`/offers/${oAccept.getAttribute("data-offer-accept")}/respond`, { method: "POST", body: JSON.stringify({ status: "accepted" }) });
-        assignToast(r); // #4 glue: "Crew assigned to the project schedule ✓" / "Already on the schedule"
+        const r = await api(`/offers/${oApprove.getAttribute("data-offer-approve")}/approve`, { method: "POST", body: JSON.stringify({}) });
+        assignToast(r);
         await reload();
-      }
-      catch (err) { oAccept.disabled = false; panelNote(container, "Failed: " + (err?.message || "error")); }
+      } catch (err) { oApprove.disabled = false; panelNote(container, "Couldn't approve: " + (err?.message || "error")); }
+      return;
+    }
+    const oNo = e.target.closest("[data-offer-noapprove]");
+    if (oNo) {
+      const line = oNo.closest(".bl-offer");
+      if (!line || line.nextElementSibling?.matches("[data-noapprove-form]")) return;
+      const f = document.createElement("form");
+      f.setAttribute("data-noapprove-form", "");
+      f.className = "bl-outside";
+      f.innerHTML = `<b class="text-[12px]">Not approved: the offer is withdrawn</b>
+        <label class="bl-outside-note">Why <input name="note" type="text" required placeholder="e.g. Dates moved; sending a new offer" class="input text-xs py-1 w-full"></label>
+        <button type="submit" class="bl-sum-btn">Withdraw the offer</button><button type="button" data-no-cancel class="text-[11.5px] text-black/50 hover:underline">Cancel</button>`;
+      line.after(f);
+      f.querySelector("[data-no-cancel]").addEventListener("click", () => f.remove());
+      f.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          await api(`/offers/${oNo.getAttribute("data-offer-noapprove")}/not-approved`, { method: "POST", body: JSON.stringify({ note: new FormData(f).get("note") }) });
+          await reload();
+        } catch (err) { panelNote(container, "Couldn't save: " + (err?.message || "error")); }
+      });
       return;
     }
     const oWithdraw = e.target.closest("[data-offer-withdraw]");
@@ -1115,7 +1179,9 @@ function render(container, entityId, d) {
       f.innerHTML = `<b class="text-[12px]">Offer sent outside the app</b>
         <label>Sent <input name="sent" type="text" placeholder="mm/dd/yy" value="${mdy(iso)}" class="input text-xs py-1 w-[6rem]" required></label>
         <label>Accepted <input name="accepted" type="text" placeholder="mm/dd/yy (if it was)" class="input text-xs py-1 w-[8.5rem]"></label>
-        <label class="bl-outside-file">Signed offer <input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx,.xlsx,.eml,.msg" class="text-xs"></label>
+        <label>How <select name="via" class="input text-xs py-1"><option value="phone">Phone call</option><option value="email">Email</option><option value="text">Text</option><option value="in_person">In person</option><option value="other">Other</option></select></label>
+        <label class="bl-outside-note">Note <input name="note" type="text" placeholder="Optional" class="input text-xs py-1 w-full"></label>
+        <label class="bl-outside-file">Signed offer or email <input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx,.xlsx,.eml,.msg" class="text-xs"></label>
         <button type="submit" class="bl-sum-btn">Record it</button><button type="button" data-outside-cancel class="text-[11.5px] text-black/50 hover:underline">Cancel</button>`;
       line.after(f);
       f.querySelector("[data-outside-cancel]").addEventListener("click", () => f.remove());
@@ -1127,12 +1193,14 @@ function render(container, entityId, d) {
         catch (err) { panelNote(container, err.message); return; }
         if (!sent) { panelNote(container, "When was it sent?"); return; }
         try {
-          await api(`/offers/project/${encodeURIComponent(entityId)}/outside`, { method: "POST", body: JSON.stringify({ crew_id: Number(a.crew_id), labor_amount: Number(a.labor) || null, sent_date: sent, accepted_date: acc, estimate_qbo_id: a.qbo_id }) });
+          let proof = null;
           const file = fd.get("file");
           if (file && file.size) {
             const up = new FormData(); up.append("file", file);
-            await api(`/documents/project/${encodeURIComponent(entityId)}?folder=7_notes`, { method: "POST", body: up });
+            const u = await api(`/documents/project/${encodeURIComponent(entityId)}?folder=7_notes`, { method: "POST", body: up });
+            proof = u && u.id ? u.id : null;
           }
+          await api(`/offers/project/${encodeURIComponent(entityId)}/outside`, { method: "POST", body: JSON.stringify({ crew_id: Number(a.crew_id), labor_amount: Number(a.labor) || null, sent_date: sent, accepted_date: acc, estimate_qbo_id: a.qbo_id, via: fd.get("via"), note: String(fd.get("note") || "").trim() || null, proof_document_id: proof }) });
           panelNote(container, acc ? "Recorded: sent and accepted." : "Recorded as sent.");
           await reload();
         } catch (err) { panelNote(container, "Couldn't record it: " + (err?.message || "error")); }
