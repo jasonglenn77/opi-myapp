@@ -87,11 +87,16 @@ def status(_user=Depends(require_capability(CAP))):
 
 
 @router.get("/sessions")
-def list_sessions(limit: int = 30, _user=Depends(require_capability(CAP))):
+def list_sessions(limit: int = 30, estimate_id: Optional[int] = None, _user=Depends(require_capability(CAP))):
+    # estimate_id: the session for one quote (the old Estimate page's "Back to
+    # Estimating (new)" link, 2026-12-07)
     limit = max(1, min(int(limit or 30), 200))
+    where, params = "", {"n": limit}
+    if estimate_id:
+        where, params["e"] = " WHERE s.estimate_id = :e", int(estimate_id)
     with engine.connect() as conn:
-        rows = conn.execute(text(_SESSION_SELECT + " ORDER BY s.updated_at DESC, s.id DESC LIMIT :n"),
-                            {"n": limit}).mappings().all()
+        rows = conn.execute(text(_SESSION_SELECT + where + " ORDER BY s.updated_at DESC, s.id DESC LIMIT :n"),
+                            params).mappings().all()
     return {"sessions": [_session_row(r) for r in rows]}
 
 

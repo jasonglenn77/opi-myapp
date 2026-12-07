@@ -5,6 +5,8 @@
 import { api, getToken } from "../api.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C } from "../utils/ui.js";
+import { shareChip, handleShareClick } from "../utils/doc-share.js";
+import { openDocViewer } from "../utils/doc-viewer.js";
 
 const WHO = {
   pm: ["PM", "pm-chip-lane-pm"], crew: ["Crew", "pm-chip-lane-crew"],
@@ -67,15 +69,17 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
   container._pmlAc?.abort();
   const ac = container._pmlAc = new AbortController();
   container.innerHTML = `<div class="p-5 text-sm text-black/40">Loading the job's lifecycle…</div>`;
-  let d, ov = null, cl = null;
+  let d, ov = null, cl = null, docs = null;
   const q = encodeURIComponent(qboId);
   try {
     // The Job card (people, crews, travel, equipment, notes) and the crew-lead
     // prompt come from the endpoints the old Overview tab used; best-effort.
-    [d, ov, cl] = await Promise.all([
+    [d, ov, cl, docs] = await Promise.all([
       api(`/pm/project/${q}/lifecycle`),
       api(`/pm/project/${q}/job`).catch(() => null),
       api(`/pm/project/${q}/crew-leads`).catch(() => null),
+      // 12/7 (owner): the upload boxes list what's already in their folder
+      api(`/documents/project/${q}`).catch(() => null),
     ]);
   }
   catch (e) { container.innerHTML = `<div class="p-5 text-sm text-red-700">Couldn't load the lifecycle: ${esc(e?.message || String(e))}</div>`; return; }
@@ -117,6 +121,23 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
       <a class="text-[11px] underline text-black/60" href="#/setup?job=${encodeURIComponent(su.key)}">Open in Project Setup</a></div>`;
   };
 
+  // What's in an upload box's folder (12/7): name, a thumbnail for photos, the
+  // customer-portal switch, and a shortcut to the folder in Documents.
+  const isImg = (n) => /\.(png|jpe?g|gif|webp|heic|heif)$/i.test(String(n || ""));
+  const folderFiles = (f) => (docs && docs.files && docs.files[f]) || [];
+  const upFiles = (f, lab) => {
+    if (!docs) return "";
+    const fs = folderFiles(f), shown = fs.slice(0, 8);
+    return `<div class="pml-upf">
+      <div class="pml-upf-h"><span>${fs.length ? `${fs.length} file${fs.length === 1 ? "" : "s"} in ${esc(lab)}` : `Nothing in ${esc(lab)} yet`}</span>
+        ${switchTab ? `<button type="button" class="pml-upf-go" data-gofolder="${esc(f)}">Open the folder in Documents →</button>` : ""}</div>
+      ${shown.map((x) => `<div class="pml-upf-row">
+          <button type="button" class="pml-upf-th" data-docview="${x.id}" data-docname="${esc(x.filename || "")}" title="View ${esc(x.filename || "")}">${isImg(x.filename) && !x.link_only ? `<img data-upimg="${x.id}" alt="">` : `<span>${esc((String(x.filename || "").split(".").pop() || "file").slice(0, 4).toUpperCase())}</span>`}</button>
+          <button type="button" class="pml-upf-n" data-docview="${x.id}" data-docname="${esc(x.filename || "")}">${esc(x.filename || "(unnamed)")}<small>${x.created_at ? md(x.created_at) : ""}${x.uploaded_by ? ` · ${esc(x.uploaded_by)}` : ""}</small></button>
+          ${shareChip(x)}</div>`).join("")}
+      ${fs.length > shown.length ? `<div class="text-[11px] text-black/45">${fs.length - shown.length} more in the folder.</div>` : ""}</div>`;
+  };
+
   const stepRow = (s) => {
     const [l, c] = STATE_CHIP[s.state] || [s.state, C.quiet];
     const muted = ["done", "not_needed", "optional", "not_recorded"].includes(s.state);
@@ -131,7 +152,7 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
         ${s.note && s.ticked ? `<div class="text-[11px] text-black/55 mt-0.5">Note: ${esc(s.note)}</div>` : ""}
         ${s.key === "setup_ready" ? setupDetail() : ""}
         ${UPLOADS[s.key] ? UPLOADS[s.key].map(([f, lab]) => `<div class="pml-drop" data-upfolder="${f}" data-uplabel="${esc(lab)}">
-            <span>Drop ${esc(/^[A-Z][a-z]/.test(lab) ? lab[0].toLowerCase() + lab.slice(1) : lab)} here, or</span> <button type="button" class="pd-btn" data-pick-up="${f}">Choose files</button></div>`).join("") : ""}
+            <span>Drop ${esc(/^[A-Z][a-z]/.test(lab) ? lab[0].toLowerCase() + lab.slice(1) : lab)} here, or</span> <button type="button" class="pd-btn" data-pick-up="${f}">Choose files</button></div>${upFiles(f, lab)}`).join("") : ""}
       </div>
       <div class="pml-step-act">${actions(s)}</div>
     </div>`;
@@ -248,6 +269,12 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
     ${chgSec}
   </div>`;
 
+  // photo thumbnails in the upload boxes: a signed URL each, only for the few shown
+  container.querySelectorAll("[data-upimg]").forEach(async (img) => {
+    img.onerror = () => { img.replaceWith(Object.assign(document.createElement("span"), { textContent: "IMG" })); };
+    try { const r = await api(`/documents/file/${img.dataset.upimg}/url`); if (r.url) img.src = r.url; } catch (_) { /* name still shows */ }
+  });
+
   // Upload boxes on steps (12/6): files go to the job's Documents folder the
   // step reads, so the step ticks itself (the folder tree mirrors OPI's Drive).
   const upload = async (files, folder, label) => {
@@ -280,6 +307,9 @@ export async function mountPmLifecycle(container, qboId, switchTab, opts = {}) {
   container.addEventListener("click", async (e) => {
     const t = e.target.closest("button");
     if (!t || !container.contains(t)) return;
+    if (t.dataset.share) { await handleShareClick(e, (id) => Object.values(docs?.files || {}).flat().find((x) => String(x.id) === String(id))); return; }
+    if (t.dataset.docview) { openDocViewer({ id: Number(t.dataset.docview), filename: t.dataset.docname || "" }); return; }
+    if (t.dataset.gofolder) { switchTab && switchTab("documents", t.dataset.gofolder); return; }
     if (t.dataset.pickUp) {
       const z = t.closest("[data-upfolder]");
       const inp = document.createElement("input");
@@ -477,7 +507,7 @@ const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.get
 export async function mountPmSchedule(container, qboId, switchTab) {
   container.innerHTML = `<div class="p-5 text-sm text-black/40">Loading the work days…</div>`;
   let w;
-  try { w = await api(`/pm/project/${encodeURIComponent(qboId)}/workdays`); }
+  try { w = await api(`/pm/project/${encodeURIComponent(qboId)}/workdays`); w.forms = w.forms || {}; }
   catch (e) { container.innerHTML = `<div class="p-5 text-sm text-red-700">Couldn't load the work days: ${esc(e?.message || String(e))}</div>`; return; }
   const reload = () => mountPmSchedule(container, qboId, switchTab);
   // one click handler per container: each reload re-mounts, so drop the old one
@@ -529,9 +559,17 @@ export async function mountPmSchedule(container, qboId, switchTab) {
       const st = c ? c.state : (inRange ? "off" : "none");
       const [label, cls] = DAY_STATE[st] || ["", "wd-none"];
       const dd = new Date(`${d}T00:00:00`);
-      const tip = `${dd.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}: ${label}${c && c.reason ? ` (${(reasons.find((r) => r.key === c.reason) || {}).label || c.reason})` : ""}${c && c.added ? " · added by the PM" : ""}${c && c.removed ? " · taken off the plan" : ""}${c && c.outside ? " · outside the scheduled dates" : ""}${c && c.source === "daily_update" ? " · from the crew's Daily Update" : ""}`;
-      html += `<button type="button" class="wd-cell ${cls}${d === today ? " today" : ""}${c && c.outside ? " outside" : ""}" data-cell="${l.row}|${d}" title="${esc(tip)}" ${st === "none" ? "" : ""}>
-        <span class="wd-n">${dd.getDate() === 1 || d === start ? dd.toLocaleDateString([], { month: "short", day: "numeric" }) : dd.getDate()}</span>${st === "not_worked" ? '<span class="wd-x">×</span>' : st === "unconfirmed" ? '<span class="wd-x">?</span>' : ""}</button>`;
+      // 12/7 (owner): a badge for a note (its text on hover / focus) and one for
+      // the day's crew forms: all in, still due today, or missing.
+      const fm = (w.forms[String(l.row)] || {})[d];
+      const note = c && c.note ? String(c.note) : "";
+      const fstate = !fm ? "" : !fm.missing.length ? "in" : d === today ? "due" : "miss";
+      const ftext = !fm ? "" : fstate === "in" ? `Forms in: ${fm.filed.join(", ")}`
+        : `${fstate === "due" ? "Forms due today" : "Forms missing"}: ${fm.missing.join(", ")}${fm.filed.length ? ` (in: ${fm.filed.join(", ")})` : ""}`;
+      const head = `${dd.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}: ${label}${c && c.reason ? ` (${(reasons.find((r) => r.key === c.reason) || {}).label || c.reason})` : ""}${c && c.added ? " · added by the PM" : ""}${c && c.removed ? " · taken off the plan" : ""}${c && c.outside ? " · outside the scheduled dates" : ""}${c && c.source === "daily_update" ? " · from the crew's Daily Update" : ""}`;
+      const tip = [head, ftext, note && `Note: ${note}`].filter(Boolean).join(". ");
+      html += `<button type="button" class="wd-cell ${cls}${d === today ? " today" : ""}${c && c.outside ? " outside" : ""}" data-cell="${l.row}|${d}"${note || ftext ? "" : ` title="${esc(tip)}"`} aria-label="${esc(tip)}">
+        <span class="wd-n">${dd.getDate() === 1 || d === start ? dd.toLocaleDateString([], { month: "short", day: "numeric" }) : dd.getDate()}</span>${st === "not_worked" ? '<span class="wd-x">×</span>' : st === "unconfirmed" ? '<span class="wd-x">?</span>' : ""}${note ? '<span class="wd-note" aria-hidden="true">✎</span>' : ""}${fstate ? `<span class="wd-form ${fstate}" aria-hidden="true">${fstate === "in" ? "✓" : fstate === "due" ? "•" : "!"}</span>` : ""}${note || ftext ? `<span class="wd-pop" aria-hidden="true"><em>${esc(head)}</em>${ftext ? `<b class="${fstate}">${esc(ftext)}</b>` : ""}${note ? `<span>Note: ${esc(note)}</span>` : ""}</span>` : ""}</button>`;
     }
     const lt = l.totals || {};
     return `<div class="wd-crew">
@@ -562,7 +600,8 @@ export async function mountPmSchedule(container, qboId, switchTab) {
       : `<b>When the work days and the crew forms are both set,</b> confirm it here (it ticks both steps). <button type="button" class="pd-btn" data-goto="forms">Check the forms</button>`}
       ${w.setup_done_at ? "" : `<button type="button" class="btn-primary text-xs px-3 py-1.5 rounded-lg" data-setupdone>Work days and forms are set</button>`}</div>
     ${confirmHtml}
-    <div class="wd-legend">${["worked", "not_worked", "unconfirmed", "planned", "assumed", "off"].map((k) => `<span><i class="wd-cell ${DAY_STATE[k][1]}"></i>${k === "assumed" ? "Before tracking" : DAY_STATE[k][0]}</span>`).join("")}<span>Click a day to change it</span></div>
+    <div class="wd-legend">${["worked", "not_worked", "unconfirmed", "planned", "assumed", "off"].map((k) => `<span><i class="wd-cell ${DAY_STATE[k][1]}"></i>${k === "assumed" ? "Before tracking" : DAY_STATE[k][0]}</span>`).join("")}
+      <span><i class="wd-form in">✓</i>Forms in</span><span><i class="wd-form miss">!</i>Form missing</span><span><i class="wd-note">✎</i>Note (hover to read)</span><span>Click a day to change it</span></div>
     ${w.lines.length ? w.lines.map(grid).join("") : `<div class="text-sm text-black/50 py-4">No crews on dated schedule lines yet. The office assigns crews and dates in Project Setup.</div>`}
   </div>`;
 

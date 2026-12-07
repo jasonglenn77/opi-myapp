@@ -49,9 +49,14 @@ const chip = (t, k) => `<span class="pdb-st pdb-${k}">${esc(t)}</span>`;
 let D = null, loadedAt = 0, loading = null;
 let SD = null, sLoadedAt = 0, sLoading = null;
 let lastMode = null;
-let FL = [], FR = [];   // open flags / help requests on every job, and the reasons list
-const loadFlags = () => api("/pm/flags").then((d) => { FL = d.flags || []; FR = d.reasons || []; return FL; }).catch(() => FL);
+let FL = [], FR = [], PAST = {};   // open flags / help requests on every job, the reasons list, resolved counts per job
+const loadFlags = () => api("/pm/flags").then((d) => { FL = d.flags || []; FR = d.reasons || []; PAST = d.past || {}; return FL; }).catch(() => FL);
 const flagsOf = (id) => FL.filter((f) => f.entity_id === id);
+// 12/7 (owner): a job keeps the record that it had issues once they're resolved
+const pastOf = (id) => PAST[String(id)] || 0;
+const pastMark = (id) => { const n = pastOf(id); return n ? `<span class="pdb-past" title="${n} past issue${n === 1 ? "" : "s"}, all resolved: see Issues on this job"><svg width="9" height="10" viewBox="0 0 9 10" aria-hidden="true"><path d="M1.5 9.5V1h5.5l-1.3 2 1.3 2H1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>${n}<span class="sr-only"> past issue${n === 1 ? "" : "s"}</span></span>` : ""; };
+const HIST = {};   // job id -> resolved flags, newest first (working mode)
+const loadHist = (id) => api(`/pm/project/${encodeURIComponent(id)}/flags`).then((d) => { HIST[id] = (d.flags || []).filter((f) => f.resolved_at); return HIST[id]; }).catch(() => HIST[id] || []);
 const ago = (iso) => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 60 ? `${Math.max(1, m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 // v: "run" (jobs underway) or "setup" (new & in setup); sf: the setup view's tile, step and age filters
 const st = { pm: null, kf: null, q: "", v: "run", sf: { t: "new", s: null, a: null } };
@@ -203,7 +208,7 @@ function timeline() {
         return `<span class="bar${a < t0 ? " cl" : ""}${b > t1 ? " cr" : ""}" style="left:${l}%;width:${w}%;--hue:${c1};--hue2:${c2}" data-tip="${esc(tip)}">${w > 9 && !lab++ ? esc(m$(j.val)) : ""}<span class="bf"><i style="width:${pct(j.billed, j.val)}%"></i></span></span>`;
       }).join("");
       const pm = j.pms[0];
-      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${flagsOf(j.id).length ? `<span class="pdb-fl" title="${esc(flagsOf(j.id).map((f) => `${f.kind_label}: ${f.reason}`).join("; "))}">⚑</span>` : j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b><span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
+      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${flagsOf(j.id).length ? `<span class="pdb-fl" title="${esc(flagsOf(j.id).map((f) => `${f.kind_label}: ${f.reason}`).join("; "))}">⚑</span>` : j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b>${flagsOf(j.id).length ? "" : pastMark(j.id)}<span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
     }
   }
   if (!dated.length) h += `<div class="pdb-empty">No dated jobs for this filter.</div>`;
@@ -384,7 +389,7 @@ function railHtml(id) {
   for (const j of R) {
     if (j.g !== lg) { h += `<div class="pdb-rg">${G[j.g][0]}</div>`; lg = j.g; }
     const n = j.alerts.length + (j.next && j.next.state === "overdue" && j.next.who !== "office" ? 1 : 0);
-    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${flagsOf(j.id).length ? '<span class="pdb-fl">⚑</span> ' : ""}${esc(sn(j.name))}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
+    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${flagsOf(j.id).length ? '<span class="pdb-fl">⚑</span> ' : ""}${esc(sn(j.name))}${flagsOf(j.id).length ? "" : pastMark(j.id)}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
   }
   if (!R.length) h += `<div class="pdb-rg">No jobs in this filter</div>`;
   return h;
@@ -466,15 +471,24 @@ function sideHtml(j) {
       <a class="pd-btn" href="#/entity/${encodeURIComponent(j.id)}">Project record</a></div></div>`;
 }
 
+const when = (s) => s ? new Date(String(s).replace(" ", "T")).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 function flagBoxHtml(id) {
-  const F = flagsOf(id);
-  if (!F.length) return "";
-  return `<div class="pdb-flagbox">${F.map((f) => `<div class="pdb-flagrow" data-fid="${f.id}">
+  const F = flagsOf(id), H = HIST[id] || [];
+  const open = F.length ? `<div class="pdb-flagbox">${F.map((f) => `<div class="pdb-flagrow" data-fid="${f.id}">
       <div class="min-w-0"><div><span class="k ${f.kind}">${esc(f.kind_label)}</span> <b>${esc(f.reason)}</b></div>
         ${f.note ? `<div class="n">${esc(f.note)}</div>` : ""}
         <small>Raised by ${esc(f.raised_by || "someone")} · ${ago(f.raised_at)}</small></div>
       <div class="pdb-flagres"><input class="input text-sm" data-resnote="${f.id}" placeholder="What was done (optional)">
-        <button type="button" class="pd-btn" data-resolve="${f.id}">Resolve</button></div></div>`).join("")}</div>`;
+        <button type="button" class="pd-btn" data-resolve="${f.id}">Resolve</button></div></div>`).join("")}</div>` : "";
+  // 12/7 (owner): the resolved ones stay on the job as its issue history
+  const hist = H.length ? `<details class="card pdb-c pdb-hist"${H.length <= 3 ? " open" : ""}>
+      <summary><h2>Issues on this job</h2><span class="pdb-sub">${H.length} resolved${F.length ? `, ${F.length} open above` : ""}</span></summary>
+      <ol class="pdb-histl">${H.map((f) => `<li>
+        <div class="hd"><span class="k ${f.kind}">${esc(f.kind_label)}</span> <b>${esc(f.reason)}</b></div>
+        ${f.note ? `<div class="n">${esc(f.note)}</div>` : ""}
+        <div class="m">Raised ${esc(when(f.raised_at))} by ${esc(f.raised_by || "someone")}</div>
+        <div class="r"><b>Resolved</b> ${esc(when(f.resolved_at))} by ${esc(f.resolved_by || "someone")}${f.resolve_note ? `: ${esc(f.resolve_note)}` : " (no note)"}</div></li>`).join("")}</ol></details>` : "";
+  return open + hist;
 }
 
 function openFlagModal(id, onSaved) {
@@ -615,14 +629,15 @@ function wire(routeFn, mode, id) {
     const b = document.getElementById("pdbFlagBox"); if (b) b.innerHTML = flagBoxHtml(id);
     const r = document.getElementById("pdbRail"); if (r) r.innerHTML = railHtml(id);
   };
-  loadFlags().then(drawFlags);
+  const reFlags = () => Promise.all([loadFlags(), loadHist(id)]).then(drawFlags);
+  reFlags();
   root.addEventListener("click", async (e) => {
-    if (e.target.closest("[data-flagnew]")) { openFlagModal(id, () => loadFlags().then(drawFlags)); return; }
+    if (e.target.closest("[data-flagnew]")) { openFlagModal(id, reFlags); return; }
     const rb = e.target.closest("[data-resolve]");
     if (!rb) return;
     const fid = rb.dataset.resolve, note = root.querySelector(`[data-resnote="${fid}"]`)?.value.trim() || "";
     rb.disabled = true;
-    try { await api(`/pm/flags/${fid}/resolve`, { method: "POST", body: JSON.stringify({ note }) }); await loadFlags(); drawFlags(); }
+    try { await api(`/pm/flags/${fid}/resolve`, { method: "POST", body: JSON.stringify({ note }) }); await reFlags(); }
     catch (err) { rb.disabled = false; alert(`Couldn't resolve: ${err?.message || err}`); }
   }, sig);
   openTab = null;

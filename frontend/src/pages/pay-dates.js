@@ -8,23 +8,23 @@
 //   Weeks        money in (invoices) against money out (crew pay, and planned
 //                expenses when shown) per week; click a week to show only it.
 //   By job       one row per job (next invoice, payments due, next crew pay, in
-//                and out); click a job to open its lines and edit them in place.
+//                and out); click a job to open its lines (a read-only list).
 //   By week      the same lines by week, overdue / late / undated first.
 //   QuickBooks bills  bills, card charges, checks and credits booked to each job
 //                (GET /money/bills), by week or by job.
 //
-// Dates and reasons are saved exactly as before: each schedule's own endpoint
-// (PATCH /invoices/milestone, /payments/installment, /expenses/expense-installment
-// with { invoice_date | pay_date | week_of }) and POST /pay-dates/{type}/{id}/reason,
-// so the project's Billing tab, the forecast and the change alerts all agree.
+// 12/7 (owner): read only. No date pickers or one-line edits here: a job's
+// "Assignment & schedule" (utils/setup-overlay.js, the Project Setup editors)
+// is where dates change, so the whole schedule is in view when a line moves.
+// Closing it after a change reloads the page. Reason notes typed on the old
+// page still show, read only.
 // Overdue rows stay listed whatever the date range. "Today" is the office's day
 // (America/Chicago, GET /pay-dates/paydays, which also gives the crew paydays).
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { money0, projectLink } from "../utils/ui.js";
-import { toast } from "../utils/help.js";
-import { openProjectDrawer } from "../utils/project-drawer.js";
+import { openSetupOverlay } from "../utils/setup-overlay.js";
 
 const SHOW = [["money", "Invoices & crew pay"], ["invoice", "Invoices"], ["crew", "Crew pay"], ["expense", "Planned expenses"], ["all", "Everything"]];
 const RANGES = [["14", "Next 2 weeks"], ["30", "Next 30 days"], ["90", "Next 90 days"], ["180", "Next 6 months"]];
@@ -36,9 +36,6 @@ const STATE = {
 };
 const TYPE = { invoice: ["Invoice", "info"], crew: ["Crew pay", "warn"], expense: ["Expense", "quiet"] };
 const BILL_TYPE = { Bill: "info", Card: "quiet", Check: "quiet", "Card refund": "good", "Vendor credit": "good" };
-const ENDPOINT = {
-  invoice: (id) => `/invoices/milestone/${id}`, crew: (id) => `/payments/installment/${id}`, expense: (id) => `/expenses/expense-installment/${id}`,
-};
 const KEY = "opi_paydates";
 const LATE = ["overdue", "late", "no_date"];
 
@@ -71,7 +68,7 @@ export async function payDatesPage(routeFn) {
 
   setShell({
     title: "Invoice & Pay Dates",
-    subtitle: "Every invoice to send, payment to collect, crew payment and planned expense, across all projects. Change a date here and the project's schedule changes with it.",
+    subtitle: "Every invoice to send, payment to collect, crew payment and planned expense, across all projects. To change a date, open the job's Assignment & schedule.",
     bodyHtml: `<div id="ipd" class="ipd"><div class="card p-6 text-sm text-black/45">Loading every schedule…</div></div>`,
     routeFn,
   });
@@ -224,16 +221,14 @@ export async function payDatesPage(routeFn) {
   function lineHtml(i, { showJob = false, hl = false } = {}) {
     const meta = [showJob ? i.pm : null, i.crew, i.ref ? `Est. ${i.ref}` : null, i.due && i.type === "invoice" ? `due ${md(i.due)}` : null].filter(Boolean).join(" · ");
     return `<div class="ipd-ln${hl ? " hl" : ""}${lateOf(i) ? " lt" : ""}" data-type="${i.type}" data-id="${i.id}">
-      <div class="d">${i.editable
-        ? `<input type="date" class="ipd-date" value="${i.date || ""}" data-field="${i.field}" aria-label="${esc(`${i.what} date`)}">`
-        : `<span class="dt" title="${esc(i.type === "invoice" ? "In QuickBooks: the expected payment date (edit it on the project's Billing tab)" : "")}">${i.date ? mdy(i.date) : "—"}</span>`}</div>
+      <div class="d"><span class="dt">${i.date ? mdy(i.date) : "No date"}</span></div>
       <div class="m">
         <div class="t">${pill(...TYPE[i.type])}${pill(...(STATE[i.state] || STATE.upcoming))}<b>${esc(i.what)}</b><span class="lb">${esc(i.label || "")}</span></div>
-        ${showJob ? `<a class="jb" href="${projectLink(i.entity_id, "billing")}">${esc(i.job)}</a>` : ""}
+        ${showJob ? `<button type="button" class="jb" data-so="${esc(i.entity_id)}" title="Open its Assignment &amp; schedule">${esc(i.job)}</button>` : ""}
         ${meta ? `<div class="mt">${esc(meta)}</div>` : ""}
+        ${i.reason ? `<div class="mt ipd-note" title="${esc(i.reason_by ? `Note by ${i.reason_by}` : "")}">Note: ${esc(i.reason)}</div>` : ""}
       </div>
       <div class="a ${i.type === "invoice" ? "c-in" : ""}">${i.type === "invoice" ? "+" : "−"}${money0(i.amount)}</div>
-      <input type="text" class="ipd-reason" maxlength="500" value="${esc(i.reason || "")}" placeholder="Reason…" aria-label="Reason" title="${esc(i.reason_by ? `Reason by ${i.reason_by}` : "Why this line is where it is. Saves when you leave the box.")}">
     </div>`;
   }
 
@@ -283,7 +278,7 @@ export async function payDatesPage(routeFn) {
       const reasons = g.list.filter((i) => i.reason).length;
       h += `<div class="ipd-job${open ? " open" : ""}" data-e="${esc(g.e)}">
         <button type="button" class="ipd-jr" data-toggle="${esc(g.e)}" aria-expanded="${open}">
-          <span class="nm"><span class="tw" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="nmi"><b>${esc(g.job)}</b><small>${esc([g.pm || "No PM", g.crews.join(", ")].filter(Boolean).join(" · "))}${reasons ? ` · ${plural(reasons, "reason")}` : ""}</small>${flags.length ? `<span class="fl">${flags.join("")}</span>` : ""}</span></span>
+          <span class="nm"><span class="tw" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="nmi"><b>${esc(g.job)}</b><small>${esc([g.pm || "No PM", g.crews.join(", ")].filter(Boolean).join(" · "))}${reasons ? ` · ${plural(reasons, "note")}` : ""}</small>${flags.length ? `<span class="fl">${flags.join("")}</span>` : ""}</span></span>
           <span class="cl" data-l="Invoices to send">${cell(inv, "send")}</span>
           <span class="cl" data-l="Payments due">${cell(col, "collect")}</span>
           <span class="cl" data-l="Crew pay">${cell(crew, "crew")}</span>
@@ -302,9 +297,8 @@ export async function payDatesPage(routeFn) {
     const filt = !!(st.tile || st.week);
     all.sort((a, b) => (lateOf(b) - lateOf(a)) || (a.date || "9999").localeCompare(b.date || "9999") || a.type.localeCompare(b.type));
     return `<div class="ipd-x">
-      <div class="ipd-xa"><button type="button" class="pd-btn" data-billing="${esc(g.e)}" title="Add or remove invoices and payments, build a schedule">Billing &amp; schedule</button>
-        <a class="pd-btn" href="${projectLink(g.e, "billing")}">Project page</a>
-        <span class="ipd-xs">${plural(all.length, "line")}${filt ? ` · ${plural(g.list.length, "match")} highlighted` : ""} · change a date or a reason and it saves when you leave the box</span></div>
+      <div class="ipd-xa"><button type="button" class="pd-btn" data-so="${esc(g.e)}" title="The job's work dates, PM, crew and schedules: the same editors as Project Setup">Assignment &amp; schedule</button>
+        <span class="ipd-xs">${plural(all.length, "line")}${filt ? ` · ${plural(g.list.length, "match")} highlighted` : ""} · read only: change dates in Assignment &amp; schedule, with the whole schedule in view</span></div>
       <div class="ipd-lines">${all.map((i) => lineHtml(i, { hl: filt && match.has(`${i.type}:${i.id}`) })).join("")}</div>
     </div>`;
   }
@@ -372,36 +366,6 @@ export async function payDatesPage(routeFn) {
   }
   function render() { frame(); renderBody(); }
 
-  // ---------- saving (the same calls the page always made) ----------
-  const itemOf = (row) => D.items.find((i) => i.type === row.dataset.type && String(i.id) === row.dataset.id);
-  async function saveDate(inp) {
-    const row = inp.closest(".ipd-ln"), { type, id } = row.dataset, item = itemOf(row);
-    if (!item) return;
-    const old = item.date;
-    if ((inp.value || null) === (old || null)) return;
-    inp.disabled = true;
-    try {
-      await api(ENDPOINT[type](id), { method: "PATCH", body: JSON.stringify({ [inp.dataset.field]: inp.value || "" }) });
-      item.date = inp.value || null;
-      if (item.date && item.date >= D.today && ["overdue", "no_date"].includes(item.state)) item.state = "upcoming";
-      toast(`Moved to ${item.date ? mdy(item.date) : "no date"}. The project's schedule is updated${type === "expense" ? "" : " and its PM will be told"}.`);
-      renderBody();
-    } catch (e) {
-      inp.value = old || "";
-      inp.disabled = false;
-      toast(`Couldn't change the date: ${(e?.message || "").slice(0, 120)}`);
-    }
-  }
-  async function saveReason(inp) {
-    const row = inp.closest(".ipd-ln"), { type, id } = row.dataset, item = itemOf(row);
-    if ((inp.value || "") === (item?.reason || "")) return;
-    try {
-      const r = await api(`/pay-dates/${type}/${id}/reason`, { method: "POST", body: JSON.stringify({ note: inp.value }) });
-      if (item) item.reason = r.note || "";
-      toast(r.note ? "Reason saved." : "Reason cleared.");
-    } catch (e) { toast(`Couldn't save the reason: ${(e?.message || "").slice(0, 120)}`); }
-  }
-
   // ---------- events (delegated once) ----------
   on(root, "click", (ev) => {
     const t = ev.target;
@@ -415,30 +379,17 @@ export async function payDatesPage(routeFn) {
     if (clr) { const k = clr.dataset.clr; if (k === "all" || k === "tile") st.tile = ""; if (k === "all" || k === "week") st.week = ""; renderBody(); return; }
     const bg = t.closest("[data-bg]");
     if (bg) { st.billGroup = bg.dataset.bg; render(); return; }
-    const bl = t.closest("[data-billing]");
-    if (bl) {
-      const e = bl.dataset.billing, name = D.items.find((i) => i.entity_id === e)?.job;
-      openProjectDrawer({ entityId: e, name, onChange: () => { dirty = true; }, backLabel: "Invoice & Pay Dates", backHash: "#/pay-dates" });
-      watchDrawer();
+    const so = t.closest("[data-so]");
+    if (so) {
+      const e = so.dataset.so, it = D.items.find((i) => i.entity_id === e);
+      openSetupOverlay({ qboId: e, internalId: it?.pid, name: it?.job, onClose: (changed) => { if (changed) reload(); } });
       return;
     }
     const tg = t.closest("[data-toggle]");
     if (tg) { const e = tg.dataset.toggle; st.open.has(e) ? st.open.delete(e) : st.open.add(e); renderBody(); }
   });
-  // Changes made in the Billing & schedule drawer: reload once it closes.
-  let dirty = false;
-  function watchDrawer() {
-    const iv = setInterval(() => {
-      if (document.querySelector(".pd-backdrop")) return;
-      clearInterval(iv);
-      if (dirty) { dirty = false; reload(); }
-    }, 400);
-    ac.signal.addEventListener("abort", () => clearInterval(iv));
-  }
   on(root, "change", (ev) => {
     const t = ev.target;
-    if (t.matches(".ipd-date")) return saveDate(t);
-    if (t.matches(".ipd-reason")) return saveReason(t);
     if (t.id === "ipdPm") { st.pm = t.value; renderBody(); return; }
     if (t.id === "ipdCrew") { st.crew = t.value; renderBody(); return; }
     if (t.id === "ipdShow") { st.show = t.value; renderBody(); return; }
@@ -447,7 +398,6 @@ export async function payDatesPage(routeFn) {
     if (t.id === "ipdBillWeeks") { st.billWeeks = t.value; remember(); loadBills(); }
   });
   on(root, "input", (ev) => { if (ev.target.id === "ipdQ") { st.q = ev.target.value; renderBody(); } });
-  on(root, "keydown", (ev) => { if (ev.key === "Enter" && ev.target.matches(".ipd-reason")) { ev.preventDefault(); ev.target.blur(); } });
 
   // chart tooltips (data-tip="Title|line|line")
   let tip = document.getElementById("ipdTip");

@@ -18,6 +18,7 @@ Matching a Daily Update to a crew line (older ones have no crew_row_id):
   3. else, when only one crew line works that day, that line.
 """
 import json
+from collections import defaultdict
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -143,3 +144,57 @@ def form_day(project_qbo_id: str = Query(...), day: str = Query(...), actor=Depe
             "other": [{"id": s["id"], "code": s["form_code"]} for s in subs
                       if s["form_code"] not in {f["code"] for f in out_forms}],
             "can_edit": actor.get("kind") == "user"}
+
+
+WORKING = ("planned", "worked", "extra", "unconfirmed")
+
+
+def forms_by_cell(conn, project_qbo_id, cal, today):
+    """{row: {day: {"due": [titles], "filed": [titles], "missing": [titles]}}} for
+    every past or current day a crew line works (12/7: the Work days calendar's
+    form badges). The same rule as GET /forms/day, run once over the whole range:
+    the Daily Update per crew line, every other daily form once per job. Days
+    before tracking ("assumed") and days not worked carry nothing."""
+    from app.forms.routes import _load_settings, _load_templates, _forms_with_defaults
+    cells = cal.get("cells") or {}
+    days = sorted({d for r in cells.values() for d, c in r.items() if c and c.get("state") in WORKING and d <= today.isoformat()})
+    if not days:
+        return {}
+    _t, _c, forms, _r = _load_settings(conn, project_qbo_id)
+    tpls = _load_templates(conn)
+    cfg = _forms_with_defaults(forms, [t["code"] for t in tpls])
+    planned = [(t, cfg.get(t["code"]) or {}) for t in tpls]
+    planned = [(t, c) for t, c in planned if c.get("required", True) and c.get("cadence") in RECURRING]
+    if not planned:
+        return {}
+    subs = defaultdict(list)
+    for r in conn.execute(text("""
+            SELECT id, form_code, crew_context, crew_row_id, COALESCE(report_date, DATE(submitted_at)) AS d
+            FROM form_submissions
+            WHERE project_qbo_id = :p AND COALESCE(report_date, DATE(submitted_at)) BETWEEN :a AND :b"""),
+            {"p": project_qbo_id, "a": days[0], "b": days[-1]}).mappings():
+        subs[str(r["d"])].append(dict(r))
+    out = {}
+    for day in days:
+        d = date.fromisoformat(day)
+        lines = working_lines(cal, day)
+        if not lines:
+            continue
+        ds = subs.get(day, [])
+        daily = daily_by_line([s for s in ds if s["form_code"] == "daily_update"], lines)
+        for l in lines:
+            c = cells.get(l["row"], {}).get(day)
+            if not c or c.get("state") not in WORKING:
+                continue
+            due, filed = [], []
+            for t, fc in planned:
+                if d.weekday() in (fc.get("exclude_weekdays") or []) or day in (fc.get("skipped_dates") or []):
+                    continue
+                due.append(t["title"])
+                got = daily.get(l["row"]) if t["code"] in PER_LINE else [s for s in ds if s["form_code"] == t["code"]]
+                if got:
+                    filed.append(t["title"])
+            if due:
+                out.setdefault(str(l["row"]), {})[day] = {"due": due, "filed": filed,
+                                                          "missing": [x for x in due if x not in filed]}
+    return out

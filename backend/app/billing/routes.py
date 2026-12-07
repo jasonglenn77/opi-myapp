@@ -1218,7 +1218,7 @@ def _estimate_offers(conn, entity_id, ests):
     that company (shown as the project offer)."""
     offers = _offer_rows(conn, "o.entity_id = :e AND o.status <> 'withdrawn'", {"e": entity_id})
     company = {r[0]: r[1] for r in conn.execute(text("SELECT id, COALESCE(parent_id, id) FROM work_crews")).all()}
-    rank = {"accepted": 0, "sent": 1, "declined": 2}
+    rank = {"accepted": 0, "crew_accepted": 1, "sent": 2, "declined": 3}   # 12/7: crew_accepted waits for approval
     out = {}
     for e in ests:
         mine = [o for o in offers if o.get("estimate_qbo_id") == e["qbo_id"]]

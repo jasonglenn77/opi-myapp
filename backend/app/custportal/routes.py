@@ -277,6 +277,71 @@ def _cos(conn, qbo_id):
     return out
 
 
+def _co_details(conn, qbo_id, cos, docs):
+    """2026-12-07 (test plan 6.6): what each change order changes, so the customer
+    can read it before answering. Adds to every CO: lines (the customer-facing
+    lines of the estimate: bundle descriptions and prices, never the cost split
+    underneath), notes (terms and remarks on it), doc_id (its PDF, when one is
+    filed and shared with the customer) and contract figures (the original
+    contract, approved changes so far, and the total if this one is approved)."""
+    import re
+    from app.custportal.sharing import shared
+    from app.change_orders.routes import _project_estimates
+    if not cos:
+        return cos
+    ests = _project_estimates(conn, qbo_id)
+    original = float(ests[0]["amount"] or 0) if ests else None
+    approved = round(sum(x["amount"] for x in cos if x["status"] == "approved"), 2)
+    q_ids = [x["id"][1:] for x in cos if x["id"].startswith("q")]
+    a_ids = [int(x["id"][1:]) for x in cos if x["id"].startswith("a")]
+    qlines, alines = {}, {}
+    if q_ids:
+        for r in conn.execute(text("""
+                SELECT t.qbo_id, sl.line_num, sl.detail_type, sl.description, sl.amount
+                FROM qbo_transactions t JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = t.id
+                WHERE t.entity_type = 'Estimate' AND t.qbo_id IN :q
+                  AND (sl.line_level = 'parent' OR sl.parent_line_key IS NULL)
+                  AND sl.detail_type <> 'SubTotalLineDetail'
+                ORDER BY t.qbo_id, sl.line_num""").bindparams(bindparam("q", expanding=True)), {"q": q_ids}).mappings():
+            qlines.setdefault(str(r["qbo_id"]), []).append(r)
+    if a_ids:
+        for r in conn.execute(text("""SELECT co_id, description, item, qty, rate, amount FROM project_change_order_lines
+                                      WHERE co_id IN :a ORDER BY co_id, seq, id""").bindparams(bindparam("a", expanding=True)),
+                              {"a": a_ids}).mappings():
+            alines.setdefault(r["co_id"], []).append(r)
+    pdfs = [d for d in docs if d["folder"] == "4_quotes" and (d["original_filename"] or "").lower().endswith(".pdf")
+            and shared(d["folder"], d["original_filename"], d["customer_share"])]
+
+    def _doc(pat):
+        rx = re.compile(pat, re.I)
+        hit = next((d for d in pdfs if rx.search(d["original_filename"] or "")), None)
+        return hit["id"] if hit else None
+
+    for x in cos:
+        lines, notes = [], []
+        if x["id"].startswith("q"):
+            for r in qlines.get(x["id"][1:], []):
+                d = (r["description"] or "").strip()
+                amt = float(r["amount"] or 0)
+                if amt:
+                    lines.append({"d": d[:1500] or "Item", "a": round(amt, 2)})
+                elif d and not d.upper().startswith("PO #"):
+                    notes.append(d[:600])          # terms and remarks; skip the bill-to block
+            x["doc_id"] = _doc(rf"estimate[\s_#-]*{re.escape(str(x['number'] or '-'))}(?!\d)") if x.get("number") else None
+        else:
+            for r in alines.get(int(x["id"][1:]), []):
+                d = (r["description"] or r["item"] or "").strip()
+                lines.append({"d": d[:1500] or "Item", "q": float(r["qty"]) if r["qty"] is not None else None,
+                              "r": float(r["rate"]) if r["rate"] is not None else None, "a": round(float(r["amount"] or 0), 2)})
+            safe = "".join(ch for ch in (x["title"] or "") if ch.isalnum() or ch in " -_")[:60].strip()
+            x["doc_id"] = _doc(rf"^changeorder-{re.escape(safe)}(?:\.pdf|-)") if safe else None
+        x["lines"], x["notes"] = lines[:40], notes[:6]
+        if original is not None:
+            x["contract"] = {"original": round(original, 2), "approved": approved,
+                             "if_approved": round(original + approved + (x["amount"] if x["status"] == "sent" else 0), 2)}
+    return cos
+
+
 @router.get("/projects")
 def projects(c=Depends(customer)):
     with engine.connect() as conn:
@@ -310,7 +375,7 @@ def project(qbo_id: str, c=Depends(customer)):
         sc = _sched(conn, {qbo_id}).get(qbo_id)
         inv = _invoices(conn, {qbo_id})
         docs = _doc_rows(conn, qbo_id)
-        cos = _cos(conn, qbo_id)
+        cos = _co_details(conn, qbo_id, _cos(conn, qbo_id), docs)
     from app.custportal.sharing import shared
     if not sc:
         raise HTTPException(404, "Project not found")
@@ -831,7 +896,7 @@ def project_detail(qbo_id: str, c=Depends(customer)):
         _warm([x["id"] for x in photos if x["kind"] == "image"][:48])
         lines = _invoice_lines(conn, [i["qbo_id"] for i in inv])
         docs = _doc_rows(conn, qbo_id)
-        cos = _cos(conn, qbo_id)
+        cos = _co_details(conn, qbo_id, _cos(conn, qbo_id), docs)
     from app.custportal.sharing import shared as _is_shared
     shared = []
     for d in docs:

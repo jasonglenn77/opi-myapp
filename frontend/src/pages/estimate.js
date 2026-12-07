@@ -514,12 +514,23 @@ async function renderEstimateWorkspace(routeFn, estimateId, tab, optionN) {
 
   const bodyHtml = `
     <div class="grid grid-cols-1 gap-3 pb-3">
+      <div data-etx-back hidden></div>
       ${headerHtml}
       ${tabsHtml}
       <div data-tab-body></div>
     </div>`;
 
   setShell({ title: "", subtitle: "", bodyHtml, showLogout: true, routeFn });
+
+  // 2026-12-07 (test plan 1.8): a quote worked in Estimating (new) gets a way
+  // back to it, on the step the estimator left.
+  api(`/estimating/sessions?estimate_id=${estimateId}&limit=1`).then((r) => {
+    const sess = (r?.sessions || [])[0];
+    const slot = document.querySelector("[data-etx-back]");
+    if (!sess || !slot) return;
+    slot.hidden = false;
+    slot.innerHTML = `<a href="#/estimating/${sess.id}" class="etx-backbar"><span>← Back to Estimating (new)</span><small>Picks up on step ${Number(sess.step) || 1} of 6</small></a>`;
+  }).catch(() => {});
 
   // Hide the empty page-title block; restore on navigate-away.
   const pageTitleBlock = document.getElementById("pageTitle")?.closest(".mb-5");

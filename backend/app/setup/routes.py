@@ -586,6 +586,10 @@ def _row(o, d, today):
     row["in_todo"] = _visible(row, today) and (not o.get("no_pipeline")
                                                or (row.get("estimates_n") or 0) > 0
                                                or str(o["project_qbo_id"]) in d.get("reviews", {}))
+    # 12/7 (owner test): a crew offer waiting for the office's approval keeps the
+    # job on To do whatever its status, so the bell's link always finds it.
+    if row["offers_to_approve"]:
+        row["in_todo"] = True
     return row
 
 
@@ -629,7 +633,9 @@ def queue(include_all: bool = False, scope: str = "todo", user=Depends(require_c
         extra = [e for e, v in LC.statuses(conn).items() if v["status"] in LIVE or v["needs_review"]]
         reviewed = [str(r[0]) for r in conn.execute(text(
             "SELECT DISTINCT entity_id FROM project_setup_reviews WHERE resolved_at IS NULL")).all()]
-        opps, d = _gather(conn, extra_eids=sorted(set((extra or []) + reviewed)))
+        to_approve = [str(r[0]) for r in conn.execute(text(
+            "SELECT DISTINCT entity_id FROM work_offers WHERE status = 'crew_accepted'")).all()]
+        opps, d = _gather(conn, extra_eids=sorted(set((extra or []) + reviewed + to_approve)))
     rows = [_row(o, d, today) for o in opps]
     if scope == "all":
         # 2026-12-03 (feedback #14): All active is a superset of To do, so one

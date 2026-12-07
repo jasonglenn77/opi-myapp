@@ -305,7 +305,12 @@ def get_workdays(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
         meta = _meta(conn, [eid])
         quoted = crew_days(conn, [eid], meta, today).get(eid) if eid in meta else None
         sheet = sheet_days(conn, eid, meta.get(eid, {}).get("name"), today)
-    return {"today": str(today), "lines": [_line_json(l) for l in cal["lines"]], "cells": {str(k): v for k, v in cal["cells"].items()},
+        try:
+            from app.forms.daily import forms_by_cell
+            forms = forms_by_cell(conn, eid, cal, today)
+        except Exception:      # the badges are a nice-to-have; never break the tab
+            forms = {}
+    return {"forms": forms, "today": str(today), "lines": [_line_json(l) for l in cal["lines"]], "cells": {str(k): v for k, v in cal["cells"].items()},
             "totals": cal["totals"], "work_weekends": cal["work_weekends"], "setup_done_at": cal["setup_done_at"],
             "setup_done_by": cal["setup_done_by"], "quoted": (quoted or {}).get("quoted"),
             "quoted_estimated": (quoted or {}).get("estimated"), "sheet": sheet,

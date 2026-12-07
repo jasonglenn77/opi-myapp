@@ -13,21 +13,20 @@ Rows come straight from each project's schedules (the Billing tab):
             the same burn-down Contractor Payments uses (its saved build).
   expense   project_expense_installments: planned spend by week and category
 
-Dates are edited with the schedules' own endpoints (/api/invoices/milestone,
-/api/payments/installment, /api/expenses/expense-installment), so the project's
-Billing tab, the forecast and the change alerts all see the same change.
+The page is read only (12/7, owner): every date is changed in the job's
+Assignment & schedule (the Project Setup editors), so the whole schedule is in
+view when a line moves. Each item carries the project's qbo_customers row id
+(pid) the assignment editor loads by.
 Anything overdue is listed whatever the window, so it never drops out of sight.
 """
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends
 from sqlalchemy import text
 
 from app.auth import require_capability
-from app.audit import record_audit
 from app.db import engine
 
 router = APIRouter(prefix="/api/pay-dates", tags=["pay-dates"])
@@ -41,7 +40,7 @@ def _d(v):
 
 def _projects(conn):
     rows = conn.execute(text("""
-        SELECT qc.qbo_id, qc.display_name,
+        SELECT qc.id AS pid, qc.qbo_id, qc.display_name,
                (SELECT psi2.status FROM project_schedule_items psi2 WHERE psi2.project_id = p.id
                 ORDER BY psi2.start_date IS NULL, psi2.start_date DESC, psi2.sort_order DESC, psi2.id DESC LIMIT 1) AS status,
                (SELECT GROUP_CONCAT(DISTINCT TRIM(CONCAT(COALESCE(pm.first_name,''),' ',COALESCE(pm.last_name,''))) SEPARATOR ', ')
@@ -147,8 +146,7 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
                 continue
             items.append({"type": "invoice", "id": r["id"], "date": _d(when), "due": _d(r["due_date"]), "state": state,
                           "what": what, "label": r["label"], "amount": round(amount, 2), "entity_id": str(r["entity_id"]),
-                          "job": p["display_name"], "pm": p["pms"], "crew": None, "ref": r["estimate_doc_number"],
-                          "editable": r["status"] == "pending", "field": "invoice_date"})
+                          "job": p["display_name"], "pm": p["pms"], "crew": None, "ref": r["estimate_doc_number"], "pid": p["pid"]})
 
         # Crew pay
         covered, _ = _crew_covered(conn)
@@ -169,7 +167,7 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
             items.append({"type": "crew", "id": r["id"], "date": _d(when), "due": None, "state": state, "what": "Pay crew",
                           "label": r["note"] or "Crew payment", "amount": round(float(r["amount"]), 2),
                           "entity_id": str(r["entity_id"]), "job": p["display_name"], "pm": p["pms"],
-                          "crew": crews.get(r["crew_id"]) or "No crew set", "ref": None, "editable": True, "field": "pay_date"})
+                          "crew": crews.get(r["crew_id"]) or "No crew set", "ref": None, "pid": p["pid"]})
 
         # Planned expenses (no overdue: these are forecasts, paid through bills)
         for r in conn.execute(text("""
@@ -183,7 +181,7 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
             items.append({"type": "expense", "id": r["id"], "date": _d(when), "due": None,
                           "state": "upcoming" if when >= today else "past", "what": r["category"], "label": f"{r['category']} (planned)",
                           "amount": round(float(r["amount"]), 2), "entity_id": str(r["entity_id"]), "job": p["display_name"],
-                          "pm": p["pms"], "crew": None, "ref": None, "editable": True, "field": "week_of"})
+                          "pm": p["pms"], "crew": None, "ref": None, "pid": p["pid"]})
 
     items.sort(key=lambda i: (i["date"] or "0000", i["type"], i["job"] or ""))
     soon = today + timedelta(days=14)
@@ -199,7 +197,7 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
         "in_14": tot(lambda i: i["type"] == "invoice" and i["date"] and today.isoformat() <= i["date"] <= soon.isoformat()),
         "out_14": tot(lambda i: i["type"] in ("crew", "expense") and i["date"] and today.isoformat() <= i["date"] <= soon.isoformat()),
     }
-    try:     # 0112: the office's reason note per line
+    try:     # 0112: the office's reason notes, written on the old page; shown read only
         with engine.connect() as conn:
             rs = {(r[0], int(r[1])): (r[2], r[3]) for r in conn.execute(text(
                 "SELECT item_type, item_id, note, by_email FROM paydate_reasons")).all()}
@@ -210,27 +208,6 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
     except Exception:
         pass
     return {"today": today.isoformat(), "start": s.isoformat(), "end": e.isoformat(), "items": items, "summary": summary}
-
-
-class ReasonIn(BaseModel):
-    note: Optional[str] = None
-
-
-@router.post("/{item_type}/{item_id}/reason")
-def set_reason(item_type: str, item_id: int, req: ReasonIn, user=Depends(require_capability(CAP))):
-    """Why a line is where it is (blank clears it). Kept with who wrote it."""
-    if item_type not in ("invoice", "crew", "expense"):
-        raise HTTPException(400, "Unknown line type")
-    note = (req.note or "").strip()[:500]
-    with engine.begin() as conn:
-        if note:
-            conn.execute(text("""INSERT INTO paydate_reasons (item_type, item_id, note, by_email) VALUES (:t, :i, :n, :u)
-                                 ON DUPLICATE KEY UPDATE note = VALUES(note), by_email = VALUES(by_email)"""),
-                         {"t": item_type, "i": item_id, "n": note, "u": user.get("email")})
-        else:
-            conn.execute(text("DELETE FROM paydate_reasons WHERE item_type = :t AND item_id = :i"), {"t": item_type, "i": item_id})
-    record_audit(user, "paydates.reason", item_type, str(item_id), None, {"note": note or None})
-    return {"ok": True, "note": note or None}
 
 
 @router.get("/paydays")

@@ -375,9 +375,9 @@ async function answerOffer(btn, D) {
   if (!o) return;
   const accept = btn.dataset.ans === "accepted";
   let note = null;
-  if (accept) {
-    if (!confirm(`Accept the job ${o.job || ""} for $${Math.round(o.amount).toLocaleString("en-US")}?\nThe office confirms it, then puts your crew on the job's schedule.`)) return;
-  } else {
+  // 12/7 (owner): Accept goes straight through (no OK prompt); the card then
+  // shows "You accepted. Waiting for the office to confirm."
+  if (!accept) {
     note = prompt(`Decline ${o.job || "this job"}? You can add a reason for the office (optional):`, "");
     if (note === null) return;
   }

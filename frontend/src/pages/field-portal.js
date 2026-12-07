@@ -158,11 +158,34 @@ function todayPanel(D) {
   }).join("")}</div>`;
 }
 
+// 12/7 (owner): the boss reads the offer email itself here (the office's
+// wording and the payment table), then accepts or declines. The email is shown
+// in a sandboxed frame: no scripts, no links out of the portal page.
+function offerView(o) {
+  let body = "";
+  if (o.email_html) {
+    const doc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:12px;font:14px/1.45 Calibri,Arial,sans-serif;color:#111}table{max-width:100%}td{white-space:nowrap}</style></head><body>${o.email_html}</body></html>`;
+    body = `<iframe class="crx-ofv-frame" sandbox="" title="Offer email" srcdoc="${esc(doc)}"></iframe>`;
+  } else if (o.email_text) {
+    body = `<pre class="crx-ofv-text">${esc(o.email_text)}</pre>`;
+  } else if (o.schedule && (o.schedule.rows || []).length) {
+    const S = o.schedule;
+    body = `<div class="crx-ofv-sum"><p>Dates: ${esc(S.start === "TBD" ? "TBD" : fd(S.start))} to ${esc(S.end === "TBD" ? "TBD" : fd(S.end))}</p>
+      <table class="crx-ofv-tbl"><thead><tr><th>#</th><th>Payment date</th><th>Amount</th><th>Send invoice</th></tr></thead><tbody>
+      ${S.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.pay_date ? fd(r.pay_date) : "TBD")}</td><td>${usd(r.amount)}</td><td>${esc(r.send_invoice ? fd(r.send_invoice) : "")}</td></tr>`).join("")}
+      </tbody></table></div>`;
+  } else {
+    body = `<p class="crx-sub">The office didn't keep a copy of this offer's email. Ask them to send it again, or call the office.</p>`;
+  }
+  return `<details class="crx-ofv"><summary>View offer</summary>${body}</details>`;
+}
+
 function offersHtml(offers) {
   return `<div class="crx-offers">${offers.map((o) => `<div class="crx-of">
       <div class="crx-ofh"><b>${esc(o.job || "Job " + o.job_id)}</b><span class="amt">${usd(o.amount)}</span></div>
       <div class="crx-sub">Sent ${esc(fd(o.sent_at))} · labor for this job</div>
       ${o.scope ? `<div class="crx-scope">${esc(o.scope)}</div>` : ""}
+      ${offerView(o)}
       ${o.status === "crew_accepted" ? `<div class="crx-ofw">✓ You accepted. Waiting for the office to confirm.</div>`
         : `<div class="crx-ofa"><button type="button" class="crx-btn" data-offer="${o.id}" data-ans="accepted">Accept</button>
         <button type="button" class="crx-btn2" data-offer="${o.id}" data-ans="declined">Decline</button></div>`}

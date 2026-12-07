@@ -74,7 +74,9 @@ export async function setupPage(routeFn) {
     sched: ["Schedules to review", (j) => openIn(j, "Schedules")],
     review: ["Back for re-review", (j) => j.needs_review > 0 || j.unanswered_dates > 0],
   };
-  const want = new URLSearchParams((location.hash.split("?")[1] || "")).get("job");
+  const hashQ = new URLSearchParams((location.hash.split("?")[1] || ""));
+  const want = hashQ.get("job");
+  let wantStep = hashQ.get("step");     // 12/7: a bell can open one step (e.g. crew_schedule)
   const st = { kpi: null, jobs: [], view: VIEWS.some(([k]) => k === saved.view) ? saved.view : "todo", q: "", pm: "",
     sel: want || saved.sel || null, open: !!want, cache: {}, scope: null, meta: {} };
   if (want) st.view = "todo";
@@ -131,7 +133,14 @@ export async function setupPage(routeFn) {
   async function load(keepDetail = false) {
     try {
       const d = await api(`/setup/queue?scope=all`);
+      // 12/7 (owner test): a link to a job that isn't on Setup's lists (ended, in
+      // Closeout) still opens it, with a note, instead of the list's first job.
+      const off = st.jobs.find((j) => j.off_list);
       st.jobs = d.jobs; st.scope = "all"; st.meta = d;
+      if (want && !off && !st.jobs.some((j) => j.key === want)) {
+        try { st.jobs.unshift({ ...(await api(`/setup/job/${encodeURIComponent(want)}`)), off_list: true }); }
+        catch (_) { /* not a won job at all: the list's first job opens */ }
+      } else if (off && !st.jobs.some((j) => j !== off && j.key === off.key)) st.jobs.unshift(off);
       if (want && st.view === "todo" && !st.jobs.some((j) => j.key === want && j.in_todo)) st.view = "all";
       const before = st.sel;
       fitSel();
@@ -205,7 +214,7 @@ export async function setupPage(routeFn) {
           <span class="text-[11px] font-bold tabular-nums text-black/55">${j.done}/${j.total}</span>
         </div>
         <div class="su-bar" aria-hidden="true"><span style="width:${pct}%"></span></div>
-        <div class="flex flex-wrap gap-1 mt-1.5">${j.life ? chip(j.life.label, LIFE[j.life.status] || C.quiet, j.life.why || "") : ""}${chip(j.stage === "Ready" ? "Set up" : `Next: ${j.stage}`, j.stage === "Ready" ? C.good : C.quiet)}${j.flags.map((f) => chip(f.text, C[f.tone])).join("")}</div>
+        <div class="flex flex-wrap gap-1 mt-1.5">${j.off_list ? chip("Not on Setup's lists", C.warn, "Opened from a link") : ""}${j.life ? chip(j.life.label, LIFE[j.life.status] || C.quiet, j.life.why || "") : ""}${chip(j.stage === "Ready" ? "Set up" : `Next: ${j.stage}`, j.stage === "Ready" ? C.good : C.quiet)}${j.flags.map((f) => chip(f.text, C[f.tone])).join("")}</div>
       </button>`;
     }).join("");
   }
@@ -303,6 +312,7 @@ export async function setupPage(routeFn) {
     };
     box.innerHTML = `
       <button type="button" class="su-back" data-back>← All jobs</button>
+      ${j.off_list ? `<div class="su-offlist">This job isn't on Setup's lists${j.life ? ` (status: ${escapeHtml(j.life.label)}${j.life.why ? `, ${escapeHtml(j.life.why)}` : ""})` : ""}. It opened here from a link so you can finish what the link was about.</div>` : ""}
       <section class="card p-4" data-head>
         <div class="flex flex-wrap items-start gap-3">
           <div class="min-w-0 flex-1">
@@ -375,15 +385,19 @@ export async function setupPage(routeFn) {
     wireMarks(j, box);
     wireComments(j, box);
     // open the first step still to do (without jumping the page there)
+    const linked = wantStep && j.key === want && j.steps.some((s) => s.key === wantStep) ? wantStep : null;
+    wantStep = null;   // only the first time the linked job opens
+    const approve = j.offers_to_approve && j.steps.some((s) => s.key === "crew_schedule") ? "crew_schedule" : null;
     const next = j.steps.find((s) => s.state === "review") || j.steps.find((s) => s.state === "todo" || s.state === "waiting");
-    if (next) D.cards.open(next.key, { scroll: false });
+    if (linked || approve) D.cards.open(linked || approve, { scroll: !!linked });
+    else if (next) D.cards.open(next.key, { scroll: false });
   }
 
   async function reloadJob(key) {
     try {
       const row = await api(`/setup/job/${encodeURIComponent(key)}`);
       const i = st.jobs.findIndex((x) => x.key === key);
-      if (i >= 0) st.jobs[i] = row;
+      if (i >= 0) st.jobs[i] = st.jobs[i].off_list ? { ...row, off_list: true } : row;
       refreshList();
       if (st.sel === key && D && D.j.key === key) {
         D.j = row;

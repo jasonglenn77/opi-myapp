@@ -62,6 +62,13 @@ export const FORM_SHORT = {
   gear_request: "Gear Request",
   daily_jha: "Daily JHA",
 };
+// 2026-12-07 (test plan 5.3/5.4): a required upload the crew can't do (no site
+// access yet, no drawings, a broken phone) is skipped on purpose with a reason.
+// The answer is then this text, so the PM's review, the Excel export and the
+// day sheet all show the reason where the file would be.
+export const SKIP_PREFIX = "Couldn't upload: ";
+export const isSkipAnswer = (v) => typeof v === "string" && v.startsWith(SKIP_PREFIX);
+
 export const TOGGLE_LABEL = { jha: "Daily JHA", anchoring: "Anchoring", wire_guidance: "Wire Guidance" };
 
 export function createFormRenderer(tpl, opts = {}) {
@@ -122,6 +129,23 @@ export function createFormRenderer(tpl, opts = {}) {
     return `<button type="button" class="ff-none${on ? " on" : ""}" data-none="${escapeHtml(q.key)}" ${preview ? "disabled" : ""}>${on ? "✓ " : ""}${escapeHtml(q.allow_none)}</button>`;
   };
 
+  // Required uploads only (the drawings question is optional when the PM sent
+  // no drawings). Hidden once a file is uploaded; uploading replaces the skip.
+  const canSkip = (q) => !preview && !q.optional && !q.allow_none && !(isDrawingQ(q) && !drawings.length);
+  const skipHtml = (q) => {
+    if (!canSkip(q)) return "";
+    const v = answers[q.key];
+    if (Array.isArray(v) && v.length) { q._skipOpen = false; return ""; }
+    const on = isSkipAnswer(v);
+    const why = on ? v.slice(SKIP_PREFIX.length) : "";
+    return on || q._skipOpen
+      ? `<div class="ff-skip"><div class="ff-label" style="font-size:13px">Why can't you upload this?</div>
+          <textarea class="ff-textarea" rows="2" data-skipwhy="${escapeHtml(q.key)}" placeholder="For example: no access to the area yet, or the camera isn't working">${escapeHtml(why)}</textarea>
+          <div class="ff-hint">Your PM sees this reason instead of the file. Upload the file instead if you can.</div>
+          <button type="button" class="ff-skipcancel" data-skipoff="${escapeHtml(q.key)}">I'll upload it after all</button></div>`
+      : `<button type="button" class="ff-skipbtn" data-skipon="${escapeHtml(q.key)}">Can't upload this? Tell us why</button>`;
+  };
+
   const qFile = (q) => {
     const val = Array.isArray(answers[q.key]) ? answers[q.key] : [];
     const isVideo = q.type === "video";
@@ -143,6 +167,7 @@ export function createFormRenderer(tpl, opts = {}) {
     return `
       ${btn}
       <div data-nonewrap="${escapeHtml(q.key)}">${noneBtnHtml(q)}</div>
+      <div data-skipwrap="${escapeHtml(q.key)}">${skipHtml(q)}</div>
       <div data-filelist="${escapeHtml(q.key)}">${fileRows}</div>
       <div data-fileprog="${escapeHtml(q.key)}"></div>
       ${countHint}`;
@@ -169,7 +194,7 @@ export function createFormRenderer(tpl, opts = {}) {
         <button type="button" class="dw-attach" data-dw-attach="${escapeHtml(q.key)}">📎 Attach drawings from "2 Drawings and Calcs"</button>
         <div class="dw-or">Crew can also upload</div>`;
     }
-    if (!drawings.length) return "";
+    if (!drawings.length) return `<div class="ff-note">No drawings were sent with this form, so this one is optional. Add a photo or PDF only if you marked something up.</div>`;
     return `<div class="dw-list">${cards}</div><div class="dw-or">Or add a photo / PDF</div>`;
   };
 
@@ -361,6 +386,8 @@ export function createFormRenderer(tpl, opts = {}) {
     list.innerHTML = fileListHtml(q, val);
     const nw = root?.querySelector(`[data-nonewrap="${CSS.escape(key)}"]`);
     if (nw) nw.innerHTML = noneBtnHtml(q);
+    const kw = root?.querySelector(`[data-skipwrap="${CSS.escape(key)}"]`);
+    if (kw) { kw.innerHTML = skipHtml(q); bindControls(kw); }
     const sw = root?.querySelector(`[data-sigwrap="${CSS.escape(key)}"]`);
     if (sw) { sw.innerHTML = sigPadHtml(q); bindControls(sw); }
     if (nw) bindControls(nw);
@@ -416,6 +443,38 @@ export function createFormRenderer(tpl, opts = {}) {
           bindControls(root.querySelector(`[data-nonewrap="${CSS.escape(key)}"]`));
         });
       });
+      scope.querySelectorAll("[data-skipon]").forEach((b) => {
+        if (b.dataset.bound) return; b.dataset.bound = "1";
+        b.addEventListener("click", () => {
+          const key = b.getAttribute("data-skipon");
+          const q = findQuestion(key);
+          if (!q) return;
+          q._skipOpen = true;
+          redrawFiles(key);
+          root?.querySelector(`[data-skipwhy="${CSS.escape(key)}"]`)?.focus();
+        });
+      });
+      scope.querySelectorAll("[data-skipoff]").forEach((b) => {
+        if (b.dataset.bound) return; b.dataset.bound = "1";
+        b.addEventListener("click", () => {
+          const key = b.getAttribute("data-skipoff");
+          const q = findQuestion(key);
+          if (!q) return;
+          q._skipOpen = false;
+          if (isSkipAnswer(answers[key])) { answers[key] = []; changed(); }
+          redrawFiles(key);
+        });
+      });
+      scope.querySelectorAll("[data-skipwhy]").forEach((el) => {
+        if (el.dataset.bound) return; el.dataset.bound = "1";
+        el.addEventListener("input", () => {
+          const key = el.getAttribute("data-skipwhy");
+          const why = el.value.trim();
+          answers[key] = why ? SKIP_PREFIX + why : [];
+          changed();
+          if (why.length >= 3) root?.querySelector(`[data-q="${CSS.escape(key)}"]`)?.classList.remove("ff-missing");
+        });
+      });
       scope.querySelectorAll("[data-file]").forEach((inp) => {
         if (inp.dataset.bound) return; inp.dataset.bound = "1";
         inp.addEventListener("change", () => { if (onFiles) onFiles(inp.getAttribute("data-file"), inp.files || []); inp.value = ""; });
@@ -467,8 +526,11 @@ export function createFormRenderer(tpl, opts = {}) {
     if (q.type === "signature") return (Array.isArray(answers[q.key]) && answers[q.key].length > 0)
       || (!!q.allow_none && answers[q.key] === q.allow_none);
     const v = answers[q.key];
-    if (q.type === "video" || q.type === "photos" || q.type === "media")
-      return (Array.isArray(v) && v.length > 0) || (!!q.allow_none && v === q.allow_none);
+    if (q.type === "video" || q.type === "photos" || q.type === "media") {
+      if (isDrawingQ(q) && !drawings.length) return true;      // no drawings sent: optional
+      return (Array.isArray(v) && v.length > 0) || (!!q.allow_none && v === q.allow_none)
+        || (isSkipAnswer(v) && v.length - SKIP_PREFIX.length >= 3);
+    }
     if (q.type === "yes_no") return v === "yes" || v === "no";
     return v != null && String(v).trim() !== "";
   };

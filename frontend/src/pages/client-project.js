@@ -149,6 +149,25 @@ function docsHtml(d) {
     ${L.length > 40 ? `<p class="cpx-sub">and ${L.length - 40} more</p>` : ""}</div>`).join("");
 }
 
+// 2026-12-07 (test plan 6.6): what the change order changes, before they answer:
+// its lines and prices, its terms, the contract with and without it, and the PDF.
+// Open on one waiting for an answer; folded away on one already answered.
+function coDetail(c) {
+  const L = c.lines || [], N = c.notes || [], k = c.contract;
+  if (!L.length && !N.length && !k && !c.doc_id) return "";
+  const qty = (l) => (l.q != null && l.r != null && !(l.q === 1 && l.r === l.a) ? `<span class="cpx-sub"> · ${l.q} × ${m2(l.r)}</span>` : "");
+  const body = `${L.length ? `<table class="cpx-lines cpx-colines"><tbody>${L.map((l) => `<tr><td><span class="cpx-cod">${esc(l.d)}</span>${qty(l)}</td><td class="r">${m2(l.a)}</td></tr>`).join("")}
+      <tr class="t"><td>This change order</td><td class="r">${m2(c.amount)}</td></tr></tbody></table>` : ""}
+    ${k ? `<div class="cpx-cok">${c.status === "sent"
+      ? `<span>Contract now <b>${m2(k.original + k.approved)}</b>${k.approved ? ` <span class="cpx-sub">(original ${m2(k.original)} + approved changes ${m2(k.approved)})</span>` : ""}</span><span>If you approve: <b>${m2(k.if_approved)}</b></span>`
+      : `<span>Original contract <b>${m2(k.original)}</b></span><span>With approved changes <b>${m2(k.original + k.approved)}</b></span>`}</div>` : ""}
+    ${N.length ? `<details class="cpx-con"><summary>Terms and notes</summary>${N.map((n) => `<p>${esc(n)}</p>`).join("")}</details>` : ""}
+    ${c.doc_id ? `<button type="button" class="pd-btn cpx-codoc" data-doc="${esc(c.doc_id)}">View the change order (PDF)</button>` : ""}`;
+  return c.status === "sent"
+    ? `<div class="cpx-codet"><div class="cpx-k">What's changing</div>${body}</div>`
+    : `<details class="cpx-codet"><summary>Details</summary>${body}</details>`;
+}
+
 function coHtml(d) {
   if (!d.change_orders.length) return "";
   const w = d.change_orders.filter((c) => c.status === "sent").length;
@@ -157,6 +176,7 @@ function coHtml(d) {
       <div class="h"><div class="min-w-0"><b>${esc(c.title)}${c.number && !String(c.title).includes(c.number) ? ` <span class="cpx-sub">#${esc(c.number)}</span>` : ""}</b>
         ${c.scope || c.reason ? `<p>${esc(c.scope || c.reason)}</p>` : ""}${c.date ? `<span class="cpx-sub">${fdy(c.date)}</span>` : ""}</div>
         <div class="a"><b>${m2(c.amount)}</b>${c.status === "sent" ? chip("Waiting on you", "warn") : c.status === "approved" ? chip("Approved", "good") : chip("Declined", "bad")}</div></div>
+      ${coDetail(c)}
       ${c.response ? `<div class="cpx-sub">${c.response.decision === "approved" ? "Approved" : "Declined"} by ${esc(c.response.by)} on ${esc(c.response.at)}${c.response.note ? `: “${esc(c.response.note)}”` : ""}</div>` : ""}
       ${c.status === "sent" ? `<div class="f">
         <input class="input" data-f="name" placeholder="Type your full name to sign" autocomplete="name" aria-label="Your full name">

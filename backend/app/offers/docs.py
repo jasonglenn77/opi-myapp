@@ -149,10 +149,15 @@ def schedule_xlsx(sd):
     return buf.getvalue()
 
 
-def offer_eml(subject, html_body, text_body):
+def offer_eml(subject, html_body, text_body, to=None, sender=None):
     m = EmailMessage()
     m["Subject"] = subject
-    m["X-Unsent"] = "1"           # Outlook opens it as a draft ready to send
+    if to:
+        m["To"] = to
+    if sender:
+        m["From"] = sender
+    else:
+        m["X-Unsent"] = "1"       # Outlook opens it as a draft ready to send
     m.set_content(text_body or "")
     if html_body:
         m.add_alternative(f"<!doctype html><html><body>{html_body}</body></html>", subtype="html")
@@ -174,7 +179,7 @@ def _put(conn, entity_id, filename, body, ctype, user_id):
          "sz": len(body), "u": user_id}).lastrowid
 
 
-def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_text, user_id):
+def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_text, user_id, to=None, subject=None):
     """Save the payment schedule (.xlsx) and the offer email (.eml) in 7 Notes.
     Returns [{id, filename}] (empty when S3 isn't reachable: the offer stands)."""
     with engine.begin() as conn:
@@ -190,8 +195,28 @@ def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_t
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", user_id),
                     "filename": fn})
         if script_html or script_text:
-            subject = f"Job offer: {sd['project']}{' ' + est if est else ''}"
-            e = offer_eml(subject, script_html, script_text)
+            subject = (subject or "").strip() or f"Job offer: {sd['project']}{' ' + est if est else ''}"
+            e = offer_eml(subject, script_html, script_text, to=(to or "").strip() or None)
             fn = _safe(f"Crew offer - {job} {est} - {crew_name or 'crew'} - {stamp}") + ".eml"
             out.append({"id": _put(conn, entity_id, fn, e, "message/rfc822", user_id), "filename": fn})
     return out
+
+
+def save_offer_email(entity_id, estimate_qbo_id, crew_name, script_html, script_text, user_id, to=None, subject=None):
+    """12/7: a copy of an offer email sent (again) from the office's email, in 7 Notes."""
+    if not (script_html or script_text):
+        return []
+    with engine.begin() as conn:
+        proj = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :e"), {"e": entity_id}).scalar()
+        doc = None
+        if estimate_qbo_id:
+            doc = conn.execute(text("""SELECT estimate_doc_number FROM project_payment_schedules
+                                       WHERE entity_id = :e AND estimate_qbo_id = :q"""),
+                               {"e": entity_id, "q": estimate_qbo_id}).scalar()
+        num, name, _loc = _job_parts(proj or entity_id)
+        job = _safe(f"{num} {name}".strip())
+        est = f"#{doc}" if doc else ""
+        subject = (subject or "").strip() or f"Job offer: {proj or entity_id}{' ' + est if est else ''}"
+        e = offer_eml(subject, script_html, script_text, to=(to or "").strip() or None)
+        fn = _safe(f"Crew offer - {job} {est} - {crew_name or 'crew'} - {date.today().isoformat()}") + ".eml"
+        return [{"id": _put(conn, entity_id, fn, e, "message/rfc822", user_id), "filename": fn}]

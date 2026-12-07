@@ -252,9 +252,13 @@ def crew_dashboard(sess=Depends(get_crew_session)):
             pay = {"upcoming": nxt, "paid_ytd": _f(ytd), "year": today.year}
             offers = [{"id": r["id"], "job_id": r["entity_id"], "job": r["job"],
                        "amount": _f(r["labor_amount"]), "scope": r["scope"], "status": r["status"],
-                       "sent_at": str(r["sent_at"]) if r["sent_at"] else None}
+                       "sent_at": str(r["sent_at"]) if r["sent_at"] else None,
+                       # 12/7 (owner): the offer email itself, readable in the portal
+                       "email_html": r["script_html"], "email_text": r["script_text"],
+                       "schedule": None if (r["script_html"] or r["script_text"]) else _offer_schedule(conn, r)}
                       for r in conn.execute(text("""
-                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at, o.status, qc.display_name AS job
+                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at, o.status, o.estimate_qbo_id,
+                                 o.script_html, o.script_text, qc.display_name AS job
                           FROM work_offers o JOIN work_crews wc ON wc.id = o.crew_id
                           LEFT JOIN qbo_customers qc ON qc.qbo_id = o.entity_id
                           WHERE o.status IN ('sent', 'crew_accepted') AND (o.crew_id = :c OR wc.parent_id = :c)
@@ -268,6 +272,22 @@ def crew_dashboard(sess=Depends(get_crew_session)):
                      for p in mp["past"]],
             "pay": pay, "offers": offers}
 
+
+
+def _offer_schedule(conn, r):
+    """An offer recorded before its email was kept: the payment schedule it went
+    out with (dates and amounts), so the boss still sees what was offered."""
+    if not r["estimate_qbo_id"]:
+        return None
+    try:
+        from app.offers.docs import schedule_data
+        sd = schedule_data(conn, r["entity_id"], r["estimate_qbo_id"])
+    except Exception:  # noqa: BLE001 — the offer still shows without it
+        return None
+    return {"start": str(sd["start"]), "end": str(sd["end"]), "doc": sd["doc"],
+            "rows": [{"pay_date": str(x["pay_date"]) if x["pay_date"] else None, "amount": _f(x["amount"]),
+                      "send_invoice": str(x["send_invoice_date"]) if x["send_invoice_date"] else None,
+                      "note": x["note"]} for x in sd["rows"]]}
 
 # ── one job ────────────────────────────────────────────────────────────────
 @router.get("/job/{eid}")
@@ -382,7 +402,7 @@ def crew_offer_respond(offer_id: int, body: OfferAnswer, sess=Depends(get_crew_s
                  else f"{crew} declined the offer on {o['job'] or o['entity_id']}")
         notify(to, "crew.offer", title,
                body=note + ("\nApprove it in Project Setup → Schedules to put the crew on the job." if body.status == "accepted" else ""),
-               link=f"#/setup?job={o['entity_id']}", subject=str(o["entity_id"]),
+               link=f"#/setup?job={o['entity_id']}&step=crew_schedule", subject=str(o["entity_id"]),
                dedupe_key=f"crew.offer:{offer_id}:{body.status}")
     except Exception:  # noqa: BLE001 — a missed bell never undoes the answer
         pass

@@ -70,15 +70,19 @@ def active_flags(user=Depends(require_capability(PAGE_PM_PORTAL))):
             SELECT f.*, qc.display_name AS job_name FROM project_flags f
             LEFT JOIN qbo_customers qc ON qc.qbo_id = f.entity_id
             WHERE f.resolved_at IS NULL ORDER BY f.raised_at DESC""")).mappings().all()
-    return {"flags": [_row(r) for r in rows], "reasons": REASONS}
+        # 12/7 (owner): a job keeps a record that it HAD issues once they're resolved
+        past = {str(r[0]): int(r[1]) for r in conn.execute(text("""
+            SELECT entity_id, COUNT(*) FROM project_flags WHERE resolved_at IS NOT NULL GROUP BY entity_id""")).all()}
+    return {"flags": [_row(r) for r in rows], "reasons": REASONS, "past": past}
 
 
 @router.get("/project/{qbo_id}/flags")
 def project_flags(qbo_id: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
+    """Every flag on the job, open first, then the resolved history newest first."""
     with engine.connect() as conn:
         rows = conn.execute(text("""
             SELECT * FROM project_flags WHERE entity_id = :e
-            ORDER BY resolved_at IS NULL DESC, raised_at DESC LIMIT 20"""), {"e": qbo_id}).mappings().all()
+            ORDER BY resolved_at IS NULL DESC, raised_at DESC LIMIT 200"""), {"e": qbo_id}).mappings().all()
     return {"flags": [_row(r) for r in rows], "reasons": REASONS}
 
 

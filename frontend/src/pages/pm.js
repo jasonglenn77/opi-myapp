@@ -101,7 +101,7 @@ export function mountPmJobTabs(host, qboId, opts = {}) {
     else if (activeTab === "money") mountPmMoney(el, qboId, switchTab, moneyView, (v) => { moneyView = v; });
     else if (activeTab === "crew") mountPmCrewTab(el, qboId);
     else if (activeTab === "contacts") mountPmContacts(el, qboId);
-    else mountPmDocuments(el, qboId);
+    else mountPmDocuments(el, qboId, form);   // form = a folder to open (an upload box's shortcut)
   }
 
   renderTabs();
@@ -418,7 +418,7 @@ function wireDocDropTargets(host, uploadTo, afterUpload) {
   };
 }
 
-async function mountPmDocuments(container, qboId) {
+async function mountPmDocuments(container, qboId, openFolder = null) {
   container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading documents…</div>`;
   let data;
   try { data = await api(`/documents/project/${encodeURIComponent(qboId)}`); }
@@ -429,6 +429,8 @@ async function mountPmDocuments(container, qboId) {
   const tree = data.tree || [];
   let files = data.files || {};
   const expanded = new Set();
+  // 12/7: opened from a Steps upload box: that folder and its parents start open
+  if (openFolder) String(openFolder).split("/").forEach((_, i, a) => expanded.add(a.slice(0, i + 1).join("/")));
 
   const countDeep = (node) => {
     let n = (files[node.key] || []).length;

@@ -673,7 +673,7 @@ function render(container, entityId, d) {
   const estOfferLine = (a) => {
     const o = a.offer, cn = (o && o.crew_name) || crewName(a.crew_id) || "the crew";
     const lab = Number(a.labor) || 0;
-    const btns = (more) => `<span class="ml-auto flex items-center gap-2.5 flex-wrap">${more}<button type="button" data-est-script="${escapeHtml(a.qbo_id)}" class="text-[11.5px] font-semibold text-blue-600 hover:underline">Offer email</button></span>`;
+    const btns = (more) => `<span class="ml-auto flex items-center gap-2.5 flex-wrap">${more}<button type="button" data-est-script="${escapeHtml(a.qbo_id)}" class="text-[11.5px] font-semibold text-blue-600 hover:underline" title="See the offer email, open it in your email and save a copy in 7 Notes">Email the offer</button></span>`;
     const outside = `<button type="button" data-est-outside="${escapeHtml(a.qbo_id)}" class="text-[11.5px] font-semibold text-black/50 hover:underline" title="The offer went out by email, text or the Drive sheet: record when (and if it was accepted)">Sent outside the app</button>`;
     const proj = o && o.project_level ? ` <span class="text-black/45">(one offer for the whole project, before offers per estimate)</span>` : "";
     const proof = o && o.proof_document_id ? ` · <button type="button" data-srcdoc="${o.proof_document_id}" data-srcname="${escapeHtml(o.proof_name || "")}" class="text-[11.5px] font-semibold text-blue-600 hover:underline" title="Open the email or receipt">📎 ${escapeHtml(o.proof_name || "Proof")}</button>` : "";
@@ -1542,6 +1542,11 @@ function estimateOffer(a, project, crewLabel) {
 // 2026-12-04 (owner #40): the payments and housing are changed on the
 // estimate's crew card (the schedule), not in this window. The wording of the
 // email stays freely editable.
+// the offer email's subject, the same as the copy saved in 7 Notes
+function offerSubject(a, project) {
+  return `Job offer: ${project?.name || ""}${a.doc ? ` #${a.doc}` : ""}`.trim();
+}
+
 function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
   const cur = a;
   let changed = false;
@@ -1553,7 +1558,9 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
   overlay.style.zIndex = "100";
   overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
     <div class="text-base font-bold text-ink-900">Crew offer · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
-    <div class="text-[12px] text-black/50 mb-2">Edit the wording in the email if you like, then <b>Copy for email</b> and paste into Outlook: the payment schedule pastes as a table.${canSend ? " <b>Mark offer as sent</b> records it and saves the email and the payment schedule in the job's 7 Notes folder." : ""}</div>
+    <div class="text-[12px] text-black/50 mb-2">Edit the wording below if you like, then <b>Open in my email</b>: it starts the email to the crew boss in your own email app (Outlook) and copies the formatted offer, so you can paste it over the body to get the payment table. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.</div>
+    <div class="bl-ofm-f"><label><span>To</span><input class="input text-sm" data-f="to" placeholder="crew boss email"></label>
+      <label><span>Subject</span><input class="input text-sm" data-f="subject" value="${escapeHtml(offerSubject(a, project))}"></label></div>
     <div data-sched-note class="rounded-lg border border-black/10 bg-slate-50 px-3 py-2 mb-2 text-[12px] text-black/65">${cur.crew_schedule_id
       ? `The payment schedule in the email is the estimate's crew payment schedule (${n} payment${n === 1 ? "" : "s"}). To change the payments or the housing, close this and edit them on the estimate's crew card, then open the offer again.${hzLeft > 0.5 ? ` <b class="text-amber-700">${money(hzLeft)} of the ${money(cur.crew_housing)} housing isn't on the payments yet: type it in the Housing column first.</b>` : ""}`
       : `This estimate has no crew payment schedule yet. Close this, use <b>Build from dates</b> on the estimate's crew card (it needs the estimate's dates), then open the offer again.`}</div>
@@ -1561,7 +1568,9 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
     <div class="mt-3 flex items-center justify-end gap-2 flex-wrap"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
       <button data-copy class="rounded-lg border border-blue-600 text-blue-700 px-3 py-1.5 text-sm font-semibold hover:bg-blue-50">Copy for email</button>
-      ${canSend ? `<button data-send class="btn-primary text-sm px-4 py-1.5">Mark offer as sent</button>` : ""}</div></div>`;
+      <button data-mail class="rounded-lg border border-blue-600 bg-blue-600 text-white px-3 py-1.5 text-sm font-semibold hover:bg-blue-700">Open in my email</button>
+      ${canSend ? `<button data-send class="btn-primary text-sm px-4 py-1.5">Mark offer as sent</button>`
+        : (cur.offer && cur.offer.id && ["sent", "crew_accepted", "accepted"].includes(cur.offer.status) ? `<button data-emailed class="btn-primary text-sm px-4 py-1.5">Mark as emailed</button>` : "")}</div></div>`;
   document.body.appendChild(overlay);
   const pv = overlay.querySelector("[data-preview]");
   const msg = overlay.querySelector("[data-msg]");
@@ -1569,7 +1578,8 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
 
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("[data-close]").addEventListener("click", close);
-  overlay.querySelector("[data-copy]").addEventListener("click", async () => {
+  const fld = (k) => overlay.querySelector(`[data-f="${k}"]`);
+  const copyOffer = async () => {
     const html = pv.innerHTML, text = pv.innerText;
     try {
       await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]);
@@ -1578,8 +1588,41 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
       const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
       document.execCommand("copy"); sel.removeAllRanges();
     }
-    msg.className = "text-xs font-semibold text-emerald-700 mr-auto";
-    msg.textContent = "Copied. Paste it into the email.";
+  };
+  const say = (t, bad) => { msg.className = `text-xs font-semibold mr-auto ${bad ? "text-rose-700" : "text-emerald-700"}`; msg.textContent = t; };
+  // the crew boss's email for To (from the crew's record)
+  if (cur.crew_id) api(`/offers/crew-contact/${encodeURIComponent(cur.crew_id)}`).then((c) => {
+    if (c && c.email && !fld("to").value) fld("to").value = c.email;
+    if (c && !c.email) fld("to").placeholder = `No email on file for ${c.name || "the crew boss"}: type it`;
+  }).catch(() => {});
+  overlay.querySelector("[data-copy]").addEventListener("click", async () => {
+    await copyOffer();
+    say("Copied. Paste it into the email.");
+  });
+  // 12/7 (owner): open the offer in the office's own email, the same way the PM
+  // emails open (mailto). The formatted copy (with the payment table) goes on the
+  // clipboard first; a long offer leaves the body for that paste.
+  overlay.querySelector("[data-mail]").addEventListener("click", async () => {
+    await copyOffer();
+    const to = fld("to").value.trim(), subject = fld("subject").value;
+    const enc = (v) => encodeURIComponent(v);
+    let url = `mailto:${enc(to).replace(/%2C/gi, ",").replace(/%40/g, "@")}?subject=${enc(subject)}&body=${enc(pv.innerText)}`;
+    const long = url.length > 1900;
+    if (long) url = `mailto:${enc(to).replace(/%2C/gi, ",").replace(/%40/g, "@")}?subject=${enc(subject)}&body=${enc("(Paste the offer here: Ctrl+V)")}`;
+    window.location.href = url;
+    say(long ? "Opened in your email. The offer is on your clipboard: click in the body and paste (Ctrl+V). After you send it, come back and mark it."
+      : "Opened in your email. For the payment table, select the body there and paste (Ctrl+V): the formatted offer is on your clipboard. After you send it, come back and mark it.");
+  });
+  overlay.querySelector("[data-emailed]")?.addEventListener("click", async (e) => {
+    const b = e.currentTarget; b.disabled = true; say("Saving…");
+    try {
+      const r = await api(`/offers/${cur.offer.id}/emailed`, { method: "POST", body: JSON.stringify({
+        to: fld("to").value.trim() || null, subject: fld("subject").value, script_html: pv.innerHTML, script_text: pv.innerText }) });
+      const files = (r.docs || []).map((d) => d.filename);
+      panelNote(null, files.length ? `Saved in 7 Notes: ${files.join(", ")}` : (r.docs_error ? `The copy didn't save: ${r.docs_error}` : "Saved."));
+      changed = true;
+      close();
+    } catch (err) { b.disabled = false; say("Couldn't save: " + (err?.message || "error"), true); }
   });
   overlay.querySelector("[data-send]")?.addEventListener("click", async (e) => {
     const b = e.currentTarget; b.disabled = true; msg.textContent = "Saving…";
@@ -1587,7 +1630,7 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
       const labor = ((Number(cur.labor) || 0) + (Number(cur.crew_housing) || 0)) || off.labor;   // #32: the offer's total
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
         crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
-        script_html: pv.innerHTML, script_text: pv.innerText }) });
+        script_html: pv.innerHTML, script_text: pv.innerText, to: fld("to").value.trim() || null, subject: fld("subject").value }) });
       const files = (r.docs || []).map((d) => d.filename);
       panelNote(null, files.length ? `Offer recorded. Saved in 7 Notes: ${files.join(", ")}` : (r.docs_error ? `Offer recorded. The files didn't save: ${r.docs_error}` : "Offer recorded."));
       changed = true;

@@ -382,6 +382,9 @@ class OfferCreate(BaseModel):
     estimate_qbo_id: Optional[str] = None
     script_html: Optional[str] = None
     script_text: Optional[str] = None
+    # 12/7 (owner): "Open in my email" fills To / Subject; kept on the .eml copy
+    to: Optional[str] = None
+    subject: Optional[str] = None
 
 
 @router.post("/project/{entity_id}")
@@ -407,17 +410,19 @@ def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)
         conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND status = 'sent'
                              AND (estimate_qbo_id <=> :q)"""), {"e": entity_id, "q": body.estimate_qbo_id})
         res = conn.execute(text("""
-            INSERT INTO work_offers (entity_id, crew_id, labor_amount, scope, status, sent_at, created_by_user_id, estimate_qbo_id)
-            VALUES (:e,:c,:amt,:sc,'sent',NOW(),:u,:q)
+            INSERT INTO work_offers (entity_id, crew_id, labor_amount, scope, status, sent_at, created_by_user_id, estimate_qbo_id,
+                                     script_html, script_text, emailed_to)
+            VALUES (:e,:c,:amt,:sc,'sent',NOW(),:u,:q,:sh,:stx,:to)
         """), {"e": entity_id, "c": company_id, "amt": body.labor_amount,
-               "sc": (body.scope or None), "u": user.get("id"), "q": body.estimate_qbo_id})
+               "sc": (body.scope or None), "u": user.get("id"), "q": body.estimate_qbo_id,
+               "sh": body.script_html or None, "stx": body.script_text or None, "to": (body.to or "").strip()[:500] or None})
         crew_name = conn.execute(text("SELECT name FROM work_crews WHERE id = :c"), {"c": company_id}).scalar()
     out = {"ok": True, "id": res.lastrowid, "docs": []}
     if body.estimate_qbo_id:
         try:
             from app.offers import docs as OD
             out["docs"] = OD.save_offer_docs(entity_id, body.estimate_qbo_id, crew_name, body.script_html,
-                                             body.script_text, user.get("id"))
+                                             body.script_text, user.get("id"), to=body.to, subject=body.subject)
         except Exception as exc:  # noqa: BLE001 - the offer stands; say what didn't save
             out["docs_error"] = str(exc)[:300]
     return out
@@ -787,6 +792,54 @@ def withdraw(offer_id: int, user=Depends(get_current_user)):
     if not n:
         raise HTTPException(status_code=404, detail="No sent offer to withdraw")
     return {"ok": True}
+
+
+class OfferEmailed(BaseModel):
+    to: Optional[str] = None
+    subject: Optional[str] = None
+    script_html: Optional[str] = None
+    script_text: Optional[str] = None
+
+
+@router.post("/{offer_id}/emailed")
+def offer_emailed(offer_id: int, body: OfferEmailed, user=Depends(get_current_user)):
+    """12/7 (owner): an offer already recorded was emailed (again) from the
+    office's own email: keep the wording on the offer (the crew portal shows
+    it) and file a copy of the email in the job's 7 Notes folder."""
+    _require_office(user)
+    with engine.begin() as conn:
+        o = conn.execute(text("""SELECT o.id, o.entity_id, o.estimate_qbo_id, o.status, wc.name AS crew
+                                 FROM work_offers o LEFT JOIN work_crews wc ON wc.id = o.crew_id WHERE o.id = :i"""),
+                         {"i": offer_id}).mappings().first()
+        if not o:
+            raise HTTPException(status_code=404, detail="Offer not found")
+        if body.script_html or body.script_text:
+            conn.execute(text("""UPDATE work_offers SET script_html = :h, script_text = :t,
+                                 emailed_to = COALESCE(:to, emailed_to) WHERE id = :i"""),
+                         {"h": body.script_html or None, "t": body.script_text or None,
+                          "to": (body.to or "").strip()[:500] or None, "i": offer_id})
+    out = {"ok": True, "docs": []}
+    try:
+        from app.offers import docs as OD
+        out["docs"] = OD.save_offer_email(o["entity_id"], o["estimate_qbo_id"], o["crew"], body.script_html,
+                                          body.script_text, user.get("id"), to=body.to, subject=body.subject)
+    except Exception as exc:  # noqa: BLE001 - the record stands; say what didn't save
+        out["docs_error"] = str(exc)[:300]
+    from app.audit import record_audit
+    record_audit(user, "crew_offer.emailed", "work_offer", offer_id, o["entity_id"], {"to": body.to})
+    return out
+
+
+@router.get("/crew-contact/{crew_id}")
+def crew_contact(crew_id: int, user=Depends(get_current_user)):
+    """The crew company's boss name and email, for the offer email's To line."""
+    _require_office(user)
+    with engine.connect() as conn:
+        cid = _company_of(conn, crew_id)
+        r = conn.execute(text("SELECT name, boss_name, email FROM work_crews WHERE id = :c"), {"c": cid or crew_id}).mappings().first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Unknown crew")
+    return {"company": r["name"], "name": r["boss_name"] or r["name"], "email": r["email"]}
 
 
 @router.get("/crew/{crew_id}")
