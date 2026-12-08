@@ -96,6 +96,7 @@ def _offer_rows(conn, where, params):
         SELECT o.id, o.entity_id, o.crew_id, o.labor_amount, o.scope, o.status,
                o.sent_at, o.responded_at, o.response_note, o.estimate_qbo_id,
                o.accepted_via, o.approved_at, o.proof_document_id, pd.original_filename AS proof_name,
+               o.replaced_at, o.replaces_offer_id,
                COALESCE(pc.id, wc.id) AS company_id,
                TRIM(CONCAT(COALESCE(pc.name, wc.name, ''),
                     CASE WHEN COALESCE(pc.boss_name, wc.boss_name) IS NOT NULL
@@ -117,6 +118,9 @@ def _offer_rows(conn, where, params):
         "response_note": r["response_note"],
         "accepted_via": r["accepted_via"], "approved_at": str(r["approved_at"]) if r["approved_at"] else None,
         "proof_document_id": r["proof_document_id"], "proof_name": r["proof_name"],
+        # 12/8: "Change offer" (0141): set aside / the offer this one revises
+        "replaced_at": str(r["replaced_at"]) if r["replaced_at"] else None,
+        "replaces_offer_id": r["replaces_offer_id"],
     } for r in rows]
 
 
@@ -387,6 +391,17 @@ class OfferCreate(BaseModel):
     subject: Optional[str] = None
 
 
+def _set_aside_offer(conn, entity_id, estimate_qbo_id):
+    """The offer "Change offer" set aside for this estimate that no later offer has
+    revised yet (12/8), or None."""
+    return conn.execute(text("""
+        SELECT o.id FROM work_offers o
+        WHERE o.entity_id = :e AND (o.estimate_qbo_id <=> :q OR o.estimate_qbo_id IS NULL)
+          AND o.status = 'withdrawn' AND o.replaced_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM work_offers n WHERE n.replaces_offer_id = o.id)
+        ORDER BY (o.estimate_qbo_id <=> :q) DESC, o.id DESC LIMIT 1"""), {"e": entity_id, "q": estimate_qbo_id}).scalar()
+
+
 @router.post("/project/{entity_id}")
 def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)):
     _require_office(user)
@@ -409,13 +424,16 @@ def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)
         # A new offer for the same estimate replaces one still waiting.
         conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND status = 'sent'
                              AND (estimate_qbo_id <=> :q)"""), {"e": entity_id, "q": body.estimate_qbo_id})
+        # 12/8: after "Change offer", the next offer for the estimate is the revised one
+        revises = _set_aside_offer(conn, entity_id, body.estimate_qbo_id)
         res = conn.execute(text("""
             INSERT INTO work_offers (entity_id, crew_id, labor_amount, scope, status, sent_at, created_by_user_id, estimate_qbo_id,
-                                     script_html, script_text, emailed_to)
-            VALUES (:e,:c,:amt,:sc,'sent',NOW(),:u,:q,:sh,:stx,:to)
+                                     script_html, script_text, emailed_to, replaces_offer_id)
+            VALUES (:e,:c,:amt,:sc,'sent',NOW(),:u,:q,:sh,:stx,:to,:rv)
         """), {"e": entity_id, "c": company_id, "amt": body.labor_amount,
                "sc": (body.scope or None), "u": user.get("id"), "q": body.estimate_qbo_id,
-               "sh": body.script_html or None, "stx": body.script_text or None, "to": (body.to or "").strip()[:500] or None})
+               "sh": body.script_html or None, "stx": body.script_text or None, "to": (body.to or "").strip()[:500] or None,
+               "rv": revises})
         crew_name = conn.execute(text("SELECT name FROM work_crews WHERE id = :c"), {"c": company_id}).scalar()
     out = {"ok": True, "id": res.lastrowid, "docs": []}
     if body.estimate_qbo_id:
@@ -457,18 +475,19 @@ def record_outside_offer(entity_id: str, body: OutsideOffer, user=Depends(get_cu
         company_id = _company_of(conn, body.crew_id)
         if not company_id:
             raise HTTPException(status_code=400, detail="Unknown crew")
+        revises = _set_aside_offer(conn, entity_id, body.estimate_qbo_id)   # 12/8: a revised offer sent outside the app
         res = conn.execute(text("""
             INSERT INTO work_offers (entity_id, crew_id, labor_amount, scope, status, sent_at, responded_at,
                                      response_note, created_by_user_id, responded_by_user_id, estimate_qbo_id,
-                                     accepted_via, approved_at, approved_by_user_id, proof_document_id)
-            VALUES (:e, :c, :amt, :sc, :st, :sent, :acc, :n, :u, :ru, :q, :via, :apr, :ru, :pd)"""),
+                                     accepted_via, approved_at, approved_by_user_id, proof_document_id, replaces_offer_id)
+            VALUES (:e, :c, :amt, :sc, :st, :sent, :acc, :n, :u, :ru, :q, :via, :apr, :ru, :pd, :rv)"""),
             {"e": entity_id, "c": company_id, "amt": body.labor_amount or 0, "sc": None,
              "st": "accepted" if acc else "sent", "sent": sent, "acc": acc,
              "n": ("Sent outside the app" + (f" · accepted {VIA_LABEL.get(body.via, 'outside the app')}" if acc else "")
                    + (f": {body.note}" if body.note else ""))[:1000],
              "u": user.get("id"), "ru": user.get("id") if acc else None, "q": body.estimate_qbo_id,
              "via": (body.via if body.via in VIA_LABEL else "other") if acc else None,
-             "apr": datetime.now() if acc else None, "pd": body.proof_document_id})
+             "apr": datetime.now() if acc else None, "pd": body.proof_document_id, "rv": revises})
         oid = res.lastrowid
         if acc:
             conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND id <> :i AND status = 'sent'
@@ -791,6 +810,30 @@ def withdraw(offer_id: int, user=Depends(get_current_user)):
                                  WHERE id=:id AND status='sent'"""), {"id": offer_id}).rowcount
     if not n:
         raise HTTPException(status_code=404, detail="No sent offer to withdraw")
+    return {"ok": True}
+
+
+@router.post("/{offer_id}/change")
+def change_offer(offer_id: int, user=Depends(get_current_user)):
+    """12/8 (owner): "Change offer" on an accepted offer (or one the crew accepted
+    that waits for approval). The offer is set aside (withdrawn + replaced_at) so the
+    office can fix the crew payment schedule and send a revised offer; the crew
+    accepts it again and the office approves again. The crew STAYS on the job and
+    the schedule: nothing about the assignment or the dates changes here."""
+    _require_office(user)
+    with engine.begin() as conn:
+        o = conn.execute(text("SELECT entity_id, status, response_note FROM work_offers WHERE id=:id"),
+                         {"id": offer_id}).mappings().first()
+        if not o or o["status"] not in ("accepted", "crew_accepted"):
+            raise HTTPException(status_code=400, detail="Only an accepted offer (or one waiting for approval) can be changed")
+        note = " · ".join(x for x in [o["response_note"], "Set aside to send a revised offer"] if x)
+        conn.execute(text("""UPDATE work_offers SET status='withdrawn', replaced_at=NOW(), replaced_by_user_id=:u,
+                             response_note=:n WHERE id=:id"""), {"u": user.get("id"), "n": note[:1000], "id": offer_id})
+    try:
+        from app.audit import record_audit
+        record_audit(user, "crew_offer.changed", "work_offer", offer_id, o["entity_id"], {"was": o["status"]})
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True}
 
 

@@ -185,8 +185,9 @@ function offerView(o) {
 
 function offersHtml(offers) {
   return `<div class="crx-offers">${offers.map((o) => `<div class="crx-of">
-      <div class="crx-ofh"><b>${esc(o.job || "Job " + o.job_id)}</b><span class="amt">${usd(o.amount)}</span></div>
-      <div class="crx-sub">Sent ${esc(fd(o.sent_at))} · labor for this job</div>
+      <div class="crx-ofh"><b>${esc(o.job || "Job " + o.job_id)}</b><span class="amt">${o.daily ? `${usd(o.daily.rate)}/day` : usd(o.amount)}</span></div>
+      ${o.revised ? `<div class="crx-ofrev">Revised offer: it replaces the offer you accepted before. Please look it over and accept it again.</div>` : ""}
+      <div class="crx-sub">Sent ${esc(fd(o.sent_at))} · ${o.daily ? `daily rate, about ${esc(String(o.daily.days))} days: paid for the days worked` : "labor for this job"}</div>
       ${o.scope ? `<div class="crx-scope">${esc(o.scope)}</div>` : ""}
       ${offerView(o)}
       ${o.status === "crew_accepted" ? `<div class="crx-ofw">✓ You accepted. Waiting for the office to confirm.</div>`

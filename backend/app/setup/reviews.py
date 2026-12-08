@@ -32,6 +32,9 @@ STEPS_FOR = {
     "change_order": ["qbo_estimate", "invoice_schedule", "crew_schedule", "expense_schedule", "dates"],
     "crew": ["crew", "crew_schedule"],
     "contract": ["invoice_schedule"],
+    # 12/8 (owner #45): an approved estimate's contract labor changed (e.g. a day
+    # added to a daily-rate job): the crew pay schedule follows the labor
+    "labor": ["crew_schedule"],
 }
 DATE_FIELDS = ("start_date", "end_date", "overage_days")
 REASONS = [
@@ -398,8 +401,17 @@ def _from_estimates(conn, live_eids):
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :e)
         SELECT e, COUNT(*), SUM(total_amt) FROM latest
         WHERE rn = 1 AND st IN ('Accepted', 'Converted', 'Closed') GROUP BY e""", "e"), {"e": list(live_eids)}).all()}
-    seen = {str(r[0]): (int(r[1]), float(r[2])) for r in conn.execute(_in(
-        "SELECT entity_id, est_n, est_total FROM project_setup_watch WHERE entity_id IN :e", "e"), {"e": list(live_eids)}).all()}
+    seen, seen_labor = {}, {}
+    for r in conn.execute(_in(
+            "SELECT entity_id, est_n, est_total, est_labor FROM project_setup_watch WHERE entity_id IN :e", "e"),
+            {"e": list(live_eids)}).all():
+        seen[str(r[0])] = (int(r[1]), float(r[2]))
+        if r[3] is not None:   # NULL = not seeded yet (0142): the first pass only records it
+            try:
+                seen_labor[str(r[0])] = json.loads(r[3]) if isinstance(r[3], (str, bytes)) else dict(r[3])
+            except (TypeError, ValueError):
+                pass
+    labor_now = _labor_by_estimate(conn, live_eids)
     reasons = defaultdict(list)
     for e in live_eids:
         n, tot = cur.get(e, (0, 0.0))
@@ -415,10 +427,40 @@ def _from_estimates(conn, live_eids):
                 why = f"Contract value changed in QuickBooks: ${t0:,.0f} → ${tot:,.0f}"
                 add(conn, e, "contract", why, by="QuickBooks")
                 reasons[e].append(why)
-        conn.execute(text("""INSERT INTO project_setup_watch (entity_id, est_n, est_total, checked_at) VALUES (:e, :n, :t, NOW())
-                             ON DUPLICATE KEY UPDATE est_n = VALUES(est_n), est_total = VALUES(est_total), checked_at = NOW()"""),
-                     {"e": e, "n": n, "t": round(tot, 2)})
+        # 12/8 (owner #45): an estimate already on the job whose contract labor changed
+        # (a new estimate is a change order above, which reopens the crew schedule)
+        if e in seen_labor:
+            for q, (doc, amt) in labor_now.get(e, {}).items():
+                old = seen_labor[e].get(q)
+                if old is not None and abs(float(old[1] or 0) - amt) > 1:
+                    why = (f"Contract labor on #{doc or '?'} changed ${float(old[1] or 0):,.0f} → ${amt:,.0f}: "
+                           f"check the crew pay schedule")
+                    add(conn, e, "labor", why, by="QuickBooks")
+                    reasons[e].append(why)
+        conn.execute(text("""INSERT INTO project_setup_watch (entity_id, est_n, est_total, est_labor, checked_at)
+                             VALUES (:e, :n, :t, :l, NOW())
+                             ON DUPLICATE KEY UPDATE est_n = VALUES(est_n), est_total = VALUES(est_total),
+                                                     est_labor = VALUES(est_labor), checked_at = NOW()"""),
+                     {"e": e, "n": n, "t": round(tot, 2), "l": json.dumps(labor_now.get(e, {}))})
     return reasons
+
+
+def _labor_by_estimate(conn, eids):
+    """{eid: {estimate qbo_id: [doc number, contract labor $]}} for each approved
+    estimate's latest version: its 'Contract Labor…' lines at the crew's cost (the
+    same figure Setup shows as the estimate's contract labor)."""
+    out = defaultdict(dict)
+    for e, q, doc, amt in conn.execute(_in("""
+        WITH latest AS (
+          SELECT id, customer_qbo_id AS e, qbo_id, doc_number, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
+                 ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
+          FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :e)
+        SELECT l.e, l.qbo_id, l.doc_number, ROUND(SUM(COALESCE(sl.cost_amount, sl.amount)), 2)
+        FROM latest l JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = l.id
+        WHERE l.rn = 1 AND l.st IN ('Accepted', 'Converted', 'Closed') AND sl.item_name LIKE 'Contract Labor%'
+        GROUP BY l.e, l.qbo_id, l.doc_number""", "e"), {"e": list(eids)}).all():
+        out[str(e)][str(q)] = [doc, float(amt or 0)]
+    return out
 
 
 def process(conn):

@@ -197,7 +197,8 @@ def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_t
         if script_html or script_text:
             subject = (subject or "").strip() or f"Job offer: {sd['project']}{' ' + est if est else ''}"
             e = offer_eml(subject, script_html, script_text, to=(to or "").strip() or None)
-            fn = _safe(f"Crew offer - {job} {est} - {crew_name or 'crew'} - {stamp}") + ".eml"
+            kind = "Revised crew offer" if subject.lower().startswith("revised") else "Crew offer"   # 12/8 Change offer
+            fn = _safe(f"{kind} - {job} {est} - {crew_name or 'crew'} - {stamp}") + ".eml"
             out.append({"id": _put(conn, entity_id, fn, e, "message/rfc822", user_id), "filename": fn})
     return out
 

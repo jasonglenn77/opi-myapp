@@ -672,6 +672,11 @@ def _crew_plan(labor, start, end, po_date, lead_days=7):
     first = _first_crew_payday(po_date, start)
     last = _payday_after(end - timedelta(days=1))
     if last < first:
+        # 2026-12-08 (#42, owner): a short job finished before the "2nd payday after
+        # the PO" is paid on the first payday on/after its last day, in arrears, but
+        # never before the first payday after the PO (8197: PO 12/4, work 12/9-12/13
+        # -> 12/18, not 1/1/27). Matches the office's own edits on 8203, 8099, 8197.
+        first = max(last, _payday_after(po_date)) if po_date else last
         last = first
     days = [first + timedelta(days=14 * i) for i in range((last - first).days // 14 + 1)]
     n = len(days)
@@ -1217,6 +1222,8 @@ def _estimate_offers(conn, entity_id, ests):
     offer from before (naming no estimate) counts for every estimate whose crew is
     that company (shown as the project offer)."""
     offers = _offer_rows(conn, "o.entity_id = :e AND o.status <> 'withdrawn'", {"e": entity_id})
+    set_aside = _offer_rows(conn, "o.entity_id = :e AND o.status = 'withdrawn' AND o.replaced_at IS NOT NULL", {"e": entity_id})
+    by_id = {o["id"]: o for o in set_aside}
     company = {r[0]: r[1] for r in conn.execute(text("SELECT id, COALESCE(parent_id, id) FROM work_crews")).all()}
     rank = {"accepted": 0, "crew_accepted": 1, "sent": 2, "declined": 3}   # 12/7: crew_accepted waits for approval
     out = {}
@@ -1227,9 +1234,21 @@ def _estimate_offers(conn, entity_id, ests):
             co = company.get(e["crew_id"])
             mine = [o for o in offers if not o.get("estimate_qbo_id") and o.get("company_id") == co]
             legacy = bool(mine)
-        if mine:
-            best = sorted(mine, key=lambda o: (rank.get(o["status"], 9), -(o["id"] or 0)))[0]
-            out[e["qbo_id"]] = {**best, "project_level": legacy}
+        # 12/8 "Change offer": the offer set aside for this estimate (crew stays on);
+        # until a revised offer goes out the card says so ("replaced"), and the
+        # revised offer carries what it replaced.
+        aside = [o for o in set_aside if o.get("estimate_qbo_id") == e["qbo_id"]
+                 or (not o.get("estimate_qbo_id") and e.get("crew_id") and o.get("company_id") == company.get(e["crew_id"]))]
+        rep = max(aside, key=lambda o: o["id"]) if aside else None
+        best = sorted(mine, key=lambda o: (rank.get(o["status"], 9), -(o["id"] or 0)))[0] if mine else None
+        if rep and (not best or best["id"] < rep["id"]):
+            out[e["qbo_id"]] = {**rep, "status": "replaced", "project_level": not rep.get("estimate_qbo_id")}
+        elif best:
+            prev = by_id.get(best.get("replaces_offer_id"))
+            out[e["qbo_id"]] = {**best, "project_level": legacy,
+                                "revises": ({"id": prev["id"], "status_was": "accepted" if prev.get("approved_at") else "crew_accepted",
+                                             "responded_at": prev.get("responded_at"), "labor_amount": prev.get("labor_amount"),
+                                             "replaced_at": prev.get("replaced_at")} if prev else None)}
     return out
 
 

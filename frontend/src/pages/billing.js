@@ -678,12 +678,19 @@ function render(container, entityId, d) {
     const proj = o && o.project_level ? ` <span class="text-black/45">(one offer for the whole project, before offers per estimate)</span>` : "";
     const proof = o && o.proof_document_id ? ` · <button type="button" data-srcdoc="${o.proof_document_id}" data-srcname="${escapeHtml(o.proof_name || "")}" class="text-[11.5px] font-semibold text-blue-600 hover:underline" title="Open the email or receipt">📎 ${escapeHtml(o.proof_name || "Proof")}</button>` : "";
     const noteLine = o && o.response_note ? `<span class="bl-offer-note">${escapeHtml(o.response_note)}</span>` : "";
-    if (o && o.status === "accepted") return `<div class="bl-offer bl-offer-ok"><b>✓ Offer accepted</b> ${escapeHtml(cn)} · ${money(o.labor_amount || lab)}${o.responded_at ? ` · ${shortDate(o.responded_at)}` : ""}${o.accepted_via ? ` ${escapeHtml(VIA[o.accepted_via] || "")}` : ""}${proof}${proj}${btns("")}${noteLine}</div>`;
-    if (o && o.status === "crew_accepted") return `<div class="bl-offer bl-offer-approve"><b>${escapeHtml(cn)} accepted in the crew portal</b>${o.responded_at ? ` ${shortDate(o.responded_at)}` : ""} · ${money(o.labor_amount || lab)}. Approve it to put the crew on this job.${proj}${btns(`<button type="button" data-offer-approve="${o.id}" class="text-[12px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg px-3 py-1">Approve</button><button type="button" data-offer-noapprove="${o.id}" class="text-[11.5px] font-semibold text-rose-700 hover:underline">Not approved…</button>`)}${noteLine}</div>`;
-    if (o && o.status === "sent") return `<div class="bl-offer bl-offer-sent"><b>Offer sent</b> to ${escapeHtml(cn)}${o.sent_at ? ` ${shortDate(o.sent_at)}` : ""}, no answer yet${proj}${btns(`<button type="button" data-offer-accept="${o.id}" class="text-[11.5px] font-bold text-emerald-700 hover:underline" title="The crew accepted by phone, email or text: record it with a note and the email">Record accepted…</button><button type="button" data-offer-withdraw="${o.id}" class="text-[11.5px] font-semibold text-black/50 hover:underline">Withdraw</button>`)}</div>`;
+    // 12/8 (owner): "Change offer" on an accepted offer: it's set aside, the crew stays
+    // on the job, the payments are fixed here and a revised offer goes out.
+    const change = o ? `<button type="button" data-offer-change="${o.id}" class="text-[11.5px] font-semibold text-black/55 hover:underline" title="Made a mistake? Set this offer aside, fix the dates or payments and send a revised offer. The crew stays on the job.">Change offer…</button>` : "";
+    const rev = o && o.revises ? ` <span class="bl-offer-rev" title="This is a revised offer">Revised${o.sent_at ? ` ${shortDate(o.sent_at)}` : ""}, replaces the offer ${o.revises.status_was === "accepted" ? "accepted" : "the crew accepted"}${o.revises.responded_at ? ` ${shortDate(o.revises.responded_at)}` : ""}${o.revises.labor_amount ? ` (${money(o.revises.labor_amount)})` : ""}</span>` : "";
+    if (o && o.status === "accepted") return `<div class="bl-offer bl-offer-ok"><b>✓ Offer accepted</b> ${escapeHtml(cn)} · ${money(o.labor_amount || lab)}${o.responded_at ? ` · ${shortDate(o.responded_at)}` : ""}${o.accepted_via ? ` ${escapeHtml(VIA[o.accepted_via] || "")}` : ""}${proof}${proj}${rev}${btns(change)}${noteLine}</div>`;
+    if (o && o.status === "crew_accepted") return `<div class="bl-offer bl-offer-approve"><b>${escapeHtml(cn)} accepted ${o.revises ? "the revised offer " : ""}in the crew portal</b>${o.responded_at ? ` ${shortDate(o.responded_at)}` : ""} · ${money(o.labor_amount || lab)}. Approve it to put the crew on this job.${proj}${rev}${btns(`<button type="button" data-offer-approve="${o.id}" class="text-[12px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg px-3 py-1">Approve</button><button type="button" data-offer-noapprove="${o.id}" class="text-[11.5px] font-semibold text-rose-700 hover:underline">Not approved…</button>${change}`)}${noteLine}</div>`;
+    if (o && o.status === "sent") return `<div class="bl-offer bl-offer-sent"><b>${o.revises ? "Revised offer sent" : "Offer sent"}</b> to ${escapeHtml(cn)}${o.sent_at ? ` ${shortDate(o.sent_at)}` : ""}, no answer yet${proj}${rev}${btns(`<button type="button" data-offer-accept="${o.id}" class="text-[11.5px] font-bold text-emerald-700 hover:underline" title="The crew accepted by phone, email or text: record it with a note and the email">Record accepted…</button><button type="button" data-offer-withdraw="${o.id}" class="text-[11.5px] font-semibold text-black/50 hover:underline">Withdraw</button>`)}</div>`;
     if (!a.crew_id) return `<div class="bl-offer bl-offer-none">Pick the crew company for this estimate (Assignment) to send its offer.</div>`;
-    if (!(a.crew_installments || []).length) return `<div class="bl-offer bl-offer-none">Offer: build this payment schedule first (it goes out with the offer).</div>`;
-    return `<div class="bl-offer bl-offer-none">${o && o.status === "declined" ? `<b>${escapeHtml(cn)} declined.</b> ` : "<b>Offer not sent</b> "}${escapeHtml(cn)} · ${money(lab)}${btns(`${outside}<button type="button" data-est-send="${escapeHtml(a.qbo_id)}" class="text-[12px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg px-3 py-1">Send offer…</button>`)}</div>`;
+    const aside = o && o.status === "replaced"
+      ? `<b>Changing the offer.</b> The offer ${escapeHtml(cn)} accepted${o.responded_at ? ` ${shortDate(o.responded_at)}` : ""} (${money(o.labor_amount || lab)}) is set aside; the crew stays on this job. Fix the dates or payments on this card, then send the revised offer. The crew accepts it again and you approve it again. `
+      : "";
+    if (!(a.crew_installments || []).length) return `<div class="bl-offer bl-offer-none">${aside}Offer: build this payment schedule first (it goes out with the offer).</div>`;
+    return `<div class="bl-offer ${aside ? "bl-offer-sent" : "bl-offer-none"}">${aside || (o && o.status === "declined" ? `<b>${escapeHtml(cn)} declined.</b> ${escapeHtml(cn)} · ${money(lab)}` : `<b>Offer not sent</b> ${escapeHtml(cn)} · ${money(lab)}`)}${btns(`${outside}<button type="button" data-est-send="${escapeHtml(a.qbo_id)}" class="text-[12px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg px-3 py-1">${aside ? "Send revised offer…" : "Send offer…"}</button>`)}</div>`;
   };
   const crewActualsTotal = (crew.actuals || []).reduce((s, a) => s + (a.amount || 0), 0);
   // On a complete project the actual bills ARE the story — surface them open, with
@@ -1081,6 +1088,29 @@ function render(container, entityId, d) {
       });
       return;
     }
+    // 12/8 (owner): Change offer: confirm in place (no pop-up), then set it aside
+    const oChange = e.target.closest("[data-offer-change]");
+    if (oChange) {
+      const line = oChange.closest(".bl-offer");
+      if (!line || line.nextElementSibling?.matches("[data-change-form]")) return;
+      const f = document.createElement("form");
+      f.setAttribute("data-change-form", "");
+      f.className = "bl-outside";
+      f.innerHTML = `<b class="text-[12px]">Change this offer?</b>
+        <span class="text-[12px] text-black/60">It's set aside and the crew stays on the job. Fix the dates or payments on this card, then send the revised offer: the crew accepts it again and you approve it again.</span>
+        <button type="submit" class="bl-sum-btn">Change the offer</button><button type="button" data-ch-cancel class="text-[11.5px] text-black/50 hover:underline">Cancel</button>`;
+      line.after(f);
+      f.querySelector("[data-ch-cancel]").addEventListener("click", () => f.remove());
+      f.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const b = f.querySelector("button[type=submit]"); b.disabled = true;
+        try {
+          await api(`/offers/${oChange.getAttribute("data-offer-change")}/change`, { method: "POST" });
+          await reload();
+        } catch (err) { b.disabled = false; panelNote(container, "Couldn't change the offer: " + (err?.message || "error")); }
+      });
+      return;
+    }
     const oWithdraw = e.target.closest("[data-offer-withdraw]");
     if (oWithdraw) {
       try { await api(`/offers/${oWithdraw.getAttribute("data-offer-withdraw")}/withdraw`, { method: "POST" }); await reload(); }
@@ -1158,7 +1188,7 @@ function render(container, entityId, d) {
     if (es) {
       const a = est.accepted.find((x) => String(x.qbo_id) === String(es.dataset.estScript || es.dataset.estSend));
       if (!a) return;
-      const canSend = !!a.crew_id && (!a.offer || a.offer.status === "declined");
+      const canSend = !!a.crew_id && (!a.offer || a.offer.status === "declined" || a.offer.status === "replaced");   // 12/8: revised offer
       openEstimateOfferModal({ entityId, a, project: p, crewLabel: crewName(a.crew_id) || "the crew", canSend, onSent: reload });
       return;
     }
@@ -1468,14 +1498,24 @@ function estimateOffer(a, project, crewLabel) {
   const md = (iso) => { if (!iso) return "TBD"; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${Number(m)}/${Number(d)}/${y}`; };
   const m2 = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const scope = (a.offer_scope || "").trim() || "[Add the Installation (Labor) scope from the estimate]";
-  const head = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : " - start TBD"} - ${money(labor)}${hz ? ` (${money(labor - hz)} labor + ${money(hz)} housing)` : ""}${a.doc ? ` (estimate #${a.doc})` : ""}`;
   // 2026-12-03 (#28): a daily-rate estimate says so instead of "lump sum".
+  // 12/8 (owner #45): a daily-rate offer shows the rate, the estimated dates and
+  // days, and NO total: the crew is paid for the days actually worked, so the
+  // payment table gives the dates and "days worked × rate" instead of amounts.
   const dr = a.offer_daily;
+  const drDays = dr ? `${dr.days} day${Number(dr.days) === 1 ? "" : "s"}` : "";
+  const head = `${company}${location ? ": " + location : ""}${start ? " - " + dowOf(start) + " " + longDate(start) : " - start TBD"} - `
+    + (dr ? `daily rate ${m2(dr.rate)}/day, estimated ${drDays}${hz ? ` + ${money(hz)} housing` : ""}`
+      : `${money(labor)}${hz ? ` (${money(labor - hz)} labor + ${money(hz)} housing)` : ""}`)
+    + `${a.doc ? ` (estimate #${a.doc})` : ""}`;
+  // 12/8 (owner): after "Change offer", the new email is the revised offer
+  const was = a.offer && a.offer.status === "replaced" ? a.offer : null;
+  const revLine = was ? `REVISED OFFER: this offer replaces the offer you accepted${was.responded_at ? ` on ${md(was.responded_at)}` : ""}. Please review the changes and accept it again in the crew portal.` : "";
   const intro = [
     "Please see the official offer below. The Payment Schedule below shows you when to send an invoice for payment and when it's expected to pay. This is subject to change.",
     "",
     "Offer is based on a 5 man crew, working 7am-7pm",
-    dr ? `Offer is based on a daily rate of ${m2(dr.rate)}/day, estimated (${dr.days}) days = ${m2(dr.total)}; paid for the days actually worked.`
+    dr ? `Offer is based on a daily rate of ${m2(dr.rate)}/day for an estimated ${drDays} (${md(start)} to ${md(end)}). You are paid for the days actually worked: if the job takes fewer or more days, the payments change with it.`
       : "Offer is based on a lump sum",
     hz ? `The payments include ${m2(hz)} for housing: the crew books and pays for its own housing. Each payment shows its labor and housing parts.` : "",
     "",
@@ -1484,10 +1524,15 @@ function estimateOffer(a, project, crewLabel) {
     "Delays, changes or issues related to the customer or equipment needs to be reported to the PM ASAP.",
   ];
   // plain text (pastes anywhere)
-  const L = [...intro.filter((x, k) => k !== 4 || x), "", head, "", "Scope of work:", scope, "", "Payment Schedule:"];
+  const L = [...(revLine ? [revLine, ""] : []), ...intro.filter((x, k) => k !== 4 || x), "", head, "", "Scope of work:", scope, "", "Payment Schedule:"];
   L.push(`  Project: ${company}${num ? " #" + num : ""}   Start ${md(start)}   End ${md(end)}`);
-  L.push(`  Contract value ${m2(labor)}${hz ? ` (labor ${m2(labor - hz)} + housing ${m2(hz)})` : ""}   Paid to date ${m2(paid)}   Remaining ${m2(labor - paid)}`);
-  if (hz) {
+  const drAmt = (i) => `Days worked x ${m2(dr.rate)}${Number(i.housing) ? ` + ${m2(i.housing)} housing` : ""}`;
+  if (dr) {
+    L.push(`  Daily rate ${m2(dr.rate)}/day   Estimated ${drDays}${hz ? `   Housing ${m2(hz)}` : ""}   Paid for the days actually worked`);
+    L.push("  #   Payment date   Amount                                Send invoice   Comments");
+    insts.forEach((i, k) => L.push(`  ${String(k + 1).padEnd(3)} ${md(i.pay_date).padEnd(14)} ${drAmt(i).padEnd(37)} ${md(sendOf(i)).padEnd(14)} ${i.note || ""}`));
+  } else L.push(`  Contract value ${m2(labor)}${hz ? ` (labor ${m2(labor - hz)} + housing ${m2(hz)})` : ""}   Paid to date ${m2(paid)}   Remaining ${m2(labor - paid)}`);
+  if (dr) { /* rows above */ } else if (hz) {
     L.push("  #   Payment date   Labor           Housing         Total           Send invoice   Comments");
     insts.forEach((i, k) => L.push(`  ${String(k + 1).padEnd(3)} ${md(i.pay_date).padEnd(14)} ${m2(i.labor ?? i.amount).padEnd(15)} ${m2(i.housing || 0).padEnd(15)} ${m2(i.amount).padEnd(15)} ${md(sendOf(i)).padEnd(14)} ${i.note || ""}`));
     L.push(`      Total          ${m2(total - hz).padEnd(15)} ${m2(hz).padEnd(15)} ${m2(total)}`);
@@ -1502,19 +1547,26 @@ function estimateOffer(a, project, crewLabel) {
   const H = `${B}background:#A9C4EB;font-weight:bold;text-align:center;`;
   const C = `${B}text-align:center;`;
   const esc = escapeHtml;
-  const info = hz
+  const info = dr
+    ? [[["Project Name", company], ["Daily Rate", `${m2(dr.rate)}/day`]], [["Project Number", num], ["Estimated Days", String(dr.days)]],
+      [["Project Start Date", md(start)], hz ? ["Housing", m2(hz)] : ["", ""]], [["Estimated End Date", md(end)], ["Paid", "for the days worked"]]]
+    : hz
     ? [[["Project Name", company], ["Labor", m2(labor - hz)]], [["Project Number", num], ["Housing", m2(hz)]],
       [["Project Start Date", md(start)], ["Contract Value", m2(labor)]], [["Estimated End Date", md(end)], ["Paid to Date", m2(paid)]],
       [["", ""], ["Remaining Value", m2(labor - paid)]]]
     : [[["Project Name", company], ["Contract Value", m2(labor)]], [["Project Number", num], ["Paid to Date", m2(paid)]],
       [["Project Start Date", md(start)], ["Remaining Value", m2(labor - paid)]], [["Estimated End Date", md(end)], ["", ""]]];
-  const nc = hz ? 7 : 6;
+  const nc = hz && !dr ? 7 : 6;
   const hzSum = (f) => insts.reduce((t, i) => t + (Number(f(i)) || 0), 0);
   const grid = `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:10.5pt;">
     <tr><td colspan="${nc}" style="${H}">Estimated Contract Payment Schedule</td></tr>
-    ${info.map(([[k1, v1], [k2, v2]]) => `<tr><td style="${B}">${esc(k1)}</td><td style="${C}">${esc(String(v1 || ""))}</td><td style="${B}"></td><td style="${B}"></td>${hz ? `<td style="${B}"></td>` : ""}<td style="${B}">${esc(k2)}</td><td style="${B}text-align:right;">${esc(v2)}</td></tr>`).join("")}
+    ${info.map(([[k1, v1], [k2, v2]]) => `<tr><td style="${B}">${esc(k1)}</td><td style="${C}">${esc(String(v1 || ""))}</td><td style="${B}"></td><td style="${B}"></td>${nc === 7 ? `<td style="${B}"></td>` : ""}<td style="${B}">${esc(k2)}</td><td style="${B}text-align:right;">${esc(v2)}</td></tr>`).join("")}
     <tr><td colspan="${nc}" style="${B}height:8px;"></td></tr>
-    ${hz
+    ${dr
+      ? `<tr><td style="${H}">Payment Number</td><td style="${H}">Payment Date</td><td style="${H}">Payment Amount</td><td style="${H}">Send Invoice Date</td><td style="${H}">Comments</td><td style="${H}"></td></tr>
+    ${insts.map((i, k) => `<tr><td style="${C}">${k + 1}</td><td style="${C}">${md(i.pay_date)}</td><td style="${C}">${esc(drAmt(i).replace(" x ", " × "))}</td><td style="${C}">${md(sendOf(i))}</td><td style="${C}">${esc(i.note || "")}</td><td style="${B}"></td></tr>`).join("")}
+    <tr><td colspan="${nc}" style="${C}font-style:italic;">Each payment is for the days actually worked at ${m2(dr.rate)}/day.</td></tr>`
+      : hz
       ? `<tr><td style="${H}">Payment Number</td><td style="${H}">Payment Date</td><td style="${H}">Labor</td><td style="${H}">Housing</td><td style="${H}">Payment Amount</td><td style="${H}">Send Invoice Date</td><td style="${H}">Comments</td></tr>
     ${insts.map((i, k) => `<tr><td style="${C}">${k + 1}</td><td style="${C}">${md(i.pay_date)}</td><td style="${C}">${m2(i.labor ?? i.amount)}</td><td style="${C}">${m2(i.housing || 0)}</td><td style="${C}">${m2(i.amount)}</td><td style="${C}">${md(sendOf(i))}</td><td style="${C}">${esc(i.note || "")}</td></tr>`).join("")}
     <tr><td style="${B}"></td><td style="${C}font-weight:bold;">Total</td><td style="${C}font-weight:bold;">${m2(hzSum((i) => i.labor ?? i.amount))}</td><td style="${C}font-weight:bold;">${m2(hzSum((i) => i.housing))}</td><td style="${C}font-weight:bold;">${m2(total)}</td><td style="${B}"></td><td style="${B}"></td></tr>`
@@ -1524,7 +1576,7 @@ function estimateOffer(a, project, crewLabel) {
   </table>`;
   const P = (t) => `<p style="margin:0 0 10px 0;">${t}</p>`;
   const html = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#111;">
-    ${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}${intro[4] ? `<br>${esc(intro[4])}` : ""}`)}${P(`${esc(intro[6])}<br>${esc(intro[7])}<br>${esc(intro[8])}`)}
+    ${revLine ? P(`<b style="color:#b45309;">${esc(revLine)}</b>`) : ""}${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}${intro[4] ? `<br>${esc(intro[4])}` : ""}`)}${P(`${esc(intro[6])}<br>${esc(intro[7])}<br>${esc(intro[8])}`)}
     ${P(`<b>${esc(head)}</b>`)}
     ${P(`<b>Scope of work:</b><br>${esc(scope).replace(/\n/g, "<br>")}`)}
     ${P("<b>Payment Schedule:</b>")}<div data-grid contenteditable="false">${grid}</div></div>`;
@@ -1539,7 +1591,8 @@ function estimateOffer(a, project, crewLabel) {
 // email stays freely editable.
 // the offer email's subject, the same as the copy saved in 7 Notes
 function offerSubject(a, project) {
-  return `Job offer: ${project?.name || ""}${a.doc ? ` #${a.doc}` : ""}`.trim();
+  const revised = a.offer && a.offer.status === "replaced";   // 12/8: after "Change offer"
+  return `${revised ? "Revised job offer" : "Job offer"}: ${project?.name || ""}${a.doc ? ` #${a.doc}` : ""}`.trim();
 }
 
 // An Outlook draft (.eml, X-Unsent: 1) of the offer: HTML body with the payment table
@@ -1571,7 +1624,7 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
   overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
   overlay.style.zIndex = "100";
   overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
-    <div class="text-base font-bold text-ink-900">Crew offer · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
+    <div class="text-base font-bold text-ink-900">${a.offer && a.offer.status === "replaced" ? "Revised crew offer" : "Crew offer"} · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
     <div class="text-[12px] text-black/50 mb-2">Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.</div>
     <div class="bl-ofm-f"><label><span>To</span><input class="input text-sm" data-f="to" placeholder="crew boss email"></label>
       <label><span>Subject</span><input class="input text-sm" data-f="subject" value="${escapeHtml(offerSubject(a, project))}"></label></div>

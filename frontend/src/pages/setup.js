@@ -30,6 +30,10 @@ const day = (s) => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`).toLocaleDa
 const money0 = (n) => `${n < 0 ? "-" : ""}$${Math.round(Math.abs(n || 0)).toLocaleString()}`;
 const money2 = (n) => `${n < 0 ? "-" : ""}$${Math.abs(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const chip = (txt, cls, title = "") => `<span class="inline-flex items-center text-[10px] font-bold rounded px-1.5 py-0.5 border whitespace-nowrap ${cls}"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(txt)}</span>`;
+// 12/8 (#44): a flag that names a step (e.g. an unanswered crew offer) opens that step
+const flagChip = (f, C) => f.step
+  ? `<a href="#" data-jump="${escapeHtml(f.step)}" class="inline-flex items-center text-[10px] font-bold rounded px-1.5 py-0.5 border whitespace-nowrap hover:underline ${C[f.tone] || ""}" title="Open this step">${escapeHtml(f.text)} →</a>`
+  : chip(f.text, C[f.tone]);
 const C = {
   bad: "text-rose-700 bg-rose-50 border-rose-200",
   warn: "text-amber-700 bg-amber-50 border-amber-200",
@@ -326,7 +330,7 @@ export async function setupPage(routeFn) {
           ${j.project_qbo_id ? `<a class="pd-btn" href="${projectLink(j.project_qbo_id)}">Open workspace</a>` : ""}
           ${j.opportunity_id ? `<button class="pd-btn" data-act="pipeline">Open in Pipeline</button>` : `<span class="text-xs text-black/45">No pipeline row</span>`}
           ${j.project_qbo_id ? `<button class="pd-btn" data-act="history" title="Estimates, POs, Job Schedule, crew pay and invoices on one page (read-only)">Job history</button>` : ""}
-          ${j.flags.map((f) => chip(f.text, C[f.tone])).join(" ")}
+          ${j.flags.map((f) => flagChip(f, C)).join(" ")}
         </div>
         <div class="su-stages mt-3">${STAGES.map((sg) => `<div class="su-stage" data-stage="${sg}">
           <div class="flex items-center justify-between"><a href="#" class="text-[11px] uppercase tracking-wide font-bold text-black/50 hover:underline" data-jumpsec="${sg}">${sg}</a><div class="text-[11px] font-bold tabular-nums text-black/45" data-n>${stageCount(j, sg)}</div></div>
@@ -366,7 +370,11 @@ export async function setupPage(routeFn) {
       }
     });
     hist?.querySelector("[data-histclose]")?.addEventListener("click", () => { hist.hidden = true; });
-    D.cards = bindStepCards(box, { onOpen: (key, body) => buildBody(j, key, body) });
+    // 2026-12-08 (#43): build each card from the job as it is NOW (reloadJob
+    // refreshes D.j after every assignment save), not as it was when the job was
+    // opened: a schedule card first opened after the dates were set said "set the
+    // dates first".
+    D.cards = bindStepCards(box, { onOpen: (key, body) => buildBody((D && D.j && D.j.key === j.key) ? D.j : j, key, body) });
 
     box.addEventListener("click", (e) => {
       const a = e.target.closest("[data-jump]");
@@ -418,7 +426,7 @@ export async function setupPage(routeFn) {
         if (fl) {
           fl.querySelectorAll(".inline-flex").forEach((c) => c.remove());
           fl.insertAdjacentHTML("afterbegin", row.life ? chip(`Status: ${row.life.label}`, LIFE[row.life.status] || C.quiet) : "");
-          fl.insertAdjacentHTML("beforeend", row.flags.map((f) => chip(f.text, C[f.tone])).join(" "));
+          fl.insertAdjacentHTML("beforeend", row.flags.map((f) => flagChip(f, C)).join(" "));
         }
       }
     } catch (_) { /* the next full load catches up */ }
@@ -1074,8 +1082,12 @@ export async function setupPage(routeFn) {
         // after a dates / package change, or once the job first has dates.
         const datesMoved = changed.has("dates") || (!!fresh.start !== !!before?.start)
           || fresh.start !== before?.start || fresh.end !== before?.end;
-        if (datesMoved) {
+        // 12/8 (#43): a crew company change redraws the crew payments card (its
+        // crew, schedule and offer follow the estimate's crew).
+        const crewMoved = changed.has("crew");
+        if (datesMoved || crewMoved) {
           for (const key of SCHED_STEPS) {
+            if (!datesMoved && key !== "crew_schedule") continue;
             const body = document.querySelector(`#suDetail .sc[data-sc="${key}"] > .sc-body`);
             if (body && body.querySelector("[data-billing-slot]")) bodySchedule(fresh, body, key);
           }

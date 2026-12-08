@@ -578,7 +578,13 @@ def _row(o, d, today):
         **_contract(o, d),
     }
     if row["offers_to_approve"]:     # 12/6: a crew accepted in the crew portal; the office approves
-        row["flags"].insert(0, {"tone": "bad", "text": "Crew accepted an offer: approve it in Schedules"})
+        row["flags"].insert(0, {"tone": "bad", "text": "Crew accepted an offer: approve it in Schedules", "step": "crew_schedule"})
+    # 12/8 (#44, owner): a sent offer nobody has answered doesn't block Ready, but
+    # says so (8197 showed "Set up" with its offer still out).
+    if row["offers_waiting"]:
+        n = row["offers_waiting"]
+        row["flags"].append({"tone": "warn", "step": "crew_schedule",
+                             "text": f"Crew offer{'s' if n != 1 else ''} not answered: mark accepted or withdraw"})
     # To do: won jobs; a live project with no won pipeline row too (2026-12-04,
     # owner) when it has an estimate and steps left, or a change has it open for
     # re-review. Placeholder customers with no estimate ("1000 - Unassigned

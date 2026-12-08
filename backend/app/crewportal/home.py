@@ -288,6 +288,7 @@ def crew_dashboard(sess=Depends(get_crew_session)):
             jobs.append(job)
 
         pay = offers = None
+        _daily_cache = {}
         if boss:
             cid = int(sess["crew_id"])
             sch = _company_schedules(conn, cid)
@@ -310,10 +311,14 @@ def crew_dashboard(sess=Depends(get_crew_session)):
                        "sent_at": str(r["sent_at"]) if r["sent_at"] else None,
                        # 12/7 (owner): the offer email itself, readable in the portal
                        "email_html": r["script_html"], "email_text": r["script_text"],
-                       "schedule": None if (r["script_html"] or r["script_text"]) else _offer_schedule(conn, r)}
+                       "schedule": None if (r["script_html"] or r["script_text"]) else _offer_schedule(conn, r),
+                       # 12/8 (owner): a revised offer (after "Change offer") says so; a
+                       # daily-rate offer shows the rate, not a total (#45)
+                       "revised": bool(r["replaces_offer_id"]),
+                       "daily": _offer_daily(conn, r, _daily_cache)}
                       for r in conn.execute(text("""
                           SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at, o.status, o.estimate_qbo_id,
-                                 o.script_html, o.script_text, qc.display_name AS job
+                                 o.script_html, o.script_text, o.replaces_offer_id, qc.display_name AS job
                           FROM work_offers o JOIN work_crews wc ON wc.id = o.crew_id
                           LEFT JOIN qbo_customers qc ON qc.qbo_id = o.entity_id
                           WHERE o.status IN ('sent', 'crew_accepted') AND (o.crew_id = :c OR wc.parent_id = :c)
@@ -327,6 +332,20 @@ def crew_dashboard(sess=Depends(get_crew_session)):
                      for p in mp["past"]],
             "pay": pay, "offers": offers}
 
+
+
+def _offer_daily(conn, r, cache):
+    """{rate, days} when the offer's estimate is a daily-rate one (#45, 12/8), else None.
+    No total: the crew is paid for the days actually worked."""
+    e = r["entity_id"]
+    if e not in cache:
+        try:
+            from app.billing.routes import _daily_rate_labor
+            cache[e] = _daily_rate_labor(conn, e)
+        except Exception:  # noqa: BLE001 — optional: the offer still shows
+            cache[e] = {}
+    d = cache[e].get(str(r["estimate_qbo_id"] or ""))
+    return {"rate": d["rate"], "days": d["days"]} if d else None
 
 
 def _offer_schedule(conn, r):
