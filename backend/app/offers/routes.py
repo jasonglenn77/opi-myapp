@@ -448,6 +448,10 @@ def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)
                "sh": body.script_html or None, "stx": body.script_text or None, "to": (body.to or "").strip()[:500] or None,
                "rv": revises, "cp": plan["id"] if plan else None})
         crew_name = conn.execute(text("SELECT name FROM work_crews WHERE id = :c"), {"c": company_id}).scalar()
+    from app.audit import record_audit
+    record_audit(user, "crew_offer.sent", "work_offer", res.lastrowid, entity_id,
+                 {"crew": crew_name, "estimate": body.estimate_qbo_id, "labor_amount": body.labor_amount,
+                  "conditional_plan_id": plan["id"] if plan else None, "replaces": revises})
     out = {"ok": True, "id": res.lastrowid, "docs": []}
     if body.estimate_qbo_id:
         try:
@@ -507,6 +511,10 @@ def record_outside_offer(entity_id: str, body: OutsideOffer, user=Depends(get_cu
             conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND id <> :i AND status = 'sent'
                                  AND (:q IS NULL OR estimate_qbo_id <=> :q)"""),
                          {"e": entity_id, "i": oid, "q": body.estimate_qbo_id})
+    from app.audit import record_audit
+    record_audit(user, "crew_offer.recorded_outside", "work_offer", oid, entity_id,
+                 {"estimate": body.estimate_qbo_id, "sent": body.sent_date, "accepted": body.accepted_date,
+                  "via": body.via, "labor_amount": body.labor_amount, "replaces": revises})
     out = {"ok": True, "id": oid}
     if acc:
         try:
@@ -546,6 +554,8 @@ def backfill_accepted(entity_id: str, user=Depends(get_current_user)):
             VALUES (:e,:c,:amt,:sc,'accepted',NOW(),NOW(),
                'Backfilled — offer accepted before the app (recorded from QuickBooks)',:u,:u)
         """), {"e": entity_id, "c": crew_id, "amt": labor, "sc": (scope or None), "u": user.get("id")})
+    from app.audit import record_audit
+    record_audit(user, "crew_offer.backfilled", "work_offer", res.lastrowid, entity_id, {"labor_amount": labor})
     return {"ok": True, "id": res.lastrowid}
 
 
@@ -744,6 +754,9 @@ def respond(offer_id: int, body: OfferResponse, user=Depends(get_current_user)):
                       "pd": body.proof_document_id, "id": offer_id})
         if status == "accepted":
             _withdraw_others(conn, o, offer_id)
+    from app.audit import record_audit
+    record_audit(user, f"crew_offer.{status}", "work_offer", offer_id, o["entity_id"],
+                 {"via": via, "note": body.note, "date": body.accepted_date})
     out = {"ok": True, "status": status}
     if status == "accepted":
         # Glue (#4): the accepted company goes on the project schedule unless it's
@@ -828,6 +841,8 @@ def withdraw(offer_id: int, user=Depends(get_current_user)):
                                  WHERE id=:id AND status='sent'"""), {"id": offer_id}).rowcount
     if not n:
         raise HTTPException(status_code=404, detail="No sent offer to withdraw")
+    from app.audit import record_audit
+    record_audit(user, "crew_offer.withdrawn", "work_offer", offer_id, None, None)
     return {"ok": True}
 
 

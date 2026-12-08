@@ -18,8 +18,15 @@ from sqlalchemy import text
 from app.db import engine
 from app.auth import get_current_user
 from app.permissions import has_capability, PAGE_CUSTOMERS
+from app.audit import record_audit, diff_fields
 
 router = APIRouter(prefix="/api/expenses", tags=["expenses"])
+
+
+def _audit_exp(user, action, entity_id, detail):
+    """2026-12-08: expense plan edits go to the app-wide audit log (editing is open to everyone for now)."""
+    record_audit(user, action, "project", entity_id, None, detail)
+
 
 CATEGORIES = ["Materials", "Rentals", "Lodging", "Propane", "Travel", "Other"]
 
@@ -206,6 +213,7 @@ def add_item(entity_id: str, user=Depends(get_current_user)):
                            {"e": entity_id}).scalar()
         conn.execute(text("INSERT INTO project_expense_items (entity_id, category, sort_order) VALUES (:e,'Materials',:so)"),
                      {"e": entity_id, "so": nxt})
+    _audit_exp(user, "expense_item.create", entity_id, {"category": "Materials"})
     return {"ok": True}
 
 
@@ -233,7 +241,11 @@ def patch_item(item_id: int, req: ItemPatch, user=Depends(get_current_user)):
         sets.append(f"{k} = :{k}")
         params[k] = (v if v != "" else None)
     with engine.begin() as conn:
+        old = conn.execute(text("SELECT * FROM project_expense_items WHERE id = :id"), {"id": item_id}).mappings().first()
         conn.execute(text(f"UPDATE project_expense_items SET {', '.join(sets)} WHERE id = :id"), params)
+    if old:
+        _audit_exp(user, "expense_item.update", old["entity_id"],
+                   {"item_id": item_id, "changes": diff_fields(old, fields, list(fields))})
     return {"ok": True}
 
 
@@ -241,7 +253,11 @@ def patch_item(item_id: int, req: ItemPatch, user=Depends(get_current_user)):
 def delete_item(item_id: int, user=Depends(get_current_user)):
     _require(user)
     with engine.begin() as conn:
+        old = conn.execute(text("SELECT * FROM project_expense_items WHERE id = :id"), {"id": item_id}).mappings().first()
         conn.execute(text("DELETE FROM project_expense_items WHERE id = :id"), {"id": item_id})
+    if old:
+        _audit_exp(user, "expense_item.delete", old["entity_id"],
+                   {"item_id": item_id, "category": old.get("category"), "amount": old.get("amount")})
     return {"ok": True}
 
 
@@ -324,7 +340,12 @@ def patch_expense_installment(inst_id: int, req: ExpInstPatch, user=Depends(get_
         sets.append(f"{k} = :{k}")
         params[k] = (v if v != "" else None)
     with engine.begin() as conn:
+        old = conn.execute(text("SELECT * FROM project_expense_installments WHERE id = :id"), {"id": inst_id}).mappings().first()
         conn.execute(text(f"UPDATE project_expense_installments SET {', '.join(sets)} WHERE id = :id"), params)
+    if old:
+        _audit_exp(user, "expense_installment.update", old["entity_id"],
+                   {"installment_id": inst_id, "category": old.get("category"), "estimate": old.get("estimate_qbo_id"),
+                    "changes": diff_fields(old, fields, list(fields))})
     return {"ok": True}
 
 
@@ -353,6 +374,7 @@ def add_expense_installment(entity_id: str, category: str, estimate_qbo_id: Opti
         """), {"e": entity_id, "c": category, "s": int(last[0] or 0) + 1, "w": _next_month(last[1]),
                "p": _next_month(last[2]), "q": q})
         rebalance_group(conn, entity_id, category, q)
+    _audit_exp(user, "expense_installment.create", entity_id, {"category": category, "estimate": q})
     return {"ok": True}
 
 
@@ -361,7 +383,13 @@ def delete_expense_installment(inst_id: int, user=Depends(get_current_user)):
     _require(user)
     with engine.begin() as conn:
         g = _group(conn, inst_id)
+        old = conn.execute(text("SELECT week_of, expected_paid_date, amount FROM project_expense_installments WHERE id = :id"),
+                           {"id": inst_id}).mappings().first()
         conn.execute(text("DELETE FROM project_expense_installments WHERE id = :id"), {"id": inst_id})
+        if g:
+            _audit_exp(user, "expense_installment.delete", g["entity_id"],
+                       {"installment_id": inst_id, "category": g["category"], "estimate": g["estimate_qbo_id"],
+                        "was": dict(old) if old else None})
         if g:
             rebalance_group(conn, g["entity_id"], g["category"], g["estimate_qbo_id"])
     return {"ok": True}
@@ -381,6 +409,8 @@ def revert_expense_installment(inst_id: int, user=Depends(get_current_user)):
                      {"w": r["app_week_of"], "p": r["app_expected_paid_date"], "a": r["app_amount"], "i": inst_id})
         g = _group(conn, inst_id)
         rebalance_group(conn, g["entity_id"], g["category"], g["estimate_qbo_id"])
+    _audit_exp(user, "expense_installment.revert", g["entity_id"],
+               {"installment_id": inst_id, "category": g["category"], "estimate": g["estimate_qbo_id"]})
     return {"ok": True}
 
 
@@ -389,6 +419,7 @@ def rebalance_plan(entity_id: str, category: str, estimate_qbo_id: Optional[str]
     _require(user)
     with engine.begin() as conn:
         rebalance_group(conn, entity_id, category, estimate_qbo_id or None)
+    _audit_exp(user, "expense_plan.rebalance", entity_id, {"category": category, "estimate": estimate_qbo_id or None})
     return {"ok": True}
 
 
@@ -405,4 +436,5 @@ def keep_plan_total(entity_id: str, category: str, estimate_qbo_id: Optional[str
                              VALUES (:e, :c, :q, :t, :u)
                              ON DUPLICATE KEY UPDATE total = VALUES(total), by_email = VALUES(by_email), at = CURRENT_TIMESTAMP"""),
                      {"e": entity_id, "c": category, "q": q or "", "t": tot, "u": user.get("email")})
+    _audit_exp(user, "expense_plan.keep_total", entity_id, {"category": category, "estimate": q, "total": tot})
     return {"ok": True}
