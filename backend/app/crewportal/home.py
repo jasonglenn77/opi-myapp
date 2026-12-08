@@ -3,6 +3,10 @@ Crew portal dashboard + job view (12/6 redesign of #/field).
 
   GET  /api/crew-portal/dashboard          crew token: everything the home screen needs
   GET  /api/crew-portal/job/{eid}          crew token (or a PM user token, pmview): one job
+  GET  /api/crew-portal/job/{eid}/day/{iso}?row=   one work day of one crew line: status,
+                                           the PM's note, forms filed (View), forms missed
+                                           (Fill it in now, back-dated via forms/submit)
+  GET  /api/crew-portal/submission/{id}    one filed form, read-only (crew-scoped)
   POST /api/crew-portal/offers/{id}/respond  crew BOSS token: accept / decline a work offer
 
 Scope (hard rules, enforced here, never in the browser):
@@ -36,7 +40,7 @@ from app.crewauth.routes import get_crew_session, get_user_or_crew, require_crew
 from app.db import engine
 from app.permissions import PAGE_PM_PORTAL, has_capability
 
-from .routes import router, my_projects
+from .routes import router, my_projects, PAST_STATUSES
 
 WORKING = ("planned", "worked", "extra", "unconfirmed", "assumed")
 RECURRING = ("daily", "every_other_day", "weekly")
@@ -76,6 +80,57 @@ def _line_label(l, boss, user):
         sub = l.get("lead") or (f"Crew {l['slot']}" if l.get("slot") else None)
         return f"{l.get('company') or 'Crew'}{' · ' + sub if sub else ''}"
     return l.get("lead") or (f"Crew {l['slot']}" if l.get("slot") else (l.get("company") or "Your crew"))
+
+
+def _listed_status(conn, eid):
+    """The job's status as the crew's job LISTS sort it (routes.my_projects: the
+    latest-starting line's stored status). 12/7: a job can sit under "Finished
+    jobs" there (its last dated line is completed) while the derived status
+    (_latest_status) still says in progress because an undated line is open;
+    the job view then showed its forms as late. Either one finished = finished."""
+    return (conn.execute(text("""
+        SELECT psi.status FROM projects p
+        JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
+        JOIN project_schedule_items psi ON psi.project_id = p.id
+        WHERE qc.qbo_id = :e
+        ORDER BY psi.start_date IS NULL, psi.start_date DESC, psi.sort_order DESC, psi.id DESC
+        LIMIT 1"""), {"e": str(eid)}).scalar() or "").lower()
+
+
+def _finished_forms(forms):
+    """A finished job's forms: nothing is due or late any more. Each form says
+    how many were filed (View opens them); not-required forms stay as they are."""
+    out = []
+    for f in forms:
+        if f.get("state") == "not_required":
+            out.append(f)
+        elif f.get("per_line"):
+            continue          # the per-line "today" rows mean nothing on a finished job
+        else:
+            out.append({**f, "state": "closed", "overdue_days": 0})
+    if any(f.get("code") == "daily_update" for f in forms) and not any(
+            f.get("code") == "daily_update" for f in out):
+        d = next(f for f in forms if f.get("code") == "daily_update")
+        out.append({**d, "per_line": False, "row": None, "line": None, "state": "closed", "overdue_days": 0})
+    return out
+
+
+def _local(at):
+    """A stored (UTC) timestamp in OPI's time (America/Chicago), naive."""
+    if not at:
+        return None
+    from datetime import timezone
+    from app.pm.lifecycle import TZ
+    return at.replace(tzinfo=timezone.utc).astimezone(TZ).replace(tzinfo=None)
+
+
+def _who(ctx):
+    """Who filed a form, for the crew's eyes (never another company's name)."""
+    if not isinstance(ctx, dict):
+        return None
+    if ctx.get("kind") == "user":
+        return (ctx.get("user") or "OPI office") + " (for the crew)"
+    return ctx.get("label") or ctx.get("crew_name")
 
 
 def _pms(conn, eids):
@@ -306,16 +361,28 @@ def crew_job(eid: str, sess=Depends(get_user_or_crew)):
         require_crew_project(conn, sess, eid)
         boss = _is_boss(conn, sess)
         status = (_latest_status(conn, eid) or "").lower()
+        finished = status in PAST_STATUSES or _listed_status(conn, eid) in PAST_STATUSES
         cal = calendars(conn, [eid], today).get(eid) or {}
+        try:
+            from app.forms.daily import forms_by_cell
+            fbc = forms_by_cell(conn, eid, cal, today)
+        except Exception:  # noqa: BLE001 — the badges are extra; never sink the job
+            fbc = {}
         mine = _mine(cal.get("lines") or [], sess, boss)
         cells = cal.get("cells") or {}
         mine_today = [l for l in mine if (cells.get(l["row"], {}).get(today.isoformat()) or {}).get("state") in WORKING]
         lines = []
         for l in mine:
             days = {}
+            lf = fbc.get(str(l["row"])) or {}
             for iso, c in (cells.get(l["row"]) or {}).items():
                 days[iso] = {"st": c["state"], **({"why": REASON_LABEL.get(c["reason"], c["reason"])}
                                                   if c["state"] == "not_worked" and c.get("reason") else {})}
+                if c.get("note"):
+                    days[iso]["note"] = 1          # the text comes with the day panel
+                f = lf.get(iso)
+                if f:
+                    days[iso]["f"] = [len(f["filed"]), len(f["missing"])]
             t = l.get("totals") or {}
             lines.append({"row": l["row"], "label": _line_label(l, boss, user), "start": str(l["start"]),
                           "end": str(l["end"]), "days": days,
@@ -327,6 +394,8 @@ def crew_job(eid: str, sess=Depends(get_user_or_crew)):
             forms, forms_err = [], str(exc)[:200]
         else:
             forms_err = None
+        if finished:
+            forms = _finished_forms(forms)
         pms = _pms(conn, [eid]).get(eid) or []
         win = conn.execute(text("""
             SELECT MIN(psi.start_date) s, MAX(psi.end_date) e FROM projects p
@@ -345,11 +414,136 @@ def crew_job(eid: str, sess=Depends(get_user_or_crew)):
     s = min((l["start"] for l in lines), default=str(win["s"]) if win.get("s") else None)
     e = max((l["end"] for l in lines), default=str(win["e"]) if win.get("e") else None)
     return {"today": today.isoformat(), "id": str(row["qbo_id"]), "name": row["display_name"],
-            "site": site, "status": status, "read_only": status in ("completed", "canceled"),
+            "site": site, "status": status, "read_only": finished,
             "start": s, "end": e, "pms": pms, "role": "user" if user else ("boss" if boss else "lead"),
             "on_site": any(l["start"] <= today.isoformat() <= l["end"] for l in lines),
             "work_day": bool(mine_today), "lines": lines, "forms": forms, "forms_error": forms_err,
             "pay": pay}
+
+
+# ── one work day (12/7) ─────────────────────────────────────────────────────
+def _job_start(conn, eid):
+    return conn.execute(text("""
+        SELECT MIN(psi.start_date) FROM projects p
+        JOIN qbo_customers qc ON qc.id = p.qbo_customer_id
+        JOIN project_schedule_items psi ON psi.project_id = p.id
+        WHERE qc.qbo_id = :e"""), {"e": str(eid)}).scalar()
+
+
+@router.get("/job/{eid}/day/{day}")
+def crew_job_day(eid: str, day: str, row: Optional[int] = None, sess=Depends(get_user_or_crew)):
+    """One day of one of the crew's lines: the PM's status + note, the forms filed
+    that day (the Daily Update of THIS line, every other form on the job), and the
+    required forms still missing. can_fill: a past or today work day on a job that
+    isn't finished, from the job's first day on (forms/submit takes report_date)."""
+    from app.pm.workdays import calendars, REASON_LABEL
+    from app.projects.routes import _latest_status
+    from app.forms.daily import forms_by_cell, working_lines, line_of
+    from app.forms.routes import _load_templates
+    user = sess.get("kind") == "user"
+    if user and not has_capability(sess["user"], PAGE_PM_PORTAL):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    try:
+        d = date.fromisoformat(day[:10])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="day as YYYY-MM-DD")
+    today = _today()
+    with engine.connect() as conn:
+        require_crew_project(conn, sess, eid)
+        boss = _is_boss(conn, sess)
+        finished = ((_latest_status(conn, eid) or "").lower() in PAST_STATUSES
+                    or _listed_status(conn, eid) in PAST_STATUSES)
+        cal = calendars(conn, [eid], today).get(eid) or {}
+        mine = _mine(cal.get("lines") or [], sess, boss)
+        if not mine:
+            raise HTTPException(status_code=404, detail="No crew line of yours on this job")
+        l = next((x for x in mine if x["row"] == row), None) if row is not None else None
+        if l is None:
+            on = [x for x in mine if ((cal.get("cells") or {}).get(x["row"], {}).get(d.isoformat()) or {}).get("state")]
+            l = (on or mine)[0]
+        c = ((cal.get("cells") or {}).get(l["row"], {}).get(d.isoformat())) or {}
+        subs = [dict(r) for r in conn.execute(text("""
+            SELECT id, form_code, crew_context, crew_row_id, submitted_at, report_date, red_flag
+            FROM form_submissions
+            WHERE project_qbo_id = :p AND COALESCE(report_date, DATE(submitted_at)) = :d
+            ORDER BY submitted_at, id"""), {"p": str(eid), "d": d}).mappings()]
+        titles = {t["code"]: t["title"] for t in _load_templates(conn)}
+        miss = (forms_by_cell(conn, eid, cal, today).get(str(l["row"])) or {}).get(d.isoformat()) or {}
+        start = _job_start(conn, eid)
+    lines_that_day = working_lines(cal, d.isoformat())
+    filed = []
+    for s in subs:
+        if s["form_code"] == "daily_update":
+            ln = line_of(s, lines_that_day)
+            if not ln or ln["row"] != l["row"]:
+                continue      # another crew line's Daily Update: not this crew's to see
+        ctx = s["crew_context"]
+        try:
+            import json
+            ctx = json.loads(ctx) if isinstance(ctx, (str, bytes)) else ctx
+        except ValueError:
+            ctx = None
+        at = _local(s["submitted_at"])
+        filed.append({"id": s["id"], "code": s["form_code"], "title": titles.get(s["form_code"], s["form_code"]),
+                      "who": _who(ctx), "at": str(at) if at else None,
+                      "late": bool(at and at.date() > d), "red_flag": bool(s["red_flag"])})
+    by_title = {v: k for k, v in titles.items()}
+    missing = [{"code": by_title.get(t, t), "title": t} for t in (miss.get("missing") or [])]
+    can_fill = (not finished and d <= today and (start is None or d >= start) and bool(missing))
+    return {"day": d.isoformat(), "today": today.isoformat(), "row": l["row"],
+            "line": _line_label(l, boss, user) if len(mine) > 1 or user else None,
+            "state": c.get("state"), "why": REASON_LABEL.get(c.get("reason"), c.get("reason")) if c.get("reason") else None,
+            "note": c.get("note"), "filed": filed, "missing": missing,
+            "can_fill": can_fill, "finished": finished}
+
+
+@router.get("/submission/{sub_id}")
+def crew_submission(sub_id: int, sess=Depends(get_user_or_crew)):
+    """One filed form, read-only. A crew sees forms on its own jobs; a Daily
+    Update only when it's one of the crew's own lines (or the crew filed it)."""
+    import json
+    from app.pm.workdays import calendars
+    from app.forms.daily import working_lines, line_of
+    from app.forms.routes import _load_templates
+    user = sess.get("kind") == "user"
+    if user and not has_capability(sess["user"], PAGE_PM_PORTAL):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    with engine.connect() as conn:
+        r = conn.execute(text("""
+            SELECT id, project_qbo_id, form_code, crew_context, crew_row_id, answers, submitted_at,
+                   report_date, red_flag, red_flag_reason
+            FROM form_submissions WHERE id = :i"""), {"i": sub_id}).mappings().first()
+        if not r:
+            raise HTTPException(status_code=404, detail="Form not found")
+        eid = str(r["project_qbo_id"])
+        require_crew_project(conn, sess, eid)
+        ctx = r["crew_context"]
+        try:
+            ctx = json.loads(ctx) if isinstance(ctx, (str, bytes)) else ctx
+        except ValueError:
+            ctx = None
+        if r["form_code"] == "daily_update" and not user:
+            own = isinstance(ctx, dict) and ctx.get("kind") == "crew" and ctx.get("crew_id") == sess.get("crew_id")
+            if not own:
+                boss = _is_boss(conn, sess)
+                d = r["report_date"] or (r["submitted_at"].date() if r["submitted_at"] else _today())
+                cal = calendars(conn, [eid], _today()).get(eid) or {}
+                mine = {x["row"] for x in _mine(cal.get("lines") or [], sess, boss)}
+                ln = line_of(dict(r), working_lines(cal, d.isoformat()))
+                if not ln or ln["row"] not in mine:
+                    raise HTTPException(status_code=403, detail="That Daily Update is another crew's")
+        title = next((t["title"] for t in _load_templates(conn) if t["code"] == r["form_code"]), r["form_code"])
+    ans = r["answers"]
+    try:
+        ans = json.loads(ans) if isinstance(ans, (str, bytes)) else (ans or {})
+    except ValueError:
+        ans = {}
+    at = _local(r["submitted_at"])
+    rd = r["report_date"]
+    return {"id": r["id"], "project_qbo_id": eid, "code": r["form_code"], "title": title,
+            "answers": ans, "who": _who(ctx), "at": str(at) if at else None,
+            "report_date": str(rd) if rd else None, "late": bool(at and rd and at.date() > rd),
+            "red_flag": bool(r["red_flag"]), "red_flag_reason": r["red_flag_reason"]}
 
 
 # ── offers (boss) ───────────────────────────────────────────────────────────

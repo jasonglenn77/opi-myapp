@@ -87,8 +87,8 @@ const ROUTE_CAPS = {
 
 // Preference order for choosing a landing page the user is actually allowed to see.
 const ROUTE_ORDER = [
-  "#/projects", "#/financials", "#/cashflow", "#/customers", "#/estimate", "#/schedule",
-  "#/assignment", "#/crew-ops", "#/pm", "#/crew", "#/teams", "#/users", "#/settings", "#/quickbooks",
+  "#/pm", "#/projects", "#/financials", "#/cashflow", "#/customers", "#/estimate", "#/schedule",
+  "#/assignment", "#/crew-ops", "#/crew", "#/teams", "#/users", "#/settings", "#/quickbooks",
 ];
 
 function requiredCapForHash(hash) {
@@ -163,14 +163,14 @@ setInterval(() => { if (!document.hidden) checkForNewVersion(true); }, 5 * 60 * 
 // instead of leaving the previous page on screen under the new address
 // (2026-11-19 feedback: Teams "navigated to Projects" when its calls were refused).
 async function route() {
-  const hash = location.hash || "#/projects";
+  const hash = location.hash || "#/start";
   // A deploy happened since this tab loaded: open the page on the new code.
   if (_newVersion) { location.reload(); return; }
   checkForNewVersion();
   try {
     return await routePage();
   } catch (err) {
-    if ((location.hash || "#/projects") !== hash) return;   // the user already moved on
+    if ((location.hash || "#/start") !== hash) return;   // the user already moved on
     console.error("Page failed to load:", err);
     const msg = String((err && err.message) || err || "Unknown error")
       .replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -187,7 +187,7 @@ async function route() {
 }
 
 async function routePage() {
-  const hash = location.hash || "#/projects";
+  const hash = location.hash || "#/start";
   trackPreviousRoute(hash);
 
   // PUBLIC route: crew field forms (#/field) are passcode-gated inside the
@@ -200,7 +200,7 @@ async function routePage() {
   if (hash.startsWith("#/sso")) {
     const t = (hash.match(/token=([^&]+)/) || [])[1];
     if (t) setToken(decodeURIComponent(t), true);
-    history.replaceState(null, "", location.pathname + "#/projects");
+    history.replaceState(null, "", location.pathname + "#/start");
     return route();
   }
 
@@ -241,6 +241,14 @@ async function routePage() {
             route();
           }
         });
+    }
+
+    // 12/7 (owner): the app opens on the Projects Dashboard (#/pm) for anyone who can see it;
+    // others land on the first page they're allowed. "#/start" = "where you land".
+    if (hash === "#/start" || hash === "#/" || hash === "#") {
+      const dest = (!getMe() || hasCapability("page.pm_portal")) ? "#/pm" : (firstAllowedRoute() || "#/projects");
+      history.replaceState(null, "", location.pathname + dest);
+      return route();
     }
 
     // Reflect capabilities in the nav (no-op if /me was unavailable).

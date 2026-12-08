@@ -39,6 +39,30 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 CREW_TOKEN_DAYS = 30          # low-friction field devices: device remembers
 CODE_RE = re.compile(r"^\d{4,6}$")
 
+# 12/7 (owner): the office and PMs want to SEE a crew's code after it's set (the
+# Projects Dashboard Crew tab and Teams), not only hear it once. Login still checks
+# the pbkdf2 hash; a copy encrypted with a key derived from JWT_SECRET (code_enc,
+# migration 0140) is what's shown, only to the people who may manage that code.
+# Codes set before this have no copy and show as hidden until a new code is set.
+import base64 as _b64
+import hashlib as _hl
+from cryptography.fernet import Fernet, InvalidToken
+
+_FERNET = Fernet(_b64.urlsafe_b64encode(_hl.sha256(("crew-passcode:" + JWT_SECRET).encode()).digest()))
+
+
+def _enc_code(code):
+    return _FERNET.encrypt(code.encode()).decode()
+
+
+def _dec_code(v):
+    if not v:
+        return None
+    try:
+        return _FERNET.decrypt(v.encode()).decode()
+    except (InvalidToken, ValueError):
+        return None
+
 
 # ── session dependencies ────────────────────────────────────────────────────
 def _decode(authorization: str):
@@ -166,7 +190,11 @@ def require_crew_project(conn, actor, project_qbo_id, write=False):
         raise HTTPException(status_code=403, detail="Not assigned to this project")
     if write:
         from app.projects.routes import _latest_status  # local: avoid cycles
-        if (_latest_status(conn, project_qbo_id) or "").lower() in CREW_PAST_STATUSES:
+        from app.crewportal.home import _listed_status
+        # 12/7: finished by either rule (the derived status, or the status the crew's
+        # job list sorts by), the same as the crew portal's job view.
+        if ((_latest_status(conn, project_qbo_id) or "").lower() in CREW_PAST_STATUSES
+                or _listed_status(conn, project_qbo_id) in CREW_PAST_STATUSES):
             raise HTTPException(
                 status_code=403,
                 detail="This project is completed — forms are view-only")
@@ -303,7 +331,7 @@ def list_passcodes(user=Depends(get_passcode_manager)):
         allowed = _manageable_crew_ids(conn, user)
         rows = conn.execute(text("""
             SELECT cp.id, cp.crew_id, wc.name AS crew_name, cp.role, cp.label,
-                   cp.active, cp.created_at, cp.last_used_at
+                   cp.active, cp.created_at, cp.last_used_at, cp.code_enc
             FROM crew_passcodes cp LEFT JOIN work_crews wc ON wc.id = cp.crew_id
             ORDER BY cp.active DESC, wc.name IS NULL, wc.name, cp.id DESC
         """)).mappings().all()
@@ -312,6 +340,8 @@ def list_passcodes(user=Depends(get_passcode_manager)):
     return {"passcodes": [{
         "id": r["id"], "crew_id": r["crew_id"], "crew_name": r["crew_name"],
         "role": r["role"], "label": r["label"], "active": bool(r["active"]),
+        # the code itself, active codes only; None = set before 12/7 (hidden)
+        "code": _dec_code(r["code_enc"]) if r["active"] else None,
         "created_at": str(r["created_at"]) if r["created_at"] else None,
         "last_used_at": str(r["last_used_at"]) if r["last_used_at"] else None,
     } for r in rows]}
@@ -371,10 +401,10 @@ def set_passcode(req: PasscodeSetRequest, user=Depends(get_passcode_manager)):
             WHERE active = 1 AND crew_id = :c AND role = :r
         """), {"c": req.crew_id, "r": role}).rowcount
         new_id = conn.execute(text("""
-            INSERT INTO crew_passcodes (crew_id, role, label, code_hash, active)
-            VALUES (:c, :r, :l, :h, 1)
+            INSERT INTO crew_passcodes (crew_id, role, label, code_hash, code_enc, active)
+            VALUES (:c, :r, :l, :h, :e, 1)
         """), {"c": req.crew_id, "r": role, "l": label,
-               "h": pwd_context.hash(code)}).lastrowid
+               "h": pwd_context.hash(code), "e": _enc_code(code)}).lastrowid
 
     record_audit(user, "crew_passcode.set", "crew_passcode", new_id, label,
                  {"crew_id": req.crew_id, "crew_name": crew_name, "role": role,

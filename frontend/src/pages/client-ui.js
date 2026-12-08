@@ -8,8 +8,18 @@ export const KEY = "opi_client_session";
 export const DAY = 864e5;
 export const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+// 12/7: a staff preview (Customer Portal → View as customer) lives in this tab only
+// (sessionStorage), so it never replaces a real customer session in the browser.
+export const PKEY = "opi_client_preview";
+export const ctoken = () => sessionStorage.getItem(PKEY) || localStorage.getItem(KEY);
+export const isPreview = () => !!sessionStorage.getItem(PKEY);
+export function clearSession() {
+  if (isPreview()) sessionStorage.removeItem(PKEY);
+  else localStorage.removeItem(KEY);
+}
+
 export async function capi(path, opts = {}) {
-  const t = localStorage.getItem(KEY);
+  const t = ctoken();
   const res = await fetch(`/api/customer-portal${path}`, { ...opts, headers: { "Content-Type": "application/json", ...(t ? { Authorization: `Bearer ${t}` } : {}) } });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(body.detail || "Something went wrong"); e.status = res.status; throw e; }

@@ -14,6 +14,7 @@ import { openMarkupViewer, fillDrawingThumbs } from "../utils/drawing-markup.js"
 import { mountKickoffPanel } from "./kickoff.js";
 import { mountPmLifecycle, mountPmSchedule } from "./pm-lifecycle.js";
 import { tabs } from "../utils/ui.js";
+import { crewCodeHtml, openCrewCodeEditor } from "../utils/crew-code.js";
 
 const fmtDate = (v) => (v ? String(v).slice(0, 10) : "");
 // crew line status (Crew tab)
@@ -1525,6 +1526,7 @@ async function mountPmCrewTab(container, qboId) {
     const codeBit = code
       ? `<div class="text-[11px] text-black/55">
            <span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800">Active code</span>
+           ${crewCodeHtml(code)}
            <span class="font-semibold">${escapeHtml(code.label || "")}</span>
            ${code.last_used_at ? ` · last used ${escapeHtml(fmtWhen(code.last_used_at))}` : " · never used yet"}
          </div>`
@@ -1540,9 +1542,9 @@ async function mountPmCrewTab(container, qboId) {
           ${c.assigned_at ? `<span class="text-[11px] text-black/45">assigned ${escapeHtml(fmtDate(c.assigned_at))}</span>` : ""}
         </div>
         <div class="mt-1">${codeBit}</div>
-        <div class="mt-2 flex items-center gap-2 flex-wrap">
+        <div class="mt-2 flex items-center gap-2 flex-wrap" data-cc-host>
           <button type="button" class="pm-btn" data-pc-set="${c.id}" data-pc-role="lead" data-pc-name="${escapeHtml(c.name || "")}"
-                  data-pc-label="${escapeHtml(code?.label || "")}">${code ? "Rotate code" : "Set code"}</button>
+                  data-pc-label="${escapeHtml(code?.label || c.name || "")}" title="Sets a new code; the old one stops working on every phone">${code ? "New code" : "Set code"}</button>
           ${code ? `<button type="button" class="pm-btn" style="color:#b91c1c" data-pc-deact="${code.id}" data-pc-name="${escapeHtml(c.name || "")}">Deactivate</button>` : ""}
         </div>
       </div>`;
@@ -1555,6 +1557,7 @@ async function mountPmCrewTab(container, qboId) {
     const codeBit = code
       ? `<div class="text-[11px] text-black/55">
            <span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-blue-100 text-blue-800">Boss code active</span>
+           ${crewCodeHtml(code)}
            <span class="font-semibold">${escapeHtml(code.label || "")}</span>
            ${code.last_used_at ? ` · last used ${escapeHtml(fmtWhen(code.last_used_at))}` : " · never used yet"}
          </div>`
@@ -1571,9 +1574,9 @@ async function mountPmCrewTab(container, qboId) {
           <span class="text-[11px] text-black/45">· sees ALL ${escapeHtml(co.name || "company")} projects</span>
         </div>
         <div class="mt-1">${codeBit}</div>
-        <div class="mt-2 flex items-center gap-2 flex-wrap">
+        <div class="mt-2 flex items-center gap-2 flex-wrap" data-cc-host>
           <button type="button" class="pm-btn" data-pc-set="${co.id}" data-pc-role="boss" data-pc-name="${escapeHtml(co.name || "")}"
-                  data-pc-label="${escapeHtml(code?.label || co.boss_name || "")}">${code ? "Rotate boss code" : "Set boss code"}</button>
+                  data-pc-label="${escapeHtml(code?.label || co.boss_name || `${co.name || "Company"} boss`)}" title="Sets a new code; the old one stops working on every phone">${code ? "New boss code" : "Set boss code"}</button>
           ${code ? `<button type="button" class="pm-btn" style="color:#b91c1c" data-pc-deact="${code.id}" data-pc-name="${escapeHtml(co.name || "")}">Deactivate</button>` : ""}
         </div>
       </div>`;
@@ -1587,7 +1590,7 @@ async function mountPmCrewTab(container, qboId) {
       <div id="pmCrewLeadMsg" class="text-xs min-h-[1rem] mt-1"></div>
 
       <div class="text-sm font-extrabold text-ink-900 mt-5 mb-1">Field passcodes</div>
-      <div class="text-[11px] text-black/45 mb-2">One 4-6 digit code per crew lead opens #/field on their phones (their projects only); the company's Boss code opens ALL of that company's projects. A code is typed once and can never be shown again — read it aloud. Setting a new code rotates (kills) the old one everywhere.</div>
+      <div class="text-[11px] text-black/45 mb-2">One 4-6 digit code per crew lead opens #/field on their phones (their projects only); the company's Boss code opens ALL of that company's projects. The code shows here so you can give it to them. A new code replaces the old one on every phone.</div>
       ${pcErr
         ? `<div class="text-xs text-red-700 mb-2">Couldn't load passcodes: ${escapeHtml(pcErr.message || String(pcErr))}</div>`
         : (leadCrews.length || companies.length)
@@ -1598,7 +1601,9 @@ async function mountPmCrewTab(container, qboId) {
       <div class="text-sm font-extrabold text-ink-900 mt-4 mb-1">Invite the crew</div>
       <div class="text-[11px] text-black/45 mb-2">Copies the project link + dates to paste into a text. The passcode is NEVER in the invite — give it by voice.</div>
       <div class="rounded-xl border border-black/10 bg-white px-3 py-2 mb-2">
-        <div class="text-[11px] text-black/60 whitespace-pre-wrap" id="pmInvitePreview">${escapeHtml(inviteText)}</div>
+        <div class="text-[11px] text-black/60" id="pmInvitePreview">${inviteText.split("\n").map((ln) => ln.startsWith("Open your project here: ")
+          ? `<div class="flex items-center gap-2 flex-wrap"><span class="break-all">${escapeHtml(ln)}</span><button type="button" id="pmCopyLink" class="pm-btn" style="padding:2px 8px;font-size:11px" title="Copy just the link">Copy link</button></div>`
+          : `<div>${escapeHtml(ln)}</div>`).join("")}</div>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
         <button type="button" id="pmCopyInvite" class="btn-primary text-xs px-3 py-2">Copy invite text</button>
@@ -1617,28 +1622,11 @@ async function mountPmCrewTab(container, qboId) {
   container.querySelectorAll("[data-pc-set]").forEach((b) => b.addEventListener("click", async () => {
     const crewId = Number(b.getAttribute("data-pc-set"));
     const role = b.getAttribute("data-pc-role") || "lead";
+    // 12/7 (owner): no name prompt (the label is the lead's / boss's name) and no
+    // "read it aloud" alert: the new code shows on this tab once it's saved.
     const crewName = b.getAttribute("data-pc-name") || "";
-    const label = prompt(`Name for this code (who carries it — ${role === "boss" ? "the company's boss/owner" : "the crew lead"})?`,
-                         b.getAttribute("data-pc-label") || crewName);
-    if (label === null) return;
-    const lbl = label.trim();
-    if (!lbl) { msg("A name/label is required.", false); return; }
-    const code = prompt(`New 4-6 digit code for ${lbl}:`);
-    if (code === null) return;
-    const c = code.trim();
-    if (!/^\d{4,6}$/.test(c)) { msg("The code must be 4-6 digits.", false); return; }
-    try {
-      await api("/crew-auth/passcodes", {
-        method: "POST",
-        body: JSON.stringify({ crew_id: crewId, role, label: lbl, code: c }),
-      });
-      alert(`Code set for ${lbl}.\n\nRead it aloud to them now — it cannot be shown again later.\nThey sign in at ${location.origin}${location.pathname}#/field`);
-      mountPmCrewTab(container, qboId);
-    } catch (err) {
-      let detail = err?.message || "Failed to set the code.";
-      try { const o = JSON.parse(detail); if (o && o.detail) detail = o.detail; } catch (_) {}
-      msg(`Failed to set the code: ${detail}`, false);
-    }
+    const label = (b.getAttribute("data-pc-label") || crewName || (role === "boss" ? "Boss" : "Crew lead")).trim();
+    openCrewCodeEditor(b, { crewId, role, label, onDone: (saved) => { if (saved) mountPmCrewTab(container, qboId); } });
   }));
   container.querySelectorAll("[data-pc-deact]").forEach((b) => b.addEventListener("click", async () => {
     const who = b.getAttribute("data-pc-name") || "this crew";
@@ -1673,15 +1661,15 @@ async function mountPmCrewTab(container, qboId) {
       if (leadMsg) { leadMsg.textContent = `Couldn't save the crew lead: ${detail}`; leadMsg.className = "text-xs min-h-[1rem] mt-1 text-red-700"; }
     }
   }));
-  container.querySelector("#pmCopyInvite")?.addEventListener("click", async (e) => {
+  const copyText = (text) => async (e) => {
     const btn = e.currentTarget;
     let ok = false;
-    try { await navigator.clipboard.writeText(inviteText); ok = true; }
+    try { await navigator.clipboard.writeText(text); ok = true; }
     catch (_) {
       // Fallback for older/no-permission browsers.
       try {
         const ta = document.createElement("textarea");
-        ta.value = inviteText;
+        ta.value = text;
         ta.style.position = "fixed"; ta.style.opacity = "0";
         document.body.appendChild(ta); ta.select();
         ok = document.execCommand("copy");
@@ -1695,7 +1683,9 @@ async function mountPmCrewTab(container, qboId) {
     } else {
       msg("Couldn't copy — select the preview text above and copy it manually.", false);
     }
-  });
+  };
+  container.querySelector("#pmCopyInvite")?.addEventListener("click", copyText(inviteText));
+  container.querySelector("#pmCopyLink")?.addEventListener("click", copyText(fieldLink));   // 12/7 (owner)
   container.querySelector("#pmOpenCrewView")?.addEventListener("click", () => {
     location.hash = `#/field?p=${encodeURIComponent(qboId)}&pmview=1`;
   });

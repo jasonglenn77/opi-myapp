@@ -79,6 +79,7 @@ export const TOURS = {
       { title: "Customer Portal", body: "Give a customer or dealer a private link to their projects: status and dates, invoices and balances, shared documents, and change orders they can approve or decline online. They never see another customer's projects or OPI's costs." },
       { el: "#cpaQ", title: "Make a link", body: "Pick the customer, who it's for and how long it works, then Create link. The link is shown once: copy it and send it (the app doesn't email yet)." },
       { el: "#cpaRoot", title: "Links already out", body: "Every link with when it was last used. Revoke stops a link working at once." },
+      { el: "#cpaView", title: "View as customer", body: "See the portal exactly as that customer does, in a new tab: pick a customer, or use View as customer on a link. It's read-only (Approve/Decline is off), lasts 2 hours and doesn't touch the customer's link." },
       { title: "When a customer answers", body: "Approvals and declines show in the bell for the PM and owners, and Issues lists an approved change order until its estimate is marked Accepted in QuickBooks." },
     ],
   },

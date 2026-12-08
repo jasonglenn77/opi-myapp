@@ -15,7 +15,7 @@
 //                               (optionally &photos=before|progress|completion).
 import { showAuth } from "../shell.js";
 import {
-  KEY, DAY as DAYMS, capi, esc, pd, days, fd, fdy, range, m$, m0, pct, plural, ini, G, ORDER, tone, chip, invChip,
+  KEY, PKEY, ctoken, isPreview, clearSession, DAY as DAYMS, capi, esc, pd, days, fd, fdy, range, m$, m0, pct, plural, ini, G, ORDER, tone, chip, invChip,
   SETS, MON, wireTips, swap,
 } from "./client-ui.js";
 import { projectHtml, wireProject } from "./client-project.js";
@@ -25,7 +25,7 @@ let lastMode = null;
 const st = { kf: null, grp: "all", q: "", inv: "open", age: null, showDone: false, invAll: false };
 
 async function load(fresh = false) {
-  const tok = localStorage.getItem(KEY);
+  const tok = ctoken();
   if (!fresh && D && loadedFor === tok && Date.now() - loadedAt < 60000) return D;
   if (loading) return loading;
   loading = capi(`/dashboard${fresh ? "?fresh=1" : ""}`).then((d) => {
@@ -47,12 +47,13 @@ function root() {
 
 function frame(inner, d) {
   const who = d ? `<div class="cpx-who"><b>${esc(d.customer || "")}</b>${d.name ? `<span>${esc(d.name)}</span>` : ""}</div>` : "";
-  return `<div class="cpx" id="cpx">
+  const pv = isPreview() && d ? `<div class="cpx-preview" role="status"><b>Staff preview of ${esc(d.customer || "this customer")}:</b> what this customer sees. Approve/Decline is turned off.<button type="button" id="cpxEndPv">End preview</button></div>` : "";
+  return `<div class="cpx" id="cpx">${pv}
     <header class="cpx-top"><div class="cpx-topin">
       <a class="cpx-brand" href="#/client" aria-label="Your projects"><img src="/assets/opi-wordmark-light.webp" alt="" width="40" height="40">
         <span><b>OnPoint Installers</b><small>Customer portal</small></span></a>
       ${who}
-      ${d ? `<button type="button" class="cpx-out" id="cpxOut">Sign out</button>` : ""}
+      ${d && !isPreview() ? `<button type="button" class="cpx-out" id="cpxOut">Sign out</button>` : ""}
     </div></header>
     <main class="cpx-main">${inner}</main>
     <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</footer>
@@ -67,6 +68,15 @@ export async function clientPage() {
   const r = root();
   let hash = location.hash;
 
+  // 12/7: a staff preview handed over by Customer Portal → View as customer
+  // (#/client?preview=<session>): kept in this tab only, then dropped from the address bar.
+  const pvTok = (hash.match(/[?&]preview=([^&]+)/) || [])[1];
+  if (pvTok) {
+    sessionStorage.setItem(PKEY, decodeURIComponent(pvTok));
+    D = null;
+    hash = hash.replace(/([?&])preview=[^&]*&?/, "$1").replace(/[?&]$/, "");
+    history.replaceState(null, "", location.pathname + hash);
+  }
   // A link token in the URL: trade it for a session, then drop it from the address bar.
   const k = (hash.match(/[?&]k=([^&]+)/) || [])[1];
   if (k) {
@@ -74,6 +84,7 @@ export async function clientPage() {
     try {
       const s = await capi("/login", { method: "POST", body: JSON.stringify({ token: decodeURIComponent(k) }) });
       localStorage.setItem(KEY, s.session);
+      sessionStorage.removeItem(PKEY);   // a real link always wins over a staff preview
       D = null;
     } catch (e) {
       message("This link doesn't work", e.message);
@@ -89,8 +100,8 @@ export async function clientPage() {
     hash = `#/client/project/${p}${ph ? `?photos=${ph}` : ""}`;
     history.replaceState(null, "", location.pathname + hash);
   }
-  if (!localStorage.getItem(KEY)) {
-    message("Your projects with OnPoint Installers", "Open the private link OnPoint Installers sent you to see your projects. If you don't have one, ask your project manager.");
+  if (!ctoken()) {
+    message("Your projects with OnPoint Installers", "Open the private link OnPoint Installers sent you by email to see your projects: status and dates, invoices, documents and change orders. Lost it, or it stopped working? Ask your project manager or email mason@onpointinstallers.com for a new one.");
     return;
   }
 
@@ -101,7 +112,12 @@ export async function clientPage() {
   try {
     await load();
   } catch (e) {
-    if (e.status === 401) { localStorage.removeItem(KEY); D = null; return clientPage(); }
+    if (e.status === 401) {
+      const wasPv = isPreview();
+      clearSession(); D = null;
+      if (wasPv) { message("The preview ended", "Staff previews last 2 hours. Open it again from Customer Portal → View as customer."); return; }
+      return clientPage();
+    }
     message("Something went wrong", e.message, "bad");
     return;
   }
@@ -131,8 +147,13 @@ function wireCommon(r) {
   pageAc?.abort();
   pageAc = new AbortController();
   const sig = { signal: pageAc.signal };
+  r.querySelector("#cpxEndPv")?.addEventListener("click", () => {
+    sessionStorage.removeItem(PKEY); D = null;
+    message("Preview ended", "You can close this tab.");
+    try { window.close(); } catch (_) {}
+  }, sig);
   r.querySelector("#cpxOut")?.addEventListener("click", () => {
-    localStorage.removeItem(KEY); D = null;
+    clearSession(); D = null;
     history.replaceState(null, "", location.pathname + "#/client");
     clientPage();
   }, sig);

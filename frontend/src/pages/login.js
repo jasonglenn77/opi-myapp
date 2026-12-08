@@ -118,7 +118,7 @@ export function loginPage(routeFn, message = "") {
       });
 
       setToken(data.access_token, remember);
-      location.hash = "#/projects";
+      location.hash = "#/start";
       routeFn();
     } catch (err) {
       console.error("Login error:", err);

@@ -7,7 +7,7 @@
 // Query options: ?photos=before|progress|completion, ?inv=1|<invoice id>, ?co=1.
 import {
   capi, esc, pd, days, fd, fdy, range, m$, m0, m2, pct, plural, ini, G, ORDER, tone, chip, invChip, SETS,
-  DAY, openLightbox,
+  DAY, openLightbox, isPreview,
 } from "./client-ui.js";
 
 const cache = {};          // id -> {at, d}
@@ -178,11 +178,13 @@ function coHtml(d) {
         <div class="a"><b>${m2(c.amount)}</b>${c.status === "sent" ? chip("Waiting on you", "warn") : c.status === "approved" ? chip("Approved", "good") : chip("Declined", "bad")}</div></div>
       ${coDetail(c)}
       ${c.response ? `<div class="cpx-sub">${c.response.decision === "approved" ? "Approved" : "Declined"} by ${esc(c.response.by)} on ${esc(c.response.at)}${c.response.note ? `: “${esc(c.response.note)}”` : ""}</div>` : ""}
-      ${c.status === "sent" ? `<div class="f">
-        <input class="input" data-f="name" placeholder="Type your full name to sign" autocomplete="name" aria-label="Your full name">
-        <textarea class="input" rows="2" data-f="note" placeholder="Note to OnPoint (optional)" aria-label="Note to OnPoint"></textarea>
-        <div class="b"><button type="button" class="btn-primary" data-d="approved">Approve</button><button type="button" class="pd-btn" data-d="declined">Decline</button></div>
-        <div class="cpx-err" data-err></div></div>` : ""}
+      ${c.status === "sent" ? (() => { const off = isPreview() ? " disabled" : "";   // 12/7: staff preview = read-only
+        return `<div class="f${off ? " cpx-pvoff" : ""}">
+        <input class="input" data-f="name" placeholder="Type your full name to sign" autocomplete="name" aria-label="Your full name"${off}>
+        <textarea class="input" rows="2" data-f="note" placeholder="Note to OnPoint (optional)" aria-label="Note to OnPoint"${off}></textarea>
+        <div class="b"><button type="button" class="btn-primary" data-d="approved"${off}>Approve</button><button type="button" class="pd-btn" data-d="declined"${off}>Decline</button></div>
+        ${off ? `<div class="cpx-sub">Staff preview: the customer answers here. Approve/Decline is turned off.</div>` : ""}
+        <div class="cpx-err" data-err></div></div>`; })() : ""}
     </div>`).join("")}</div></section>`;
 }
 
@@ -245,6 +247,7 @@ export function wireProject(D, id, hash, { signal, reload }) {
       return;
     }
     if (t.dataset.d) {
+      if (isPreview()) return;
       const box = t.closest("[data-co]");
       const name = box.querySelector('[data-f="name"]').value.trim();
       const err = box.querySelector("[data-err]");

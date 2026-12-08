@@ -41,8 +41,10 @@ export function group(j, today) {
 const STATE_TXT = {
   done: ["Done", "good"], due: ["Due today", "warn"], late: ["Late", "bad"], off: ["Off today", "q"],
   later: ["Later in the job", "q"], as_needed: ["As needed", "info"], not_required: ["Not required", "q"],
+  closed: ["Job finished", "q"],
 };
 function dueText(f) {
+  if (f.state === "closed") return f.count ? `${f.count} filed` : "None filed";
   if (f.state === "late") return f.overdue_days ? `Late: ${plural(f.overdue_days, "day")} missed` : "Late";
   if (f.state === "due" && f.code === "daily_update") {
     const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", hourCycle: "h23" }).format(new Date()));
@@ -82,6 +84,7 @@ export function formsList(jobId, forms, opts = {}) {
   const sec = (title, list, extra = "") => (list.length ? `<div class="crx-fsec${extra}"><div class="crx-fh">${title}</div>${list.map((f) => formRow(jobId, f, { draft: opts.draft?.(f), readOnly: opts.readOnly })).join("")}</div>` : "");
   const nr = by(["not_required"]);
   return sec("To do", by(["due", "late"]))
+    + sec("Forms filed on this job", by(["closed"]))
     + sec("Done", by(["done"]))
     + sec("Send when it happens", by(["as_needed"]))
     + sec("Off today", by(["off"]))
@@ -322,18 +325,53 @@ function calendar(J) {
       const wkOld = addD(d, 6 - ((d.getDay() + 6) % 7)) < cut;
       if (wkOld && d.getDay() === 1) old++;
       const k = iso(d), c = l.days[k], m = c ? CAL[c.st] : null;
-      const tip = `${fdw(d)}: ${m ? m[0] : "No work planned"}${c && c.why ? ` (${c.why})` : ""}`;
+      const fm = c && c.f ? c.f : null;     // [filed, missing] required forms that day
+      const tip = `${fdw(d)}: ${m ? m[0] : "No work planned"}${c && c.why ? ` (${c.why})` : ""}${fm && fm[1] ? ` · ${plural(fm[1], "form")} missing` : fm && fm[0] ? " · forms in" : ""}${c && c.note ? " · PM note" : ""}`;
+      const mk = `${fm ? `<i class="crx-dm ${fm[1] ? "m" : "k"}" aria-hidden="true"></i>` : ""}${c && c.note ? `<i class="crx-dn" aria-hidden="true"></i>` : ""}`;
       const mo = d.getMonth() !== lastM && d.getDate() <= 7 && d.getDay() === 1 ? MON[d.getMonth()] : "";
       if (d.getDay() === 1 && mo) lastM = d.getMonth();
-      cells += `<button type="button" class="crx-d${m ? " s-" + m[1] : ""}${k === today ? " t" : ""}${wkOld ? " old" : ""}" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${d.getDate() === 1 || +d === +s ? `<small>${MON[d.getMonth()]}</small>` : ""}${d.getDate()}</button>`;
+      cells += `<button type="button" class="crx-d${m ? " s-" + m[1] : ""}${k === today ? " t" : ""}${wkOld ? " old" : ""}" data-tip="${esc(tip)}" data-day="${k}" data-row="${esc(l.row)}" aria-label="${esc(tip)}">${d.getDate() === 1 || +d === +s ? `<small>${MON[d.getMonth()]}</small>` : ""}${d.getDate()}${mk}</button>`;
     }
     return `<div class="crx-cal">
       ${J.lines.length > 1 || J.role !== "lead" ? `<div class="crx-calh"><b>${esc(l.label)}</b><span class="crx-sub">${l.totals.worked} worked · ${l.totals.left} left of ${l.totals.planned}</span></div>` : ""}
       <div class="crx-dow">${["M", "T", "W", "T", "F", "S", "S"].map((x) => `<span>${x}</span>`).join("")}</div>
       ${old ? `<button type="button" class="crx-earlier" data-earlier="1">Show ${plural(old, "earlier week")}</button>` : ""}
       <div class="crx-grid">${cells}</div></div>`;
-  }).join("") + `<div class="crx-calnote crx-sub" aria-live="polite">Tap a day to see it.</div>
-    <div class="crx-leg">${[["w", "Worked"], ["p", "Planned"], ["u", "Not confirmed yet"], ["x", "Not worked"], ["o", "Off"]].map(([k, t]) => `<span><i class="crx-d s-${k}"></i>${t}</span>`).join("")}</div>`;
+  }).join("") + `<div class="crx-calnote crx-sub" aria-live="polite">Tap a day to see its forms and notes.</div>
+    <div class="crx-dayp" id="crxDay" hidden></div>
+    <div class="crx-leg">${[["w", "Worked"], ["p", "Planned"], ["u", "Not confirmed yet"], ["x", "Not worked"], ["o", "Off"]].map(([k, t]) => `<span><i class="crx-d s-${k}"></i>${t}</span>`).join("")}
+      <span><i class="crx-lm m"></i>Form missing</span><span><i class="crx-lm k"></i>Forms in</span><span><i class="crx-lm n"></i>PM note</span></div>`;
+}
+
+// ── one work day (12/7): tap a day in the calendar ─────────────────────────
+const DAY_ST = {
+  worked: ["Worked", "good"], assumed: ["Worked", "good"], extra: ["Extra day worked", "good"],
+  planned: ["Planned work day", "info"], unconfirmed: ["Planned: your PM hasn't confirmed it yet", "warn"],
+  not_worked: ["Not worked", "bad"], off: ["Off", "q"],
+};
+const tm = (s) => { const d = s ? new Date(String(s).replace(" ", "T")) : null; return d && !isNaN(d) ? d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : ""; };
+export function dayPanelHtml(D) {
+  if (!D) return "";
+  if (D.error) return `<div class="ff-err">Couldn't load this day: ${esc(D.error)}</div>`;
+  const st = DAY_ST[D.state] || ["No work planned", "q"];
+  const past = D.day <= D.today;
+  const filed = D.filed.map((f) => `<div class="crx-fr">
+      <span class="crx-ic crx-good" aria-hidden="true">✓</span>
+      <span class="crx-fn"><b>${esc(FORM_SHORT[f.code] || f.title)}</b>
+        <small>${esc([f.who, f.at ? (f.late ? `filed ${fd(f.at.slice(0, 10))} ${tm(f.at)}` : `filed ${tm(f.at)}`) : ""].filter(Boolean).join(" · "))}${f.late ? ` ${chip("Filed late", "warn")}` : ""}${f.red_flag ? ` ${chip("Red flag", "bad")}` : ""}</small></span>
+      <button type="button" class="crx-btn2" data-subview="${esc(f.id)}">View</button></div>`).join("");
+  const miss = D.missing.map((f) => `<div class="crx-fr">
+      <span class="crx-ic crx-bad" aria-hidden="true">!</span>
+      <span class="crx-fn"><b>${esc(FORM_SHORT[f.code] || f.title)}</b><small>${chip(D.finished ? "Not filed" : "Missed", "bad")}</small></span>
+      ${D.can_fill ? `<button type="button" class="crx-btn" data-fillday="${esc(`${f.code}|${f.code === "daily_update" ? D.row : ""}|${D.day}`)}">Fill it in now</button>` : "<span></span>"}</div>`).join("");
+  return `<div class="crx-dayh"><b>${esc(fdw(D.day))}</b>${D.line ? `<span class="crx-sub">${esc(D.line)}</span>` : ""}
+      <button type="button" class="crx-dayx" data-dayclose aria-label="Close this day">✕</button></div>
+    <div class="crx-chiprow">${chip(st[0] + (D.why ? `: ${D.why}` : ""), st[1])}${D.finished ? chip("Job finished: view only", "q") : ""}</div>
+    ${D.note ? `<div class="crx-daynote"><small>Note from your PM</small>${esc(D.note)}</div>` : ""}
+    ${miss ? `<div class="crx-fsec"><div class="crx-fh">${D.can_fill ? "Missed: fill it in now" : "Not filed"}</div>${miss}
+      ${D.can_fill ? `<p class="crx-sub">It's dated ${esc(fd(D.day))} and shows your PM it was filed late.</p>` : ""}</div>` : ""}
+    ${filed ? `<div class="crx-fsec"><div class="crx-fh">Filed this day</div>${filed}</div>`
+      : !miss ? `<p class="crx-sub">${past ? "No forms filed this day." : "Nothing to fill in yet: forms for this day open on the day."}</p>` : ""}`;
 }
 
 function payTable(pay, today) {

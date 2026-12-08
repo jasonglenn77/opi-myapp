@@ -789,10 +789,9 @@ function render(container, entityId, d) {
             ${p.books_closed ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-black/60 bg-black/[0.06] border border-black/15 px-2 py-0.5 rounded-full" title="${p.books && p.books.why === "ended_before_cutover" ? "Ended before Oct 1 2026: its plans aren't in the cash forecast. Include it on Project Closeout if money is still to come or go." : "Closed out on Project Closeout"}">🔒 Books closed</span>` : p.books && p.books.finished ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full" title="Finished: its plans stay in the cash forecast until it's closed out on Project Closeout">Finished · books open until closed out</span>` : ""}
           </div>
         </div>
-        <div class="ml-auto flex items-center gap-3 text-[11.5px] text-black/45">
-          <button data-refresh class="text-[11.5px] font-bold text-black/60 bg-white border border-black/20 rounded-lg px-3 py-1.5 hover:border-black/40 hover:text-ink-900" title="Rebuild untouched schedules from the current estimates + dates, keeping your edits">↻ Refresh</button>
-          ${getMe()?.role === "admin" ? `<button data-rebuild class="text-[11px] text-black/40 hover:text-red-600 underline decoration-dotted" title="Admins only: discard all schedules, including the office's edits, and rebuild from scratch">rebuild all</button>` : ""}
-        </div>
+        <!-- 12/7 (owner): the always-on "Refresh" and admin "rebuild all" are gone. Refresh
+             shows only when it's needed (the "Schedule is out of date" banner below), and each
+             schedule has its own Build/Rebuild from dates. -->
       </div>
 
       ${banner}
@@ -903,10 +902,6 @@ function render(container, entityId, d) {
 
   container.querySelectorAll("[data-refresh]").forEach((b) =>
     b.addEventListener("click", (e) => post(`/billing/project/${encodeURIComponent(entityId)}/regenerate`, "↻ Refreshing…", e.currentTarget)));
-  container.querySelector("[data-rebuild]")?.addEventListener("click", (e) => {
-    if (!confirm("Discard ALL schedules (including your edits) and rebuild from the estimates + assignment dates?")) return;
-    post(`/billing/project/${encodeURIComponent(entityId)}/regenerate?force=true`, "rebuilding…", e.currentTarget);
-  });
 
   const reload = async () => {
     const restore = scrollState(container);
@@ -1547,6 +1542,25 @@ function offerSubject(a, project) {
   return `Job offer: ${project?.name || ""}${a.doc ? ` #${a.doc}` : ""}`.trim();
 }
 
+// An Outlook draft (.eml, X-Unsent: 1) of the offer: HTML body with the payment table
+// plus a plain-text copy. Outlook opens it as a new email ready to send.
+function offerDraftEml(to, subject, html, text) {
+  const b64 = (v) => btoa(unescape(encodeURIComponent(v || ""))).replace(/.{76}/g, "$&\r\n");
+  const bd = "=_opi_offer_" + Math.random().toString(36).slice(2);
+  return [
+    "X-Unsent: 1",
+    ...(to ? [`To: ${to.replace(/[\r\n]+/g, " ")}`] : []),
+    `Subject: =?UTF-8?B?${btoa(unescape(encodeURIComponent(subject || "")))}?=`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${bd}"`,
+    "",
+    `--${bd}`, "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", b64(text),
+    `--${bd}`, "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: base64", "",
+    b64(`<!doctype html><html><head><meta charset="utf-8"></head><body>${html}</body></html>`),
+    `--${bd}--`, "",
+  ].join("\r\n");
+}
+
 function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
   const cur = a;
   let changed = false;
@@ -1558,7 +1572,7 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
   overlay.style.zIndex = "100";
   overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
     <div class="text-base font-bold text-ink-900">Crew offer · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
-    <div class="text-[12px] text-black/50 mb-2">Edit the wording below if you like, then <b>Open in my email</b>: it starts the email to the crew boss in your own email app (Outlook) and copies the formatted offer, so you can paste it over the body to get the payment table. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.</div>
+    <div class="text-[12px] text-black/50 mb-2">Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.</div>
     <div class="bl-ofm-f"><label><span>To</span><input class="input text-sm" data-f="to" placeholder="crew boss email"></label>
       <label><span>Subject</span><input class="input text-sm" data-f="subject" value="${escapeHtml(offerSubject(a, project))}"></label></div>
     <div data-sched-note class="rounded-lg border border-black/10 bg-slate-50 px-3 py-2 mb-2 text-[12px] text-black/65">${cur.crew_schedule_id
@@ -1568,7 +1582,7 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
     <div class="mt-3 flex items-center justify-end gap-2 flex-wrap"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
       <button data-copy class="rounded-lg border border-blue-600 text-blue-700 px-3 py-1.5 text-sm font-semibold hover:bg-blue-50">Copy for email</button>
-      <button data-mail class="rounded-lg border border-blue-600 bg-blue-600 text-white px-3 py-1.5 text-sm font-semibold hover:bg-blue-700">Open in my email</button>
+      <button data-mail class="rounded-lg border border-blue-600 bg-blue-600 text-white px-3 py-1.5 text-sm font-semibold hover:bg-blue-700" title="Downloads the email as an Outlook draft: open it and it starts in Outlook with the payment table">Open in Outlook</button>
       ${canSend ? `<button data-send class="btn-primary text-sm px-4 py-1.5">Mark offer as sent</button>`
         : (cur.offer && cur.offer.id && ["sent", "crew_accepted", "accepted"].includes(cur.offer.status) ? `<button data-emailed class="btn-primary text-sm px-4 py-1.5">Mark as emailed</button>` : "")}</div></div>`;
   document.body.appendChild(overlay);
@@ -1599,19 +1613,20 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
     await copyOffer();
     say("Copied. Paste it into the email.");
   });
-  // 12/7 (owner): open the offer in the office's own email, the same way the PM
-  // emails open (mailto). The formatted copy (with the payment table) goes on the
-  // clipboard first; a long offer leaves the body for that paste.
+  // 12/7 (owner): open the offer in Outlook WITH the payment table. A mailto link can
+  // only carry plain text, so build an Outlook draft (.eml with X-Unsent: 1, the same
+  // way the copy saved in 7 Notes is built): opening the downloaded file starts a new,
+  // ready-to-send email in Outlook with the formatted offer, To and Subject filled in.
   overlay.querySelector("[data-mail]").addEventListener("click", async () => {
-    await copyOffer();
+    await copyOffer();   // also on the clipboard, for webmail or another email app
     const to = fld("to").value.trim(), subject = fld("subject").value;
-    const enc = (v) => encodeURIComponent(v);
-    let url = `mailto:${enc(to).replace(/%2C/gi, ",").replace(/%40/g, "@")}?subject=${enc(subject)}&body=${enc(pv.innerText)}`;
-    const long = url.length > 1900;
-    if (long) url = `mailto:${enc(to).replace(/%2C/gi, ",").replace(/%40/g, "@")}?subject=${enc(subject)}&body=${enc("(Paste the offer here: Ctrl+V)")}`;
-    window.location.href = url;
-    say(long ? "Opened in your email. The offer is on your clipboard: click in the body and paste (Ctrl+V). After you send it, come back and mark it."
-      : "Opened in your email. For the payment table, select the body there and paste (Ctrl+V): the formatted offer is on your clipboard. After you send it, come back and mark it.");
+    const blob = new Blob([offerDraftEml(to, subject, pv.innerHTML, pv.innerText)], { type: "message/rfc822" });
+    const url = URL.createObjectURL(blob);
+    const dl = document.createElement("a");
+    dl.href = url; dl.download = `${(subject || "Crew offer").replace(/:\s*/g, " - ").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 100)}.eml`;
+    document.body.appendChild(dl); dl.click(); dl.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    say("Downloaded the email: open it (in your downloads) and it starts in Outlook with the payment table, ready to send. Using webmail instead? The offer is on your clipboard: paste it into a new email. After you send it, come back and mark it.");
   });
   overlay.querySelector("[data-emailed]")?.addEventListener("click", async (e) => {
     const b = e.currentTarget; b.disabled = true; say("Saving…");

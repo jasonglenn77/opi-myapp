@@ -13,6 +13,7 @@ customer endpoints below and only for that customer's projects.
     GET  /api/customer-portal/access                every link, who it's for, last used
     POST /api/customer-portal/access                {customer_qbo_id, name, email, contact_id, days} -> {link}
     POST /api/customer-portal/access/{id}/revoke
+    POST /api/customer-portal/preview               {customer_qbo_id} -> 2-hour read-only preview session
   Public
     POST /api/customer-portal/login                 {token} -> customer session
   Customer session
@@ -147,6 +148,30 @@ def create_access(body: AccessIn, user=Depends(require_capability(STAFF))):
     return {"ok": True, "id": res.lastrowid, "link": link, "emailed": sent}
 
 
+class PreviewIn(BaseModel):
+    customer_qbo_id: str
+
+
+PREVIEW_HOURS = 2
+
+
+@router.post("/preview")
+def preview(body: PreviewIn, user=Depends(require_capability(STAFF))):
+    """12/7 (owner): staff (page.customers) see the portal exactly as this customer
+    does, read-only: a 2-hour preview session, no link made, nothing written to the
+    customer's access rows. Approve/Decline refuse preview sessions."""
+    with engine.connect() as conn:
+        cust = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :q"),
+                            {"q": body.customer_qbo_id}).scalar()
+    if not cust:
+        raise HTTPException(404, "Customer not found")
+    tok = jwt.encode({"cust_session": True, "preview": True, "cq": str(body.customer_qbo_id),
+                      "by": user.get("email"), "exp": datetime.utcnow() + timedelta(hours=PREVIEW_HOURS)},
+                     JWT_SECRET, algorithm=JWT_ALG)
+    record_audit(user, "customer_portal.preview", "customer", body.customer_qbo_id, cust)
+    return {"session": tok, "customer": cust, "hours": PREVIEW_HOURS}
+
+
 @router.post("/access/{aid}/revoke")
 def revoke(aid: int, user=Depends(require_capability(STAFF))):
     with engine.begin() as conn:
@@ -183,6 +208,16 @@ def customer(authorization: str = Header(default="")):
         raise HTTPException(401, "Your session ended. Open your link again.")
     if not p.get("cust_session"):
         raise HTTPException(401, "Customer session required")
+    if p.get("preview"):
+        # 12/7: a staff preview (POST /preview): what this customer sees, read-only.
+        # No access row, so nothing is written to the customer's links or last-used.
+        with engine.connect() as conn:
+            name = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :q"),
+                                {"q": str(p.get("cq") or "")}).scalar()
+        if not name:
+            raise HTTPException(401, "Preview ended. Open it again from Customer Portal.")
+        return {"id": None, "customer_qbo_id": str(p["cq"]), "name": None, "email": None, "active": 1,
+                "expires_at": None, "display_name": name, "preview": True, "preview_by": p.get("by")}
     with engine.connect() as conn:
         a = conn.execute(text("""SELECT a.id, a.customer_qbo_id, a.name, a.email, a.active, a.expires_at, c.display_name
                                  FROM customer_portal_access a LEFT JOIN qbo_customers c ON c.qbo_id = a.customer_qbo_id
@@ -214,7 +249,7 @@ def _own(conn, c, qbo_id):
 
 @router.get("/me")
 def me(c=Depends(customer)):
-    return {"customer": c["display_name"], "name": c["name"], "email": c["email"]}
+    return {"customer": c["display_name"], "name": c["name"], "email": c["email"], "preview": bool(c.get("preview"))}
 
 
 def _sched(conn, ids):
@@ -408,6 +443,8 @@ class RespondIn(BaseModel):
 @router.post("/change-order/{key}/respond")
 def respond(key: str, body: RespondIn, request: Request, c=Depends(customer)):
     """key: 'q<QuickBooks estimate id>' (a Pending estimate on the project) or 'a<app change order id>'."""
+    if c.get("preview"):
+        raise HTTPException(403, "This is a staff preview: approving or declining is turned off. Only the customer can answer.")
     if body.decision not in ("approved", "declined"):
         raise HTTPException(400, "Approve or decline")
     if len((body.name or "").strip()) < 2:

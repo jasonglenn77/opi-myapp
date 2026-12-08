@@ -95,7 +95,7 @@ function mount(D) {
   const LABW = () => (innerWidth <= 600 ? 132 : 210);
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(PREF) || "{}"); } catch (_) {}
-  const state = { q: "", pm: "", co: "", show: "active", grp: saved.grp || "crew", z: saved.z || 9, sel: null, sugg: {}, focus: "",
+  const state = { q: "", pm: "", co: "", show: "active", grp: saved.grp || "crew", z: saved.z || 9, sel: null, sugg: {}, suggN: {}, focus: "",
                   shut: {}, preview: null, flash: null, plan: null, busy: false, dense: !!saved.dense };
   const remember = () => { try { localStorage.setItem(PREF, JSON.stringify({ grp: state.grp, z: state.z, dense: state.dense })); } catch (_) {} };
 
@@ -158,6 +158,24 @@ function mount(D) {
     return lanes;
   }
   const nOn = (r, coid) => r.ghost ? (r.coid === coid ? r.crewsN : 0) : r.slots.filter((s) => s.coid === coid).length;
+  // 12/7 (owner): in the crew view a job on N crews of a company is N rows tall, so
+  // a job's size in crews shows at a glance. Each job gets the first N rows that are
+  // all free for its dates; rows past the company's crew count are over capacity.
+  function packCrews(items) {
+    const ends = [], placed = [];
+    items.slice().sort((a, b) => a.s - b.s || (b.n || 1) - (a.n || 1) || b.e - a.e).forEach((it) => {
+      const n = Math.max(1, it.n || 1);
+      let k = 0;
+      for (;; k++) {
+        let ok = true;
+        for (let i = k; i < k + n; i++) if (ends[i] && ends[i] >= it.s) { ok = false; k = i; break; }
+        if (ok) break;
+      }
+      for (let i = k; i < k + n; i++) ends[i] = it.e;
+      placed.push({ it, k, n });
+    });
+    return { placed, rows: Math.max(1, ends.length) };
+  }
   function groups() {
     const vis = ranges.filter(visible).concat(state.preview ? [state.preview] : []);
     const out = [];
@@ -214,12 +232,15 @@ function mount(D) {
           const we = addD(d, 6);
           const used = g.items.filter((r) => r.s <= we && r.e >= d).reduce((t, r) => t + (r.n || 1), 0);
           const c = g.co.cap || 1, cls = used === 0 ? "c0" : used < c ? "c1" : used === c ? "c2" : "c3";
-          cap += `<div class="scell ${cls}" style="left:${X(d) + 1}px;width:${7 * state.z - 2}px" title="${md(d)}: ${used} of ${g.co.cap} crews">${state.z >= 9 ? (used ? `${used}/${g.co.cap}` : "") : ""}</div>`;
+          // 12/7: the rows below show each job's crews, so only an over-capacity
+          // week is marked here (red, "9 of 6")
+          if (used > (g.co.cap || 0) && used) cap += `<div class="scell c3" style="left:${X(d) + 1}px;width:${7 * state.z - 2}px" title="${md(d)}: ${used} crews booked, ${g.co.cap} available">${state.z >= 9 ? `${used} of ${g.co.cap}` : ""}</div>`;
         }
       }
       const shut = !!state.shut[g.key];
-      h += `<div class="trow grp${shut ? " shut" : ""}" data-drop="${g.co ? g.co.id : ""}"><div class="lab" style="width:${lw}px" data-gk="${esc(g.key)}" title="${shut ? "Show" : "Hide"} this group's jobs">${esc(g.title)}<small>${esc(g.sub)}</small></div><div class="scap" style="width:${W}px">${cap}</div></div>`;
+      h += `<div class="trow grp${shut ? " shut" : ""}${state.grp === "crew" ? " cogrp" : ""}" data-drop="${g.co ? g.co.id : ""}"><div class="lab" style="width:${lw}px" data-gk="${esc(g.key)}" title="${shut ? "Show" : "Hide"} this group's jobs">${esc(g.title)}<small>${esc(g.sub)}</small></div><div class="scap" style="width:${W}px">${cap}</div></div>`;
       if (shut) return;
+      if (state.grp === "crew") { h += crewBlock(g, lw, W); return; }
       (g.rows ? g.rows.flatMap((r) => pack(r.items.slice()).map((ln, i) => Object.assign(ln, { proj: true, label: i ? "" : r.label, sub: i ? "" : r.sub }))) : pack(g.items)).forEach((lane) => {
         h += `<div class="trow" data-drop="${g.co ? g.co.id : ""}"><div class="lab" style="width:${lw}px">${lane.label ? `<span style="font-weight:600">${esc(lane.label)}</span><small>${esc(lane.sub)}</small>` : ""}</div><div class="slane" style="width:${W}px">`;
         lane.forEach((r) => {
@@ -244,6 +265,28 @@ function mount(D) {
     grid.style.setProperty("--lw", lw + 4 + "px");
     grid.classList.toggle("dense", state.dense);
     kpis();
+  }
+  function crewBlock(g, lw, W) {
+    const LH = state.dense ? 25 : 34, pad = state.dense ? 2 : 5;
+    const { placed, rows } = packCrews(g.items.map((r) => ({ ...r, n: Math.max(1, r.n || 1) })));
+    const cap = g.co ? g.co.cap || 0 : rows;
+    let lanes = "";
+    for (let i = 1; i < rows; i++) lanes += `<div class="cl${g.co && i === cap ? " capline" : ""}" style="top:${i * LH}px"></div>`;
+    if (g.co && rows > cap) lanes += `<div class="overcap" style="top:${cap * LH}px;height:${(rows - cap) * LH}px"></div>`;
+    let bars = "";
+    placed.forEach(({ it: r, k, n }) => {
+      const left = X(r.s), w = Math.max(state.z * (days(r.s, r.e) + 1), 18);
+      const num = (r.j.name.match(/^\s*(\d+)/) || [])[1] || "";
+      const short = r.j.name.replace(/^\s*\d+\s*-\s*/, "").split(" - ")[0];
+      const cls = r.ghost ? `ghost${r.over ? " over" : ""}` : `s-${stOf(r)}`;
+      const head = r.ghost ? `Preview · ${num} ${short}` : `${num} ${short}`;
+      const more = [`${n} crew${n > 1 ? "s" : ""}`, r.ghost ? `${md(r.s)} – ${md(r.e)}${r.over ? " · over capacity" : ""}` : (r.j.value ? money(r.j.value) : "")].filter(Boolean).join(" · ");
+      const tags = r.ghost ? "" : `${noCrew(r) ? '<span class="stag">No crew</span>' : ""}${noPM(r) ? '<span class="stag pm">No PM</span>' : ""}`;
+      const two = n > 1 && !state.dense;
+      bars += `<div class="jb ${cls}${two ? " tall" : ""}${r.clash ? " clash" : ""}${state.sel === r.pq ? " sel" : ""}${state.flash === r.pq && !r.ghost ? " flash" : ""}" data-pq="${esc(r.pq)}" data-rid="${r.id}" style="left:${left}px;width:${w}px;top:${k * LH + pad}px;height:${n * LH - 2 * pad}px"><span class="t">${r.j.open.length && !r.ghost ? '<span class="sdot"></span>' : ""}${esc(head)}${two ? "<br>" : " · "}<small>${esc(more)}</small>${tags}</span></div>`;
+    });
+    const label = g.co ? `${rows > cap ? `<b class="ovl">${rows - cap} over</b>` : ""}` : "";
+    return `<div class="trow coblk" data-drop="${g.co ? g.co.id : ""}"><div class="lab" style="width:${lw}px">${label}</div><div class="slane" style="width:${W}px;height:${rows * LH}px">${lanes}${bars}</div></div>`;
   }
   function kpis() {
     const act = ranges.filter((r) => !FINISHED.includes(stOf(r)));
@@ -275,19 +318,34 @@ function mount(D) {
     }
     return out;
   }
-  function suggest(j) {
+  // 12/7 (owner): how many crews to suggest. It used to try 2 crews and 1 crew at
+  // every company and keep the earliest, preferring 2 on a tie, so nearly every job
+  // came back as 2 crews. Now it comes from the job's estimate: the crew count on the
+  // app estimate when there is one, else its labor days (1 crew up to 40 labor days,
+  // 2 up to 120, 3 above; on dev, 8 in 10 jobs of 40 labor days or less ran on one
+  // crew). The tray's 1 / 2 / 3 buttons change it.
+  function crewRule(j) {
+    const L = Number(j.labor) || 0;
+    const src = j.quote ? `estimate #${j.quote}` : "the estimate";
+    if (j.crews_est > 0) return { n: Math.min(3, j.crews_est), why: `Suggested from ${src}: ${j.crews_est} crew${j.crews_est > 1 ? "s" : ""} on the quote${L ? `, ${L} labor days` : ""}` };
+    if (!L) return { n: 1, why: `Labor days aren't set on ${src}: 1 crew, 5 days assumed` };
+    const n = L > 120 ? 3 : L > 40 ? 2 : 1;
+    return { n, why: `Suggested from ${src} (${L} labor days)` };
+  }
+  const crewsFor = (j) => state.suggN[j.key] || crewRule(j).n;
+  function suggest(j, want) {
     const out = [];
+    want = want || crewsFor(j);
     cos.filter((c) => c.cap > 0).forEach((c) => {
-      for (const n of [Math.min(2, c.cap), 1]) {
-        const dur = plan(j, n);
-        for (let s = addD(TODAY, 7); s < addD(TODAY, 240); s = addD(s, 1)) {
-          if (s.getDay() !== 1) continue;
-          const e = addD(s, Math.ceil(dur * 7 / 5) - 1);
-          if (!overWeeks(c, s, e, n, j.pq).length) { out.push({ co: c, n, s, e, dur }); break; }
-        }
+      const n = Math.min(want, c.cap);
+      const dur = plan(j, n);
+      for (let s = addD(TODAY, 7); s < addD(TODAY, 240); s = addD(s, 1)) {
+        if (s.getDay() !== 1) continue;
+        const e = addD(s, Math.ceil(dur * 7 / 5) - 1);
+        if (!overWeeks(c, s, e, n, j.pq).length) { out.push({ co: c, n, s, e, dur, short: n < want }); break; }
       }
     });
-    return out.sort((a, b) => a.s - b.s || b.n - a.n).filter((x, i, a) => a.findIndex((y) => y.co.id === x.co.id) === i).slice(0, 3);
+    return out.sort((a, b) => (a.short - b.short) || a.s - b.s).slice(0, 3);
   }
   function tray() {
     $("#tray").innerHTML = undated.length ? undated.map((j) => {
@@ -297,7 +355,7 @@ function mount(D) {
         <div class="meta"><span>${money(j.value)}</span><span>${j.labor ? `${j.labor} labor days` : "labor days not set"}</span>${j.won ? `<span>won ${md(pd(j.won))}</span>` : ""}${j.pms[0] ? `<span>${esc(j.pms[0])}</span>` : ""}</div>
         ${!j.pq ? `<div class="why">No QuickBooks project yet: create it in Project Setup first.</div>` : !D.can_place ? `<div class="why">You can see this job but not place it.</div>` : ""}
         <div class="acts">${can ? `<button class="pd" type="button" data-plan="${esc(j.key)}">Set crew and dates</button><button class="pd" type="button" data-sugg="${esc(j.key)}">Suggest a slot</button>` : ""}<a class="pd" href="#/setup?job=${encodeURIComponent(j.key)}">Open in Setup</a></div>
-        ${sg ? `<div class="sugg">${sg.length ? sg.map((x, k) => `<div class="sg" data-pv="${esc(j.key)}|${k}" title="Point here to preview it on the schedule"><span><b>${esc(x.co.name)}</b> · ${x.n} crew${x.n > 1 ? "s" : ""}<br>${md(x.s)} – ${md(x.e)} (${x.dur} work days)</span><button class="sbtn" type="button" data-take="${esc(j.key)}|${k}">Review &amp; place</button></div>`).join("") : `<div class="sg">No crew has room in the next 8 months at its crew count.</div>`}</div>` : ""}
+        ${sg ? `<div class="sugg"><div class="sgn"><span>Crews</span>${[1, 2, 3].map((n) => `<button type="button" data-sgn="${esc(j.key)}|${n}" aria-pressed="${crewsFor(j) === n}">${n}</button>`).join("")}<small>${esc(crewRule(j).why)}${state.suggN[j.key] && state.suggN[j.key] !== crewRule(j).n ? ` · you picked ${state.suggN[j.key]}` : ""}</small></div>${sg.length ? sg.map((x, k) => `<div class="sg" data-pv="${esc(j.key)}|${k}" title="Point here to preview it on the schedule"><span><b>${esc(x.co.name)}</b> · ${x.n} crew${x.n > 1 ? "s" : ""}${x.short ? ` (has only ${x.co.cap})` : ""}<br>${md(x.s)} – ${md(x.e)} (${x.dur} work days)</span><button class="sbtn" type="button" data-take="${esc(j.key)}|${k}">Review &amp; place</button></div>`).join("") : `<div class="sg">No crew company has ${crewsFor(j)} free crew${crewsFor(j) > 1 ? "s" : ""} in the next 8 months. Try fewer crews.</div>`}</div>` : ""}
       </div>`;
     }).join("") : `<div class="sempty">Every won job has dates.</div>`;
   }
@@ -320,7 +378,7 @@ function mount(D) {
   // the place panel: crew company, crews, start/end, PM, with the preview live on the schedule
   function openPlan(key, co, s, n) {
     const j = jobByKey[key];
-    if (!co) { const sg = suggest(j)[0]; co = sg ? sg.co : cos.find((c) => c.cap > 0) || cos[0]; s = s || (sg ? sg.s : null); n = n || (sg ? sg.n : 1); }
+    if (!co) { const sg = suggest(j, crewsFor(j))[0]; co = sg ? sg.co : cos.find((c) => c.cap > 0) || cos[0]; s = s || (sg ? sg.s : null); n = n || (sg ? sg.n : 1); }
     if (!s) { s = addD(TODAY, 7); while (s.getDay() !== 1) s = addD(s, 1); }
     n = Math.max(1, Math.min(n || 1, co.cap || 1));
     const pm = D.pm_list.find((p) => p.name === j.pms[0]);
@@ -451,6 +509,8 @@ function mount(D) {
   on($("#tray"), "click", (e) => {
     const s = e.target.closest("[data-sugg]"), t = e.target.closest("[data-take]"), pl = e.target.closest("[data-plan]");
     if (s) { state.sugg[s.dataset.sugg] = suggest(jobByKey[s.dataset.sugg]); tray(); }
+    const sn = e.target.closest("[data-sgn]");
+    if (sn) { const [key, n] = sn.dataset.sgn.split("|"); state.suggN[key] = +n; state.sugg[key] = suggest(jobByKey[key], +n); clearPreview(); tray(); return; }
     if (t) { const [key, k] = t.dataset.take.split("|"); const x = state.sugg[key][+k]; openPlan(key, x.co, x.s, x.n); }
     if (pl) openPlan(pl.dataset.plan);
   });
@@ -468,7 +528,7 @@ function mount(D) {
   on(dc, "dragover", (e) => {
     e.preventDefault(); if (!dragKey) return;
     const r = rowAt(e.clientX, e.clientY); if (!r) return;
-    const co = coById[+r.dataset.drop], s = weekAt(e.clientX), n = Math.max(1, Math.min(2, co.cap || 1));
+    const co = coById[+r.dataset.drop], s = weekAt(e.clientX), n = Math.max(1, Math.min(crewsFor(jobByKey[dragKey]), co.cap || 1));
     const P = state.preview, j = jobByKey[dragKey]; if (P && P.pq === j.pq && P.coid === co.id && +P.s === +s) return;
     setPreview(dragKey, co, s, n);
   });

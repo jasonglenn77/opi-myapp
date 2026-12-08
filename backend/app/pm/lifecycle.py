@@ -115,10 +115,8 @@ STEPS = [
     {"key": "setup_ready", "stage": "handoff", "who": "office", "anchor": "assigned", "offset": 0, "live": True,
      "label": "Project Setup finished by the office",
      "hint": "Estimates, POs, dates per estimate, PM, crews, and the invoice and crew pay schedules.", "auto": "setup_ready"},
-    {"key": "order_ack", "stage": "handoff", "who": "office", "anchor": "assigned", "offset": 0,
-     "label": "Order acknowledgment sent to the customer",
-     "hint": "Confirms the address, start, site contact, who supplies anchors and lifts, and introduces the PM.",
-     "comm": ("order_ack",)},
+    # 12/7 (owner): the "Order acknowledgment sent to the customer" office step (order_ack)
+    # is retired. Any saved project_milestones / project_comms rows stay as they are.
     {"key": "crew_offer", "stage": "handoff", "who": "crew", "anchor": "assigned", "offset": 1,
      "label": "Crew boss accepted the job offer", "hint": "Within 24 hours of the offer. The crew boss accepts in their portal and the office approves it, or the office records an acceptance by phone or email in Project Setup.", "auto": "offer"},
     {"key": "workdays_set", "stage": "pm_setup", "who": "pm", "anchor": "start", "offset": -7, "live": True,

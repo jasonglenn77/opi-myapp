@@ -1,6 +1,7 @@
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { timeOffRangeLabel } from "../utils/crew-editor.js";
+import { crewCodeHtml, openCrewCodeEditor } from "../utils/crew-code.js";
 
 export async function teamsPage(routeFn) {
   const [pms, crews, vendorData, usersData, passcodeData] = await Promise.all([
@@ -166,14 +167,14 @@ export async function teamsPage(routeFn) {
     if (!pc) return `
       <div class="tm-pc">
         <div class="tm-pc-line text-black/40">No code</div>
-        <div class="tm-pc-btns"><button class="tm-pc-btn" data-pc-set="${c.id}" data-pc-role="lead" data-pc-default="${def}">Set code</button></div>
+        <div class="tm-pc-btns" data-cc-host><button class="tm-pc-btn" data-pc-set="${c.id}" data-pc-role="lead" data-pc-default="${def}">Set code</button></div>
       </div>`;
     return `
       <div class="tm-pc">
         <div class="tm-pc-line" title="${escOpt(pc.label)} — ${fmtLastUsed(pc)}">
-          <span class="tm-pc-dot tm-pc-dot-ok"></span>Code set · ${escOpt(pc.label)} · ${fmtLastUsed(pc)}
+          <span class="tm-pc-dot tm-pc-dot-ok"></span>${crewCodeHtml(pc)} ${escOpt(pc.label)} · ${fmtLastUsed(pc)}
         </div>
-        <div class="tm-pc-btns">
+        <div class="tm-pc-btns" data-cc-host>
           <button class="tm-pc-btn" data-pc-set="${c.id}" data-pc-role="lead" data-pc-default="${def}" title="${NEWCODE_TIP}">New code</button>
           <button class="tm-pc-btn" data-pc-deact="${pc.id}" data-pc-who="${escOpt(pc.label)}">Deactivate</button>
         </div>
@@ -187,14 +188,14 @@ export async function teamsPage(routeFn) {
     if (!pc) return `
       <div class="tm-pc">
         <div class="tm-pc-line text-black/40">No boss code</div>
-        <div class="tm-pc-btns"><button class="tm-pc-btn" data-pc-set="${c.id}" data-pc-role="boss" data-pc-default="${def}">Set boss code</button></div>
+        <div class="tm-pc-btns" data-cc-host><button class="tm-pc-btn" data-pc-set="${c.id}" data-pc-role="boss" data-pc-default="${def}">Set boss code</button></div>
       </div>`;
     return `
       <div class="tm-pc">
         <div class="tm-pc-line" title="${escOpt(pc.label)} — ${fmtLastUsed(pc)}">
-          <span class="tm-pc-dot tm-pc-dot-boss"></span>Boss code · ${escOpt(pc.label)} · ${fmtLastUsed(pc)}
+          <span class="tm-pc-dot tm-pc-dot-boss"></span>Boss ${crewCodeHtml(pc)} ${escOpt(pc.label)} · ${fmtLastUsed(pc)}
         </div>
-        <div class="tm-pc-btns">
+        <div class="tm-pc-btns" data-cc-host>
           <button class="tm-pc-btn" data-pc-set="${c.id}" data-pc-role="boss" data-pc-default="${def}" title="${NEWCODE_TIP}">New code</button>
           <button class="tm-pc-btn" data-pc-deact="${pc.id}" data-pc-who="${escOpt(pc.label)}">Deactivate</button>
         </div>
@@ -687,35 +688,15 @@ setShell({
   }
 
   // --- Field-forms passcodes: set/rotate + deactivate (Teams → Work Crews) ---
-  // The code is typed once, sent hashed to the server, and can NEVER be read
-  // back — the office reads it aloud to the lead/boss when setting it.
-  async function setFieldPasscode(crewId, role, defaultLabel) {
-    // CR5-C: no "who carries it" prompt — the label auto-fills (lead's name,
-    // or the company's boss_name / "<company> boss"). Only the code is asked.
-    const lbl = (defaultLabel || "").trim() || (role === "boss" ? "Boss" : "Crew lead");
-    const code = prompt(`New 4-6 digit code for ${lbl}:`);
-    if (code === null) return;
-    const c = code.trim();
-    if (!/^\d{4,6}$/.test(c)) { alert("The code must be 4-6 digits."); return; }
-    try {
-      await api("/crew-auth/passcodes", {
-        method: "POST",
-        body: JSON.stringify({ crew_id: crewId, role, label: lbl, code: c }),
-      });
-      alert(`Code set for ${lbl}.\n\nRead it aloud to them now — it cannot be shown again later.\nThey sign in at ${location.origin}/#/field`);
-      location.hash = "#/teams"; routeFn();
-    } catch (err) {
-      let detail = err?.message || "Failed to set the code.";
-      try { const o = JSON.parse(detail); if (o && o.detail) detail = o.detail; } catch (_) {}
-      alert("Failed to set the code: " + detail);
-    }
-  }
+  // 12/7 (owner): the code is set in place (a box with a suggested code, Save /
+  // Cancel; no pop-ups) and then shows in the cell (utils/crew-code.js). The label
+  // auto-fills (lead's name, or the company's boss_name / "<company> boss").
   document.querySelectorAll("[data-pc-set]").forEach(btn => {
     btn.addEventListener("click", () => {
       const crewId = Number(btn.getAttribute("data-pc-set"));
       const role = btn.getAttribute("data-pc-role") || "lead";
-      const def = btn.getAttribute("data-pc-default") || "";
-      setFieldPasscode(crewId, role, def);
+      const lbl = (btn.getAttribute("data-pc-default") || "").trim() || (role === "boss" ? "Boss" : "Crew lead");
+      openCrewCodeEditor(btn, { crewId, role, label: lbl, onDone: (saved) => { if (saved) { location.hash = "#/teams"; routeFn(); } } });
     });
   });
   document.querySelectorAll("[data-pc-deact]").forEach(btn => {

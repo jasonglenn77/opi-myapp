@@ -2966,6 +2966,25 @@ a.pdb-sr:hover{background:#f6faff}
 .crx-d.sel{outline:2px solid #111827;outline-offset:1px}
 .crx-leg .crx-d{display:inline-block;width:14px;height:14px;min-height:0;padding:0;border-radius:4px;margin-right:5px;cursor:default}
 .crx-calnote{margin:8px 0 6px;min-height:18px;font-weight:600;color:#111827}
+/* 12/7: work-day markers + the day panel (tap a day) */
+.crx-dm{position:absolute;bottom:3px;left:50%;width:6px;height:6px;margin-left:-3px;border-radius:50%;box-shadow:0 0 0 1.5px #fff}
+.crx-dm.m{background:#e11d48}.crx-dm.k{background:#16a34a}
+.crx-dn{position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:#f59e0b;box-shadow:0 0 0 1.5px #fff}
+.crx-lm{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:1px}
+.crx-lm.m{background:#e11d48}.crx-lm.k{background:#16a34a}.crx-lm.n{background:#f59e0b}
+.crx-dayp{margin:4px 0 12px;padding:12px 14px;border:1px solid rgba(0,0,0,.12);border-radius:12px;background:#f8fafc}
+.crx-dayh{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.crx-dayh b{font-size:15px;color:#111827}
+.crx-dayx{margin-left:auto;border:0;background:none;font-size:15px;color:rgba(0,0,0,.45);cursor:pointer;min-width:32px;min-height:32px}
+.crx-dayx:focus-visible{outline:2px solid #2563eb;outline-offset:2px;border-radius:6px}
+.crx-daynote{margin-top:8px;padding:8px 10px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;color:#78350f;font-size:13.5px;white-space:pre-wrap}
+.crx-daynote small{display:block;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:#b45309;margin-bottom:2px}
+.crx-dayp .crx-fsec{margin-top:10px}
+.crx-subq{padding:7px 0;border-bottom:1px solid rgba(0,0,0,.06)}
+.crx-subq small{display:block;font-size:12px;font-weight:700;color:rgba(0,0,0,.55);margin-bottom:2px}
+.crx-subv{font-size:14px;color:#111827;white-space:pre-wrap;overflow-wrap:anywhere}
+.crx-subfiles{display:flex;flex-wrap:wrap;gap:6px;margin-top:3px}
+.crx-subfiles .crx-btn2{min-height:34px;padding:5px 10px;font-size:12.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 /* pay table (job) */
 .crx-pt>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 10px;align-items:center;padding:7px 2px;border-bottom:1px solid rgba(0,0,0,.05);font-size:13px}
 .crx-pt small{grid-column:1/-1;font-size:11.5px;color:var(--crx-mut);margin-top:-3px}
@@ -3673,3 +3692,46 @@ html.cpx-noscroll{overflow:hidden}
 .wd-week>.wd-cell:nth-child(7n+1) .wd-pop{left:0;transform:none}
 .wd-week>.wd-cell:nth-child(7n) .wd-pop,.wd-week>.wd-cell:nth-child(7n-1) .wd-pop{left:auto;right:0;transform:none}
 @media (prefers-reduced-motion: reduce){.pdb-hist>summary::before{transition:none}}
+
+/* Crew field codes shown + set in place (utils/crew-code.js; PM Crew tab, Teams) */
+.cc-code { display:inline-block; font:700 13px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing:.12em;
+  color:#0f172a; background:#f1f5f9; border:1px solid rgba(15,23,42,.15); border-radius:6px; padding:3px 6px; vertical-align:middle; }
+.cc-hidden { font-size:11px; color:rgba(0,0,0,.45); font-style:italic; }
+.cc-edit { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.cc-lbl { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:600; color:rgba(0,0,0,.6); }
+.cc-in { width:6.5em; font:700 14px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing:.12em;
+  border:1px solid rgba(0,0,0,.2); border-radius:6px; padding:4px 6px; background:#fff; color:#0f172a; }
+.cc-in:focus { outline:2px solid #2563eb; outline-offset:1px; }
+.cc-save { font-size:12px; font-weight:700; color:#fff; background:#2563eb; border-radius:6px; padding:4px 10px; }
+.cc-save:hover { background:#1d4ed8; }
+.cc-save:disabled { opacity:.6; }
+.cc-cancel { font-size:12px; font-weight:600; color:#334155; background:#f1f5f9; border-radius:6px; padding:4px 10px; }
+.cc-msg { font-size:11px; color:#b91c1c; flex-basis:100%; }
+.tm-pc:has(.cc-edit) { max-width:none; }
+
+/* Schedule2 crew view (12/7): darker line between crew companies; a job on N crews is N rows tall */
+.s2 .trow.cogrp{border-top:2px solid #64748b}
+.s2 .trow.cogrp,.s2 .trow.cogrp .lab,.s2 .trow.cogrp .scap{background:#eef2f7}
+.s2 .coblk{border-bottom:0}
+.s2 .coblk .cl{position:absolute;left:0;right:0;height:0;border-top:1px dashed rgba(15,23,42,.08)}
+.s2 .coblk .cl.capline{border-top:2px dashed #e11d48}
+.s2 .coblk .overcap{position:absolute;left:0;right:0;background:rgba(225,29,72,.06)}
+.s2 .coblk .lab{display:flex;align-items:flex-end}
+.s2 .coblk .ovl{font-size:11px;font-weight:700;color:#be123c;background:#fff1f2;border:1px solid #fecdd3;border-radius:999px;padding:1px 7px}
+.s2 .jb small{font-size:11px;font-weight:500;opacity:.9}
+.s2 .jb.tall{line-height:16px;padding-top:3px}
+.s2 .jb.tall .t{white-space:nowrap}
+.s2 .sgn{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px;font-size:12px;font-weight:700;color:var(--ink,#0f172a)}
+.s2 .sgn button{font:inherit;font-size:12px;min-width:30px;min-height:28px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer}
+.s2 .sgn button[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
+.s2 .sgn button:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+.s2 .sgn small{flex-basis:100%;font-weight:500;color:var(--faint);font-size:11.5px}
+.s2 .trow.cogrp .scap{height:auto;align-self:stretch;min-height:30px}
+
+/* Customer portal: staff preview banner (12/7, Customer Portal -> View as customer) */
+.cpx-preview{position:relative;z-index:41;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fef3c7;color:#78350f;border-bottom:1px solid #f59e0b;padding:8px 16px;font-size:13px;line-height:1.35}
+.cpx-preview b{font-weight:750}
+.cpx-preview button{margin-left:auto;border:1px solid #b45309;color:#78350f;background:#fff;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:700;cursor:pointer}
+.cpx-preview button:hover{background:#fffbeb}
+@media (min-width:768px){.cpx-preview{position:sticky;top:0;min-height:42px}.cpx-preview ~ .cpx-top{top:42px}}
+.cpx-pvoff .input,.cpx-pvoff button{opacity:.55;cursor:not-allowed}

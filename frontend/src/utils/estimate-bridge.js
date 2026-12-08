@@ -13,6 +13,9 @@ export const BRIDGE_FIELDS = [
   "breaking_out_mobilization", "rack_install_profit_target", "rental_rack_profit_target",
   "mobilization_profit_target", "wire_guidance_profit_target", "rental_wire_profit_target",
   "price_adjustment",
+  // 12/7 (owner OK): the project time adder (Yes + %). Without these the BASE/OPTION
+  // tabs, Estimate PDF and Save & Send priced without the buffer the engine adds.
+  "project_time_budget_adder", "project_time_budget_pct",
 ];
 
 export const bridgeKey = (estimateId) => KEY_PREFIX + estimateId;

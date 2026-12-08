@@ -110,7 +110,10 @@ def _job(r):
             "status": r["status"] or "not_started", "life": (r.get("life") or {}).get("status"),
             "pms": r["pms"], "crews": r["crews"], "done": r["done"], "total": r["total"],
             "open": [s["label"] for s in r["steps"] if s["state"] in ("todo", "waiting", "review")],
-            "pass_through": bool(r.get("all_pass_through"))}
+            "pass_through": bool(r.get("all_pass_through")),
+            # 12/7: where "Suggest a slot" gets its crew count (the labor days above
+            # are the Pipeline quote's; crews_est is the app estimate's crew count)
+            "quote": r.get("quote_number"), "opp": r.get("opportunity_id"), "crews_est": None}
 
 
 def _jobs(user):
@@ -119,7 +122,17 @@ def _jobs(user):
         q = SR.queue(scope="all", user=user)
     except HTTPException:
         return []        # no Setup access: the schedule still shows, with no tray
-    return [_job(r) for r in q["jobs"]]
+    jobs = [_job(r) for r in q["jobs"]]
+    opps = sorted({int(j["opp"]) for j in jobs if j["opp"] and str(j["opp"]).isdigit()})
+    if opps:
+        with engine.connect() as conn:
+            crews = {r["id"]: int(r["crew_count"]) for r in conn.execute(text(f"""
+                SELECT o.id, e.crew_count FROM opportunities o JOIN estimates e ON e.id = o.app_estimate_id
+                WHERE o.id IN ({",".join(str(i) for i in opps)}) AND e.crew_count > 0""")).mappings()}
+        for j in jobs:
+            if j["opp"] and str(j["opp"]).isdigit():
+                j["crews_est"] = crews.get(int(j["opp"]))
+    return jobs
 
 
 @router.get("")

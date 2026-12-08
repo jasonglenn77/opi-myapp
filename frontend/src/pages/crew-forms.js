@@ -28,7 +28,7 @@ import { api, getToken } from "../api.js";
 import { escapeHtml } from "../utils/html.js";
 import { createFormRenderer, FORM_SHORT } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs, fillMarkedThumbs } from "../utils/drawing-markup.js";
-import { dashHtml, jobHtml, railHtml } from "./field-portal.js";
+import { dashHtml, jobHtml, railHtml, dayPanelHtml } from "./field-portal.js";
 
 const TOKEN_KEY = "opi_crew_session";      // {token, crew, role, label}
 const DRAFT_KEY = (qbo, form, row) => `opi_field_draft_${qbo}_${form}${row != null && row !== "" ? `_r${row}` : ""}`;
@@ -435,12 +435,23 @@ function wireJob(J) {
     if (f) { const [jid, code, row] = f.dataset.fill.split("|"); openForm(jid, code, row, "job"); return; }
     const er = e.target.closest("[data-earlier]");
     if (er) { er.closest(".crx-cal")?.classList.add("all"); er.remove(); return; }
+    const sv = e.target.closest("[data-subview]");
+    if (sv) { openSubmission(J.id, sv.dataset.subview); return; }
+    const fdb = e.target.closest("[data-fillday]");
+    if (fdb) { const [code, row, day] = fdb.dataset.fillday.split("|"); openForm(J.id, code, row, "job", { day }); return; }
+    if (e.target.closest("[data-dayclose]")) {
+      root.querySelectorAll(".crx-d.sel").forEach((x) => x.classList.remove("sel"));
+      const p = document.getElementById("crxDay");
+      if (p) { p.hidden = true; p.innerHTML = ""; }
+      return;
+    }
     const d = e.target.closest(".crx-grid [data-tip]");
     if (d) {
       root.querySelectorAll(".crx-d.sel").forEach((x) => x.classList.remove("sel"));
       d.classList.add("sel");
       const note = d.closest(".crx-cal")?.parentElement?.querySelector(".crx-calnote");
       if (note) note.textContent = d.dataset.tip;
+      openDay(J, d.dataset.day, d.dataset.row);
     }
   });
   document.getElementById("ffRcAdd")?.addEventListener("click", () => renderReceiptForm({ project: { qbo_id: J.id, name: J.name } }));
@@ -459,8 +470,97 @@ function backTo(qboId) {
   return renderHome();
 }
 
-/** Fill (or view) one form: fetch the job's templates, open the renderer. */
-async function openForm(qboId, code, row, from) {
+// ── one work day (12/7): the panel under the Work days calendar ─────────────
+// Status + the PM's note, the forms filed that day (View = read-only answers)
+// and the required forms still missing (Fill it in now = the form dated that
+// day; forms/submit stores report_date, so the PM sees it was filed late).
+let _dayReq = 0;
+async function openDay(J, day, row) {
+  const host = document.getElementById("crxDay");
+  if (!host || !day) return;
+  const n = ++_dayReq;
+  host.hidden = false;
+  host.innerHTML = `<p class="crx-sub">Loading ${escapeHtml(fmtDate(day))}…</p>`;
+  let D;
+  try {
+    D = await portalApi(`/crew-portal/job/${encodeURIComponent(J.id)}/day/${day}${row ? `?row=${encodeURIComponent(row)}` : ""}`);
+  } catch (e) {
+    if (handleAuthError(e)) return;
+    D = { error: e.message || String(e) };
+  }
+  if (n !== _dayReq) return;           // a later tap won
+  host.innerHTML = dayPanelHtml(D);
+  host.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/** One filed form, read-only: the answers grouped by the form's sections. */
+async function openSubmission(qboId, subId) {
+  let sub, data = null;
+  try {
+    sub = await portalApi(`/crew-portal/submission/${encodeURIComponent(subId)}`);
+    try { data = await loadTemplates(qboId); } catch (_) { data = null; }
+  } catch (e) {
+    if (handleAuthError(e)) return;
+    alert(`Couldn't open the form: ${e.message || e}`);
+    return;
+  }
+  const tpl = (data?.templates || []).find((t) => t.code === sub.code) || null;
+  const ans = sub.answers || {};
+  const used = new Set();
+  const isDocs = (v) => Array.isArray(v) && v.length > 0 && v.every((x) => (x && typeof x === "object" && x.document_id != null) || typeof x === "number");
+  const val = (q, v) => {
+    if (isDocs(v)) return `<div class="crx-subfiles">${v.map((x) => {
+      const id = typeof x === "number" ? x : x.document_id;
+      const nm = typeof x === "object" && x.filename ? x.filename : `File ${id}`;
+      return `<button type="button" class="crx-btn2" data-subfile="${escapeHtml(String(id))}" data-subname="${escapeHtml(nm)}">${escapeHtml(nm)}</button>`;
+    }).join("")}</div>`;
+    const sv = Array.isArray(v) ? v.join(", ") : String(v ?? "");
+    if (q && q.type === "yes_no") return `<span class="crx-chip ${q.red_flag_on && sv.toLowerCase() === q.red_flag_on ? "crx-bad" : "crx-q"}">${escapeHtml(sv.toUpperCase())}</span>`;
+    return `<div class="crx-subv">${escapeHtml(sv) || "—"}</div>`;
+  };
+  const row = (q, v, depth) => `<div class="crx-subq" style="padding-left:${depth * 14}px"><small>${escapeHtml(q.label || q.key)}</small>${val(q, v)}</div>`;
+  let body = "";
+  for (const sec of tpl?.definition?.sections || []) {
+    let rows = "";
+    const walk = (qs, depth) => {
+      for (const q of qs || []) {
+        if (q.key in ans) { rows += row(q, ans[q.key], depth); used.add(q.key); }
+        if (q.branches) { walk(q.branches.yes, depth + 1); walk(q.branches.no, depth + 1); }
+      }
+    };
+    walk(sec.questions, 0);
+    if (rows) body += `<div class="crx-fsec"><div class="crx-fh">${escapeHtml(sec.title)}</div>${rows}</div>`;
+  }
+  const left = Object.keys(ans).filter((k) => !used.has(k) && !k.startsWith("_"));
+  if (left.length) body += `<div class="crx-fsec"><div class="crx-fh">Other answers</div>${left.map((k) => row({ key: k, label: k }, ans[k], 0)).join("")}</div>`;
+  if (!body) body = `<p class="crx-sub">No answers recorded.</p>`;
+  const proj = data?.project || { qbo_id: qboId, name: C.job?.[qboId]?.name || "" };
+  renderShell(`
+    ${sessionBanner()}
+    <button type="button" id="ffBackProj" class="ff-btn2 mb-3">← ${escapeHtml(backLabel(proj))}</button>
+    <div class="ff-card">
+      <div class="ff-banner mb-3">Filed form: view only</div>
+      <div class="ff-h1">${escapeHtml(sub.title)}</div>
+      <div class="ff-hint mb-2">${escapeHtml([proj.name, sub.report_date ? `for ${fmtDate(sub.report_date)}` : "", sub.who].filter(Boolean).join(" · "))}${sub.late ? ` · <span class="crx-chip crx-warn">Filed late, ${escapeHtml(fmtDate(String(sub.at).slice(0, 10)))}</span>` : ""}</div>
+      ${sub.red_flag ? `<div class="ff-flag mb-2">⚠️ Red flag${sub.red_flag_reason ? `<div class="ff-hint mt-1" style="color:#991b1b">${escapeHtml(sub.red_flag_reason)}</div>` : ""}</div>` : ""}
+      ${body}
+    </div>`);
+  bindSwitch();
+  window.scrollTo({ top: 0 });
+  document.getElementById("ffBackProj")?.addEventListener("click", () => openProject(qboId));
+  document.querySelectorAll("[data-subfile]").forEach((b) => b.addEventListener("click", async () => {
+    const w = window.open("", "_blank");
+    try {
+      const blob = await formFileBlob(qboId, b.dataset.subfile);
+      const url = URL.createObjectURL(blob);
+      if (w) w.location.href = url; else location.href = url;
+    } catch (e) { if (w) w.close(); alert(e.message || String(e)); }
+  }));
+}
+
+/** Fill (or view) one form: fetch the job's templates, open the renderer.
+ *  opts.day: fill it in for that (past) day: the Work days panel's "Fill it in now". */
+async function openForm(qboId, code, row, from, opts = {}) {
   _state.from = from;
   let data;
   try { data = await loadTemplates(qboId); }
@@ -477,7 +577,7 @@ async function openForm(qboId, code, row, from) {
   const f = (J?.forms || dj?.forms || []).find((x) => x.code === code && String(x.row ?? "") === String(row ?? ""));
   const rowN = row !== undefined && row !== "" ? Number(row) : null;
   window.scrollTo({ top: 0 });
-  renderForm(data, tpl, readOnly, { row: rowN, line: f?.line || null });
+  renderForm(data, tpl, readOnly, { row: rowN, line: f?.line || null, day: opts.day || null });
 }
 
 // ── Crew Documents (the "10 Crew Documents" folder, read-only) ──────────────
@@ -785,11 +885,13 @@ function renderForm(data, tpl, readOnly, opts = {}) {
     }
     return;
   }
-  const draft = loadDraft(qbo, code, row);
+  // A back-dated fill-in (opts.day) keeps its own draft, apart from today's.
+  const dk = opts.day ? `${row ?? ""}@${opts.day}` : row;
+  const draft = loadDraft(qbo, code, dk);
   const answers = (draft && draft.answers) || {};
   const uploadsInFlight = new Set();
 
-  const persist = () => saveDraft(qbo, code, answers, row);
+  const persist = () => saveDraft(qbo, code, answers, dk);
 
   const renderer = createFormRenderer(tpl, {
     answers,
@@ -808,13 +910,16 @@ function renderForm(data, tpl, readOnly, opts = {}) {
   const startIso = proj.start_date ? String(proj.start_date).slice(0, 10) : "";
   const notStarted = !!startIso && startIso > todayIso;
   const fmtUS = (iso) => { const [y, m, d] = iso.split("-"); return `${Number(m)}/${Number(d)}/${y}`; };
+  // 12/7: opened from a missed day on the Work days calendar: that day, not today.
+  const forDay = isRecurring && opts.day && opts.day < todayIso && !notStarted && (!startIso || opts.day >= startIso) ? opts.day : null;
   const datePicker = !isRecurring ? "" : `
     <div class="ff-q" style="margin-top:14px">
       <div class="ff-label mb-1">For date</div>
       <div class="ff-hint" style="margin-bottom:6px">${notStarted
         ? `This project starts ${escapeHtml(fmtUS(startIso))}, so this update is for today.`
-        : `Filling this in for an earlier day? Pick that day — otherwise leave today.`}${tpl.off_today ? " Today is an off day for this form." : ""}</div>
-      <input type="date" id="ffReportDate" class="ff-input" value="${todayIso}" max="${todayIso}"
+        : forDay ? `For the day you missed. Your PM sees it was filled in late.`
+        : `Filling this in for an earlier day? Pick that day — otherwise leave today.`}${tpl.off_today && !forDay ? " Today is an off day for this form." : ""}</div>
+      <input type="date" id="ffReportDate" class="ff-input" value="${forDay || todayIso}" max="${todayIso}"
              ${notStarted ? "disabled" : (startIso ? `min="${escapeHtml(startIso)}"` : "")} />
     </div>${code === "daily_update" && row == null ? `<div id="ffCrewPick"></div>` : ""}`;
 
@@ -1016,7 +1121,7 @@ function renderForm(data, tpl, readOnly, opts = {}) {
                                ...((row ?? pickedRow) != null ? { crew_row_id: row ?? pickedRow } : {}),
                                ...(reportDate && reportDate !== todayIso ? { report_date: reportDate } : {}) }),
       });
-      clearDraft(qbo, code, row);
+      clearDraft(qbo, code, dk);
       invalidate(qbo);
       renderSuccess(data, tpl, res);
     } catch (err) {
