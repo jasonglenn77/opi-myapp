@@ -9,6 +9,7 @@ import { escapeHtml } from "../utils/html.js";
 import { mountConsistencyChip } from "../utils/crew-consistency.js";
 import { timeOffRangeLabel } from "../utils/crew-editor.js";
 import { openDocViewer, DOC_ICON } from "../utils/doc-viewer.js";
+import { mountPendingPlans } from "../utils/pending-plans.js";
 
 const money = (n) => (n == null || n === "" ? "—" : "$" + Math.round(Number(n)).toLocaleString("en-US"));
 const money2 = (n) => (n == null || n === "" ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 }));
@@ -777,7 +778,7 @@ function render(container, entityId, d) {
         ${c.txn_date ? `<span class="text-black/40 text-[11px]">${shortDate(c.txn_date)}</span>` : ""}
         <span class="ml-auto tabular-nums font-semibold">${money(c.amount)}</span>
       </div>`).join("")}
-      <div class="px-4 py-2 text-[11px] text-black/45" style="border-top:1px solid rgba(253,230,138,.7)">Not in the invoice schedule or the cash-flow forecast. Once it's accepted in QuickBooks it gets its own invoice schedule here automatically.</div>
+      <div class="px-4 py-2 text-[11px] text-black/45" style="border-top:1px solid rgba(253,230,138,.7)">Not in the invoice schedule or the cash-flow forecast. Once it's accepted in QuickBooks it gets its own invoice schedule here automatically. To line up a crew before then, plan it under Crew payments (tentative dates and crew pay, and a conditional crew offer).</div>
     </div>` : "";
 
   const contribHtml = buildContribution(inv, crew, exp);
@@ -864,6 +865,7 @@ function render(container, entityId, d) {
           ${(d.crew_check && (d.crew_check.diffs || []).length) ? "" : `<div class="px-1 pb-2" data-ccx-slot></div>`}
           ${roll.rollups.map(rollupBlock).join("") || `<div class="p-4 text-sm text-black/45">No crew schedules yet — add assignment dates.</div>`}
           ${est.accepted.length || crewOrphans.length ? `<div class="mt-1"><div class="text-[10.5px] font-bold uppercase tracking-wide text-black/40 px-1 mb-1">Crew assignment per estimate</div><div class="rounded-xl border border-black/10 overflow-hidden">${est.accepted.map(crewEstimateRow).join("")}${crewOrphans.map(orphanRow).join("")}</div></div>` : ""}
+          ${p.books_closed ? "" : `<div data-pcp-slot></div>`}
         </div>
         ${crewActuals}
       </details>
@@ -894,6 +896,9 @@ function render(container, entityId, d) {
   // tab renders without waiting on it; re-fetched on every re-render so crew
   // reassignments move the chip).
   mountConsistencyChip(container, entityId);
+  // 12/8 (#46): pending change orders: plan them and send a conditional crew offer
+  const pcpSlot = container.querySelector("[data-pcp-slot]");
+  if (pcpSlot) mountPendingPlans(pcpSlot, entityId, { mode: "crew", openOffer: openEstimateOfferModal });
 
   const post = async (url, label, btn) => {
     const orig = btn ? btn.textContent : null;
@@ -1479,6 +1484,18 @@ function crewCheckBanner(cc) {
 
 // 2026-11-19 (owner): the offer is per estimate, and its payment schedule is a
 // grid like OPI's Drive Payment Schedule, so it pastes into Outlook as a table.
+// 12/8 (owner, #45 follow-up): a daily-rate payment's basis, "3 days × $1,400"
+// (+ housing). Days = the payment's labor ÷ the rate, to the half day; "about N
+// days" when it doesn't divide evenly. Same rule in offers/docs.py daily_basis.
+export function dailyBasis(amount, housing, rate) {
+  const m2 = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, "");
+  const hz = Number(housing) || 0, r = Number(rate) || 0;
+  if (!r) return "";
+  const d = ((Number(amount) || 0) - hz) / r, half = Math.round(d * 2) / 2;
+  const n = `${half}`;
+  return `${Math.abs(d - half) < 0.01 ? "" : "about "}${n} day${half === 1 ? "" : "s"} × ${m2(r)}${hz ? ` + ${m2(hz)} housing` : ""}`;
+}
+
 function estimateOffer(a, project, crewLabel) {
   const num = (String(project?.name || "").match(/^\s*(\d+)\s*-/) || [])[1] || "";
   const { company, location } = parseProjectName(project?.name);
@@ -1511,6 +1528,8 @@ function estimateOffer(a, project, crewLabel) {
   // 12/8 (owner): after "Change offer", the new email is the revised offer
   const was = a.offer && a.offer.status === "replaced" ? a.offer : null;
   const revLine = was ? `REVISED OFFER: this offer replaces the offer you accepted${was.responded_at ? ` on ${md(was.responded_at)}` : ""}. Please review the changes and accept it again in the crew portal.` : "";
+  // 12/8 (#46): an offer on a change order the customer hasn't approved yet
+  const condLine = a.conditional ? `CONDITIONAL OFFER: This work depends on the customer approving change order #${a.conditional.doc || a.conditional.co_number || ""}. We'll confirm before you start.` : "";
   const intro = [
     "Please see the official offer below. The Payment Schedule below shows you when to send an invoice for payment and when it's expected to pay. This is subject to change.",
     "",
@@ -1524,9 +1543,11 @@ function estimateOffer(a, project, crewLabel) {
     "Delays, changes or issues related to the customer or equipment needs to be reported to the PM ASAP.",
   ];
   // plain text (pastes anywhere)
-  const L = [...(revLine ? [revLine, ""] : []), ...intro.filter((x, k) => k !== 4 || x), "", head, "", "Scope of work:", scope, "", "Payment Schedule:"];
+  const L = [...(condLine ? [condLine, ""] : []), ...(revLine ? [revLine, ""] : []), ...intro.filter((x, k) => k !== 4 || x), "", head, "", "Scope of work:", scope, "", "Payment Schedule:"];
   L.push(`  Project: ${company}${num ? " #" + num : ""}   Start ${md(start)}   End ${md(end)}`);
-  const drAmt = (i) => `Days worked x ${m2(dr.rate)}${Number(i.housing) ? ` + ${m2(i.housing)} housing` : ""}`;
+  // 12/8 (owner): each payment's ESTIMATED amount with its basis (no offer total):
+  // "Est. $4,200 · 3 days × $1,400 (paid for days actually worked)"
+  const drAmt = (i) => `Est. ${money(i.amount)} · ${dailyBasis(i.amount, i.housing, dr.rate)} (paid for days actually worked)`;
   if (dr) {
     L.push(`  Daily rate ${m2(dr.rate)}/day   Estimated ${drDays}${hz ? `   Housing ${m2(hz)}` : ""}   Paid for the days actually worked`);
     L.push("  #   Payment date   Amount                                Send invoice   Comments");
@@ -1576,7 +1597,7 @@ function estimateOffer(a, project, crewLabel) {
   </table>`;
   const P = (t) => `<p style="margin:0 0 10px 0;">${t}</p>`;
   const html = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#111;">
-    ${revLine ? P(`<b style="color:#b45309;">${esc(revLine)}</b>`) : ""}${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}${intro[4] ? `<br>${esc(intro[4])}` : ""}`)}${P(`${esc(intro[6])}<br>${esc(intro[7])}<br>${esc(intro[8])}`)}
+    ${condLine ? P(`<b style="color:#b45309;">${esc(condLine)}</b>`) : ""}${revLine ? P(`<b style="color:#b45309;">${esc(revLine)}</b>`) : ""}${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}${intro[4] ? `<br>${esc(intro[4])}` : ""}`)}${P(`${esc(intro[6])}<br>${esc(intro[7])}<br>${esc(intro[8])}`)}
     ${P(`<b>${esc(head)}</b>`)}
     ${P(`<b>Scope of work:</b><br>${esc(scope).replace(/\n/g, "<br>")}`)}
     ${P("<b>Payment Schedule:</b>")}<div data-grid contenteditable="false">${grid}</div></div>`;
@@ -1592,7 +1613,7 @@ function estimateOffer(a, project, crewLabel) {
 // the offer email's subject, the same as the copy saved in 7 Notes
 function offerSubject(a, project) {
   const revised = a.offer && a.offer.status === "replaced";   // 12/8: after "Change offer"
-  return `${revised ? "Revised job offer" : "Job offer"}: ${project?.name || ""}${a.doc ? ` #${a.doc}` : ""}`.trim();
+  return `${a.conditional ? "Conditional job offer" : revised ? "Revised job offer" : "Job offer"}: ${project?.name || ""}${a.doc ? ` #${a.doc}` : ""}`.trim();
 }
 
 // An Outlook draft (.eml, X-Unsent: 1) of the offer: HTML body with the payment table
@@ -1614,7 +1635,7 @@ function offerDraftEml(to, subject, html, text) {
   ].join("\r\n");
 }
 
-function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
+export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
   const cur = a;
   let changed = false;
   const off = estimateOffer(cur, project, crewLabel);
@@ -1624,11 +1645,13 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
   overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
   overlay.style.zIndex = "100";
   overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
-    <div class="text-base font-bold text-ink-900">${a.offer && a.offer.status === "replaced" ? "Revised crew offer" : "Crew offer"} · estimate #${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
+    <div class="text-base font-bold text-ink-900">${a.conditional ? "Conditional crew offer · pending change order" : a.offer && a.offer.status === "replaced" ? "Revised crew offer" : "Crew offer"} · ${a.conditional ? "" : "estimate "}#${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
     <div class="text-[12px] text-black/50 mb-2">Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.</div>
     <div class="bl-ofm-f"><label><span>To</span><input class="input text-sm" data-f="to" placeholder="crew boss email"></label>
       <label><span>Subject</span><input class="input text-sm" data-f="subject" value="${escapeHtml(offerSubject(a, project))}"></label></div>
-    <div data-sched-note class="rounded-lg border border-black/10 bg-slate-50 px-3 py-2 mb-2 text-[12px] text-black/65">${cur.crew_schedule_id
+    <div data-sched-note class="rounded-lg border border-black/10 bg-slate-50 px-3 py-2 mb-2 text-[12px] text-black/65">${cur.plan_id
+      ? `The customer hasn't approved this change order yet, so the offer says it depends on that approval. The payment schedule in the email is the change order's tentative plan (${n} payment${n === 1 ? "" : "s"}). To change it, close this and edit the plan under <b>Pending: not approved yet</b>, then open the offer again. The crew goes on the job when the change order is approved.`
+      : cur.crew_schedule_id
       ? `The payment schedule in the email is the estimate's crew payment schedule (${n} payment${n === 1 ? "" : "s"}). To change the payments or the housing, close this and edit them on the estimate's crew card, then open the offer again.${hzLeft > 0.5 ? ` <b class="text-amber-700">${money(hzLeft)} of the ${money(cur.crew_housing)} housing isn't on the payments yet: type it in the Housing column first.</b>` : ""}`
       : `This estimate has no crew payment schedule yet. Close this, use <b>Build from dates</b> on the estimate's crew card (it needs the estimate's dates), then open the offer again.`}</div>
     <div data-preview contenteditable="true" class="rounded-xl border border-black/15 p-4 overflow-auto bg-white text-ink-900" style="flex:1 1 auto;min-height:200px">${off.html}</div>
@@ -1698,7 +1721,8 @@ function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSe
       const labor = ((Number(cur.labor) || 0) + (Number(cur.crew_housing) || 0)) || off.labor;   // #32: the offer's total
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
         crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
-        script_html: pv.innerHTML, script_text: pv.innerText, to: fld("to").value.trim() || null, subject: fld("subject").value }) });
+        script_html: pv.innerHTML, script_text: pv.innerText, to: fld("to").value.trim() || null, subject: fld("subject").value,
+        plan_id: cur.plan_id || null }) });
       const files = (r.docs || []).map((d) => d.filename);
       panelNote(null, files.length ? `Offer recorded. Saved in 7 Notes: ${files.join(", ")}` : (r.docs_error ? `Offer recorded. The files didn't save: ${r.docs_error}` : "Offer recorded."));
       changed = true;

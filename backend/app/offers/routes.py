@@ -88,7 +88,7 @@ def _company_of(conn, crew_id):
     return int(r["parent_id"]) if r["parent_id"] is not None else int(r["id"])
 
 
-def _offer_rows(conn, where, params):
+def _offer_rows(conn, where, params, conditional=False):
     """Offer rows labeled by COMPANY (CR3): new offers point at the parent crew
     id; legacy offers to child crews resolve via parent lookup. company_id is
     included so rollup matching can compare at the company level."""
@@ -105,7 +105,8 @@ def _offer_rows(conn, where, params):
         LEFT JOIN work_crews wc ON wc.id = o.crew_id
         LEFT JOIN work_crews pc ON pc.id = wc.parent_id
         LEFT JOIN documents pd ON pd.id = o.proof_document_id
-        WHERE {where} ORDER BY o.created_at DESC, o.id DESC
+        WHERE ({where}) {"" if conditional else "AND o.conditional_plan_id IS NULL"}
+        ORDER BY o.created_at DESC, o.id DESC
     """), params).mappings().all()
     return [{
         "id": r["id"], "entity_id": r["entity_id"], "crew_id": r["crew_id"],
@@ -389,6 +390,9 @@ class OfferCreate(BaseModel):
     # 12/7 (owner): "Open in my email" fills To / Subject; kept on the .eml copy
     to: Optional[str] = None
     subject: Optional[str] = None
+    # 12/8 (#46): a CONDITIONAL offer on a pending change order's plan
+    # (pending_co_plans): the payments are the plan's, not a crew pay schedule
+    plan_id: Optional[int] = None
 
 
 def _set_aside_offer(conn, entity_id, estimate_qbo_id):
@@ -413,9 +417,18 @@ def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)
         company_id = _company_of(conn, body.crew_id)
         if not company_id:
             raise HTTPException(status_code=400, detail="Unknown crew")
+        plan = None
+        if body.plan_id:
+            from app.pending_plans import service as PCP
+            plan = PCP.plan(conn, body.plan_id)
+            if not plan or str(plan["entity_id"]) != str(entity_id) or plan["status"] != "planned":
+                raise HTTPException(status_code=400, detail="That change order isn't pending any more: reload the page")
+            if not plan["rows"]:
+                raise HTTPException(status_code=400, detail="Build the plan's crew payments first: the offer is sent with them.")
+            body.estimate_qbo_id = PCP.offer_key(plan)
         # 2026-11-12: an offer sent from the app carries the crew payment schedule,
         # so the schedule has to exist first.
-        n_pay = conn.execute(text("""SELECT COUNT(*) FROM project_payment_installments i
+        n_pay = 1 if plan else conn.execute(text("""SELECT COUNT(*) FROM project_payment_installments i
             JOIN project_payment_schedules s ON s.id = i.schedule_id WHERE s.entity_id = :e
               AND (:q IS NULL OR s.estimate_qbo_id = :q)"""), {"e": entity_id, "q": body.estimate_qbo_id}).scalar()
         if not n_pay:
@@ -425,22 +438,23 @@ def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)
         conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND status = 'sent'
                              AND (estimate_qbo_id <=> :q)"""), {"e": entity_id, "q": body.estimate_qbo_id})
         # 12/8: after "Change offer", the next offer for the estimate is the revised one
-        revises = _set_aside_offer(conn, entity_id, body.estimate_qbo_id)
+        revises = None if plan else _set_aside_offer(conn, entity_id, body.estimate_qbo_id)
         res = conn.execute(text("""
             INSERT INTO work_offers (entity_id, crew_id, labor_amount, scope, status, sent_at, created_by_user_id, estimate_qbo_id,
-                                     script_html, script_text, emailed_to, replaces_offer_id)
-            VALUES (:e,:c,:amt,:sc,'sent',NOW(),:u,:q,:sh,:stx,:to,:rv)
+                                     script_html, script_text, emailed_to, replaces_offer_id, conditional_plan_id)
+            VALUES (:e,:c,:amt,:sc,'sent',NOW(),:u,:q,:sh,:stx,:to,:rv,:cp)
         """), {"e": entity_id, "c": company_id, "amt": body.labor_amount,
                "sc": (body.scope or None), "u": user.get("id"), "q": body.estimate_qbo_id,
                "sh": body.script_html or None, "stx": body.script_text or None, "to": (body.to or "").strip()[:500] or None,
-               "rv": revises})
+               "rv": revises, "cp": plan["id"] if plan else None})
         crew_name = conn.execute(text("SELECT name FROM work_crews WHERE id = :c"), {"c": company_id}).scalar()
     out = {"ok": True, "id": res.lastrowid, "docs": []}
     if body.estimate_qbo_id:
         try:
             from app.offers import docs as OD
             out["docs"] = OD.save_offer_docs(entity_id, body.estimate_qbo_id, crew_name, body.script_html,
-                                             body.script_text, user.get("id"), to=body.to, subject=body.subject)
+                                             body.script_text, user.get("id"), to=body.to, subject=body.subject,
+                                             plan_id=plan["id"] if plan else None)
         except Exception as exc:  # noqa: BLE001 - the offer stands; say what didn't save
             out["docs_error"] = str(exc)[:300]
     return out
@@ -560,10 +574,14 @@ def _auto_assign_accepted_offer(offer_id: int, actor_user_id: int):
     from app.projects.service import save_schedule_item
 
     with engine.connect() as conn:
-        o = conn.execute(text("SELECT entity_id, crew_id FROM work_offers WHERE id=:id"),
+        o = conn.execute(text("SELECT entity_id, crew_id, conditional_plan_id FROM work_offers WHERE id=:id"),
                          {"id": offer_id}).mappings().first()
         if not o:
             return {"assigned": False, "schedule_item_id": None}
+        if o["conditional_plan_id"]:
+            # 12/8 (#46): the change order isn't approved yet: the crew goes on the
+            # job when it is (pending_plans.service.promote)
+            return {"assigned": False, "schedule_item_id": None, "conditional": True}
         entity_id = o["entity_id"]
         company_id = _company_of(conn, o["crew_id"])
         if not company_id:
@@ -892,12 +910,15 @@ def list_for_crew(crew_id: int, user=Depends(get_current_user)):
     with engine.connect() as conn:
         rows = conn.execute(text("""
             SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.status, o.sent_at,
-                   qc.display_name AS project_name
+                   qc.display_name AS project_name, o.conditional_plan_id, p.doc_number AS conditional_doc
             FROM work_offers o LEFT JOIN qbo_customers qc ON qc.qbo_id = o.entity_id
+            LEFT JOIN pending_co_plans p ON p.id = o.conditional_plan_id
             WHERE o.crew_id = :c ORDER BY o.created_at DESC, o.id DESC
         """), {"c": crew_id}).mappings().all()
     return {"offers": [{
         "id": r["id"], "entity_id": r["entity_id"], "project_name": r["project_name"],
         "labor_amount": float(r["labor_amount"] or 0), "scope": r["scope"],
         "status": r["status"], "sent_at": str(r["sent_at"]) if r["sent_at"] else None,
+        # 12/8 (#46): depends on the customer approving a change order
+        "conditional": ({"doc": r["conditional_doc"]} if r["conditional_plan_id"] else None),
     } for r in rows]}

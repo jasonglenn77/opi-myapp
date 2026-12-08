@@ -315,13 +315,22 @@ def crew_dashboard(sess=Depends(get_crew_session)):
                        # 12/8 (owner): a revised offer (after "Change offer") says so; a
                        # daily-rate offer shows the rate, not a total (#45)
                        "revised": bool(r["replaces_offer_id"]),
-                       "daily": _offer_daily(conn, r, _daily_cache)}
+                       "daily": _offer_daily(conn, r, _daily_cache),
+                       # 12/8 (#46): an offer on a change order the customer hasn't
+                       # approved yet; "co_declined" = withdrawn because they didn't
+                       "conditional": ({"doc": r["cond_doc"]} if r["conditional_plan_id"] else None)}
                       for r in conn.execute(text("""
-                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at, o.status, o.estimate_qbo_id,
+                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at,
+                                 CASE WHEN o.status = 'withdrawn' THEN 'co_declined' ELSE o.status END AS status,
+                                 o.estimate_qbo_id, o.conditional_plan_id, p.doc_number AS cond_doc,
                                  o.script_html, o.script_text, o.replaces_offer_id, qc.display_name AS job
                           FROM work_offers o JOIN work_crews wc ON wc.id = o.crew_id
                           LEFT JOIN qbo_customers qc ON qc.qbo_id = o.entity_id
-                          WHERE o.status IN ('sent', 'crew_accepted') AND (o.crew_id = :c OR wc.parent_id = :c)
+                          LEFT JOIN pending_co_plans p ON p.id = o.conditional_plan_id
+                          WHERE (o.crew_id = :c OR wc.parent_id = :c)
+                            AND (o.status IN ('sent', 'crew_accepted')
+                                 OR (o.status = 'withdrawn' AND p.status = 'dropped' AND (o.response_note LIKE '%the customer didn''t approve%' OR o.response_note LIKE '%removed in QuickBooks%')
+                                     AND p.dropped_at >= NOW() - INTERVAL 21 DAY))
                           ORDER BY o.sent_at DESC, o.id DESC"""), {"c": cid}).mappings()]
 
     undated = [j for j in jobs if not j["ranges"]]
@@ -355,12 +364,16 @@ def _offer_schedule(conn, r):
         return None
     try:
         from app.offers.docs import schedule_data
-        sd = schedule_data(conn, r["entity_id"], r["estimate_qbo_id"])
+        sd = schedule_data(conn, r["entity_id"], r["estimate_qbo_id"], plan_id=r.get("conditional_plan_id"))
     except Exception:  # noqa: BLE001 — the offer still shows without it
         return None
+    from app.offers.docs import daily_est
+    dr = sd.get("daily")
     return {"start": str(sd["start"]), "end": str(sd["end"]), "doc": sd["doc"],
             "rows": [{"pay_date": str(x["pay_date"]) if x["pay_date"] else None, "amount": _f(x["amount"]),
                       "send_invoice": str(x["send_invoice_date"]) if x["send_invoice_date"] else None,
+                      # 12/8 (owner): a daily-rate payment is an estimate with its basis
+                      "basis": daily_est(x["amount"], x.get("housing"), dr["rate"]) if dr else None,
                       "note": x["note"]} for x in sd["rows"]]}
 
 # ── one job ────────────────────────────────────────────────────────────────

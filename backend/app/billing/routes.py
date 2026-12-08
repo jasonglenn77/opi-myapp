@@ -2378,6 +2378,11 @@ def _drift_reasons(conn, entity_id, ctx, inv):
 @router.get("/project/{entity_id}")
 def get_bundle(entity_id: str, user=Depends(get_current_user)):
     _require(user)
+    try:   # 12/8 (#46): a pending change order approved since -> its plan becomes the schedule first
+        from app.pending_plans import service as PCP
+        PCP.sync(entity_id, user.get("id"))
+    except Exception:  # noqa: BLE001 — the watch retries; billing still loads
+        pass
     with engine.begin() as conn:
         ctx = _project_ctx(conn, entity_id)
         if not ctx:

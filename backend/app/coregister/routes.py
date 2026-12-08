@@ -74,9 +74,9 @@ def build(days):
             ranked AS (SELECT full_.*, ROW_NUMBER() OVER (PARTITION BY e ORDER BY txn_date, doc_number, qbo_id) rn FROM full_)
             SELECT r.*, b.confirmed,
                    (SELECT MAX(w.status = 'accepted') FROM work_offers w WHERE w.entity_id = r.e AND w.status IN ('sent', 'accepted')
-                      AND w.estimate_qbo_id = r.qbo_id) offer_est,
+                      AND w.estimate_qbo_id = r.qbo_id AND w.conditional_plan_id IS NULL) offer_est,
                    (SELECT MAX(w.status = 'accepted') FROM work_offers w WHERE w.entity_id = r.e AND w.status IN ('sent', 'accepted')
-                      AND w.estimate_qbo_id IS NULL AND w.sent_at >= r.txn_date) offer_after,
+                      AND w.estimate_qbo_id IS NULL AND w.sent_at >= r.txn_date AND w.conditional_plan_id IS NULL) offer_after,
                    (SELECT COUNT(*) FROM work_offers w2 WHERE w2.entity_id = r.e) offers_any
             FROM ranked r
             LEFT JOIN project_estimate_billing b ON b.entity_id = r.e AND b.estimate_qbo_id = r.qbo_id
@@ -100,7 +100,7 @@ def build(days):
             SELECT co.id, co.project_qbo_id e, co.qbo_estimate_id, co.co_number, co.title, co.reason, co.amount,
                    co.contract_labor, co.status, co.created_at,
                    (SELECT MAX(w.status = 'accepted') FROM work_offers w WHERE w.entity_id = co.project_qbo_id
-                      AND w.status IN ('sent', 'accepted') AND w.sent_at >= DATE(co.created_at)) offer_after,
+                      AND w.status IN ('sent', 'accepted') AND w.sent_at >= DATE(co.created_at) AND w.conditional_plan_id IS NULL) offer_after,
                    (SELECT COUNT(*) FROM work_offers w2 WHERE w2.entity_id = co.project_qbo_id) offers_any
             FROM project_change_orders co WHERE co.kind = 'change_order'""")).mappings().all()
         resp = {}

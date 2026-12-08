@@ -266,7 +266,7 @@ def _facts(conn, eids, meta):
             f[r["entity_id"]]["answers"][(r["form_key"], r["field_key"])] = r["value"]
     for r in conn.execute(_q("""
         SELECT entity_id, status, sent_at, responded_at FROM work_offers
-        WHERE entity_id IN :ids AND status <> 'withdrawn' ORDER BY id""", "ids"), {"ids": eids}).mappings():
+        WHERE entity_id IN :ids AND status <> 'withdrawn' AND conditional_plan_id IS NULL ORDER BY id""", "ids"), {"ids": eids}).mappings():
         cur = f[r["entity_id"]]["offer"]
         rank = {"accepted": 3, "crew_accepted": 2, "sent": 1}   # the most advanced offer counts
         if cur is None or rank.get(r["status"], 0) >= rank.get(cur["status"], 0):

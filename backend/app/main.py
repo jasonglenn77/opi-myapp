@@ -52,6 +52,7 @@ from app.offers.routes import router as offers_router
 from app.contacts.routes import router as contacts_router
 from app.opportunities.routes import router as opportunities_router
 from app.change_orders.routes import router as change_orders_router
+from app.pending_plans.routes import router as pending_plans_router
 from app.billing.routes import router as billing_router
 from app.phases.routes import router as phases_router
 from app.packages.routes import router as packages_router
@@ -122,6 +123,7 @@ app.include_router(offers_router)
 app.include_router(contacts_router)
 app.include_router(opportunities_router)
 app.include_router(change_orders_router)
+app.include_router(pending_plans_router)
 app.include_router(billing_router)
 app.include_router(phases_router)
 app.include_router(packages_router)

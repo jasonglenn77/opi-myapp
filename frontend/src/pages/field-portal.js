@@ -175,7 +175,7 @@ function offerView(o) {
     const S = o.schedule;
     body = `<div class="crx-ofv-sum"><p>Dates: ${esc(S.start === "TBD" ? "TBD" : fd(S.start))} to ${esc(S.end === "TBD" ? "TBD" : fd(S.end))}</p>
       <table class="crx-ofv-tbl"><thead><tr><th>#</th><th>Payment date</th><th>Amount</th><th>Send invoice</th></tr></thead><tbody>
-      ${S.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.pay_date ? fd(r.pay_date) : "TBD")}</td><td>${usd(r.amount)}</td><td>${esc(r.send_invoice ? fd(r.send_invoice) : "")}</td></tr>`).join("")}
+      ${S.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.pay_date ? fd(r.pay_date) : "TBD")}</td><td>${r.basis ? esc(r.basis) : usd(r.amount)}</td><td>${esc(r.send_invoice ? fd(r.send_invoice) : "")}</td></tr>`).join("")}
       </tbody></table></div>`;
   } else {
     body = `<p class="crx-sub">The office didn't keep a copy of this offer's email. Ask them to send it again, or call the office.</p>`;
@@ -187,10 +187,12 @@ function offersHtml(offers) {
   return `<div class="crx-offers">${offers.map((o) => `<div class="crx-of">
       <div class="crx-ofh"><b>${esc(o.job || "Job " + o.job_id)}</b><span class="amt">${o.daily ? `${usd(o.daily.rate)}/day` : usd(o.amount)}</span></div>
       ${o.revised ? `<div class="crx-ofrev">Revised offer: it replaces the offer you accepted before. Please look it over and accept it again.</div>` : ""}
+      ${o.conditional && o.status !== "co_declined" ? `<div class="crx-ofrev">This work depends on the customer approving change order #${esc(o.conditional.doc || "")}. We'll confirm before you start.</div>` : ""}
       <div class="crx-sub">Sent ${esc(fd(o.sent_at))} · ${o.daily ? `daily rate, about ${esc(String(o.daily.days))} days: paid for the days worked` : "labor for this job"}</div>
       ${o.scope ? `<div class="crx-scope">${esc(o.scope)}</div>` : ""}
-      ${offerView(o)}
-      ${o.status === "crew_accepted" ? `<div class="crx-ofw">✓ You accepted. Waiting for the office to confirm.</div>`
+      ${o.status === "co_declined" ? "" : offerView(o)}
+      ${o.status === "co_declined" ? `<div class="crx-ofw">Not going ahead: the customer didn't approve change order #${esc((o.conditional && o.conditional.doc) || "")}, so this offer was withdrawn. Nothing to do.</div>`
+        : o.status === "crew_accepted" ? `<div class="crx-ofw">✓ You accepted. Waiting for the office to confirm${o.conditional ? " and the customer to approve the change order" : ""}.</div>`
         : `<div class="crx-ofa"><button type="button" class="crx-btn" data-offer="${o.id}" data-ans="accepted">Accept</button>
         <button type="button" class="crx-btn2" data-offer="${o.id}" data-ans="declined">Decline</button></div>`}
     </div>`).join("")}</div>`;

@@ -19,7 +19,8 @@ import { escapeHtml } from "../utils/html.js";
 import { openDocViewer, DOC_ICON } from "../utils/doc-viewer.js";
 import { openProjectDrawer } from "../utils/project-drawer.js";
 import { mountAssignmentPanel } from "./assignment-panel.js";
-import { mountBillingPanel } from "./billing.js";
+import { mountBillingPanel, openEstimateOfferModal } from "./billing.js";
+import { mountPendingPlans } from "../utils/pending-plans.js";
 import { mountHistory } from "./setup-history.js";
 import { stepCardHtml, bindStepCards } from "../utils/stepcards.js";
 import { projectLink } from "../utils/ui.js";
@@ -790,7 +791,8 @@ export async function setupPage(routeFn) {
         ${e.pass_through ? `<div class="text-xs text-black/45 mt-1">Marked by ${escapeHtml(e.pass_through.by || "someone")}${e.pass_through.at ? " " + day(e.pass_through.at) : ""}</div>`
           : e.pass_through_suggest ? `<div class="text-xs mt-1" style="color:#92400e">Every priced line on this estimate is a permit, so it's probably a pass-through.</div>` : ""}
       </div>`;
-    const rows = x.estimates.map((e) => {
+    // 12/8 (#46): pending ones are listed in the "Pending: not approved yet" group below
+    const rows = x.estimates.filter((e) => e.status !== "Pending").map((e) => {
       const off = !["Accepted", "Converted", "Closed", "Pending"].includes(e.status);
       return `<details class="su-est${off ? " su-est-off" : ""}">
         <summary>
@@ -824,6 +826,7 @@ export async function setupPage(routeFn) {
         ${x.other_n ? `<div><span>Rejected / other</span><b>${x.other_n}</b><em>not counted</em></div>` : ""}
       </div>
       <div class="grid gap-1.5 mt-3">${rows}</div>
+      <div data-pcp-slot></div>
       <div class="text-[11px] text-black/45 mt-2">Amounts are QuickBooks' bottom line, so discounts and deducts count. Open a line to see how it ties to its PO.</div>`;
   }
 
@@ -834,6 +837,7 @@ export async function setupPage(routeFn) {
         const paint = (data, openId) => {
           body.innerHTML = estimatesHtml(data);
           wireDocs(body);
+          mountPendingPlans(body.querySelector("[data-pcp-slot]"), j.project_qbo_id, { mode: "estimate", openOffer: openEstimateOfferModal });
           if (openId) body.querySelector(`[data-potie="${CSS.escape(openId)}"],[data-pt="${CSS.escape(openId)}"]`)?.closest("details")?.setAttribute("open", "");
           body.querySelectorAll("[data-pt]").forEach((cb) => cb.addEventListener("change", async () => {
             const q = cb.dataset.pt, on = cb.checked;
@@ -1161,8 +1165,10 @@ export async function setupPage(routeFn) {
   async function bodyDates(j, body) {
     body.innerHTML = `<div class="text-xs text-black/55">${j.target_start ? `The quote targeted ${day(j.target_start)} to ${day(j.target_end)}${j.labor_days ? ` (${j.labor_days} labor days${j.travel_days ? `, ${j.travel_days} travel` : ""})` : ""}. ` : ""}Quoted end = the end the price was built on (green on the Job Schedule). Overage days = calendar days worked past it (orange). Moving a date sends the job back here and asks why.</div>
       ${partSlot("Start, end and overage for each set of dates")}
+      <div data-pcp-slot></div>
       <div data-dchanges class="mt-2"></div>`;
     if (j.project_qbo_id) loadDateChanges(j, body.querySelector("[data-dchanges]"));
+    if (j.project_qbo_id) mountPendingPlans(body.querySelector("[data-pcp-slot]"), j.project_qbo_id, { mode: "dates", openOffer: openEstimateOfferModal });
     mountPart(j, body.querySelector("[data-part]"), ["dates"], "Each package has its own dates; a change order with its own dates gets its own package. Overage days are only for running past the scheduled end without a change order. Changes save, with why they moved.");
   }
   async function bodyDetails(j, body) {

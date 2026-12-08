@@ -169,7 +169,7 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     for r in conn.execute(_q("""
         SELECT w.entity_id, w.status, w.sent_at, w.responded_at, c.name AS crew FROM work_offers w
         LEFT JOIN work_crews c ON c.id = w.crew_id
-        WHERE w.entity_id IN :eids AND w.status <> 'withdrawn' ORDER BY w.sent_at""", "eids"), {"eids": eids}).mappings():
+        WHERE w.entity_id IN :eids AND w.status <> 'withdrawn' AND w.conditional_plan_id IS NULL ORDER BY w.sent_at""", "eids"), {"eids": eids}).mappings():
         d["offers"].setdefault(r["entity_id"], []).append(dict(r))
     d["assigned_crews"] = {}
     for r in conn.execute(_q("""

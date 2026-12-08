@@ -186,7 +186,7 @@ def estimates(conn, eid):
         cos = {str(r["qbo_id"]) for r in rows[1:]}
     offers, by_est = {}, {}
     for r in conn.execute(text("""SELECT crew_id, status, sent_at, responded_at, estimate_qbo_id FROM work_offers
-                                  WHERE entity_id = :e AND status <> 'withdrawn' ORDER BY id"""), {"e": eid}).mappings().all():
+                                  WHERE entity_id = :e AND status <> 'withdrawn' AND conditional_plan_id IS NULL ORDER BY id"""), {"e": eid}).mappings().all():
         if r["estimate_qbo_id"]:
             by_est[str(r["estimate_qbo_id"])] = dict(r)   # 2026-11-19: offers per estimate
         else:

@@ -41,8 +41,48 @@ def _d(v):
         return None
 
 
-def schedule_data(conn, entity_id, estimate_qbo_id):
+def daily_basis(amount, housing, rate):
+    """12/8 (owner, #45 follow-up): a daily-rate payment's basis, "3 days x $1,400"
+    (+ housing). Days = the payment's labor / the rate, to the half day; "about N
+    days" when it doesn't divide evenly. Same rule as billing.js dailyBasis."""
+    r = float(rate or 0)
+    if not r:
+        return ""
+    hz = float(housing or 0)
+    d = (float(amount or 0) - hz) / r
+    half = round(d * 2) / 2
+    n = int(half) if float(half).is_integer() else half
+    m = lambda v: f"${v:,.2f}".replace(".00", "")
+    return (f"{'' if abs(d - half) < 0.01 else 'about '}{n} day{'' if half == 1 else 's'} \u00d7 {m(r)}"
+            + (f" + {m(hz)} housing" if hz else ""))
+
+
+def daily_est(amount, housing, rate):
+    """'Est. $4,200 · 3 days × $1,400 (paid for days actually worked)'"""
+    return f"Est. ${float(amount or 0):,.0f} \u00b7 {daily_basis(amount, housing, rate)} (paid for days actually worked)"
+
+
+def _daily_of(conn, entity_id, estimate_qbo_id):
+    try:
+        from app.billing.routes import _daily_rate_labor
+        return _daily_rate_labor(conn, entity_id).get(str(estimate_qbo_id or ""))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def schedule_data(conn, entity_id, estimate_qbo_id, plan_id=None):
     proj = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :e"), {"e": entity_id}).scalar()
+    if plan_id:
+        # 12/8 (#46): a conditional offer on a pending change order: the plan's
+        # tentative dates and payments (no crew pay schedule exists yet)
+        from app.pending_plans import service as PCP
+        p = PCP.plan(conn, plan_id)
+        rows = PCP.schedule_rows(p) if p else []
+        return {"project": proj or entity_id, "doc": (p or {}).get("doc_number"),
+                "labor": float((p or {}).get("contract_labor") or 0) or sum(r["amount"] for r in rows), "housing": 0.0,
+                "start": (p or {}).get("start_date") or "TBD", "end": (p or {}).get("end_date") or "TBD",
+                "rows": rows, "paid": 0.0, "conditional": True,
+                "daily": _daily_of(conn, entity_id, (p or {}).get("estimate_qbo_id"))}
     s = conn.execute(text("""SELECT id, estimate_doc_number, contract_labor, start_date, end_date, invoice_lead_days, lodging_included
                              FROM project_payment_schedules WHERE entity_id = :e AND estimate_qbo_id = :q"""),
                      {"e": entity_id, "q": estimate_qbo_id}).mappings().first()
@@ -63,7 +103,7 @@ def schedule_data(conn, entity_id, estimate_qbo_id):
     housing = round(sum(r["housing"] for r in rows), 2)
     return {"project": proj or entity_id, "doc": (s or {}).get("estimate_doc_number"),
             "labor": float((s or {}).get("contract_labor") or 0), "housing": housing, "start": start or "TBD",
-            "end": end or "TBD", "rows": rows, "paid": paid}
+            "end": end or "TBD", "rows": rows, "paid": paid, "daily": _daily_of(conn, entity_id, estimate_qbo_id)}
 
 
 def _estimate_dates(conn, entity_id, estimate_qbo_id):
@@ -125,10 +165,14 @@ def schedule_xlsx(sd):
     for j, h in enumerate(heads, start=1):
         c = ws.cell(hr, j, h)
         c.font, c.fill, c.alignment, c.border = bold, blue, center, box
+    dr = sd.get("daily")
     for i, r in enumerate(sd["rows"], start=hr + 1):
         amt = round(float(r["amount"] or 0), 2)
-        vals = ([i - hr, _d(r["pay_date"]), r.get("labor", amt), r.get("housing", 0.0), amt, _d(r["send_invoice_date"]), r["note"] or ""] if hz
-                else [i - hr, _d(r["pay_date"]), amt, _d(r["send_invoice_date"]), r["note"] or "", ""])
+        # 12/8: a daily-rate payment is an estimate: say its basis beside the amount
+        note = " \u00b7 ".join(x for x in [("Est. " + daily_basis(amt, r.get("housing"), dr["rate"])
+                                             + " (paid for days actually worked)") if dr else "", r["note"] or ""] if x)
+        vals = ([i - hr, _d(r["pay_date"]), r.get("labor", amt), r.get("housing", 0.0), amt, _d(r["send_invoice_date"]), note] if hz
+                else [i - hr, _d(r["pay_date"]), amt, _d(r["send_invoice_date"]), note, ""])
         for j, v in enumerate(vals, start=1):
             c = ws.cell(i, j, v)
             c.alignment, c.border = center, box
@@ -179,25 +223,27 @@ def _put(conn, entity_id, filename, body, ctype, user_id):
          "sz": len(body), "u": user_id}).lastrowid
 
 
-def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_text, user_id, to=None, subject=None):
+def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_text, user_id, to=None, subject=None,
+                    plan_id=None):
     """Save the payment schedule (.xlsx) and the offer email (.eml) in 7 Notes.
     Returns [{id, filename}] (empty when S3 isn't reachable: the offer stands)."""
     with engine.begin() as conn:
-        sd = schedule_data(conn, entity_id, estimate_qbo_id)
+        sd = schedule_data(conn, entity_id, estimate_qbo_id, plan_id=plan_id)
         num, name, _loc = _job_parts(sd["project"])
         job = _safe(f"{num} {name}".strip())
         est = f"#{sd['doc']}" if sd["doc"] else ""
         stamp = date.today().isoformat()
         out = []
         x = schedule_xlsx(sd)
-        fn = _safe(f"Payment Schedule - {job} {est} - {stamp}") + ".xlsx"
+        fn = _safe(f"{'Tentative ' if sd.get('conditional') else ''}Payment Schedule - {job} {est} - {stamp}") + ".xlsx"
         out.append({"id": _put(conn, entity_id, fn, x,
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", user_id),
                     "filename": fn})
         if script_html or script_text:
             subject = (subject or "").strip() or f"Job offer: {sd['project']}{' ' + est if est else ''}"
             e = offer_eml(subject, script_html, script_text, to=(to or "").strip() or None)
-            kind = "Revised crew offer" if subject.lower().startswith("revised") else "Crew offer"   # 12/8 Change offer
+            kind = ("Conditional crew offer" if sd.get("conditional")       # 12/8 #46 pending change order
+                    else "Revised crew offer" if subject.lower().startswith("revised") else "Crew offer")   # 12/8 Change offer
             fn = _safe(f"{kind} - {job} {est} - {crew_name or 'crew'} - {stamp}") + ".eml"
             out.append({"id": _put(conn, entity_id, fn, e, "message/rfc822", user_id), "filename": fn})
     return out

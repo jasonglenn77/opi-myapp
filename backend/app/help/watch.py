@@ -246,6 +246,11 @@ def run(force=False):
                 conn.execute(text("UPDATE notification_watermark SET last_id = :v WHERE name = 'schedule_history'"), {"v": h_last})
                 conn.execute(text("UPDATE notification_watermark SET last_id = :v WHERE name = 'audit_log'"), {"v": a_last})
             sent = n1 + n2 + _setup_reviews(owners)
+            try:   # 12/8 (#46): a pending change order approved / rejected -> its plan follows
+                from app.pending_plans import service as PCP
+                PCP.sync_all()
+            except Exception:
+                pass
             try:   # crew Daily Update deadline reminders (pm/reminders.py), at most every 5 minutes
                 from app.pm import reminders
                 sent += reminders.run()

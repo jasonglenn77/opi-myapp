@@ -1091,6 +1091,7 @@ def projects_attention(user=Depends(get_current_user)):
           FROM myapp.work_offers o
           LEFT JOIN myapp.work_crews wc ON wc.id = o.crew_id
           LEFT JOIN myapp.work_crews pc ON pc.id = wc.parent_id
+          WHERE o.conditional_plan_id IS NULL
         ) x
         WHERE rn = 1
     """)
@@ -1263,7 +1264,7 @@ _CC_OFFERS_SQL = """
     FROM myapp.work_offers o
     JOIN myapp.work_crews wc ON wc.id = o.crew_id
     LEFT JOIN myapp.work_crews pc ON pc.id = wc.parent_id
-    WHERE o.status = 'accepted' {pid_filter}
+    WHERE o.status = 'accepted' AND o.conditional_plan_id IS NULL {pid_filter}
 """
 
 # Multi-crew split (item #3): companies allocated a share of an estimate's
@@ -1559,7 +1560,7 @@ def project_card(qbo_id: str, user=Depends(get_current_user)):
             FROM myapp.work_offers o
             LEFT JOIN myapp.work_crews wc ON wc.id=o.crew_id
             LEFT JOIN myapp.work_crews pc ON pc.id=wc.parent_id
-            WHERE o.entity_id=:q ORDER BY o.created_at DESC, o.id DESC LIMIT 1
+            WHERE o.entity_id=:q AND o.conditional_plan_id IS NULL ORDER BY o.created_at DESC, o.id DESC LIMIT 1
         """), {"q": qbo_id}).mappings().first()
         offer = ({"state": ("accepted" if o["status"]=="accepted" else ("sent" if o["status"]=="sent" else o["status"])),
                   "age_days": int(o["age_days"]) if o["age_days"] is not None else None,
