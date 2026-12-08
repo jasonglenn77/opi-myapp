@@ -418,7 +418,7 @@ function wireDocDropTargets(host, uploadTo, afterUpload) {
   };
 }
 
-async function mountPmDocuments(container, qboId, openFolder = null) {
+export async function mountPmDocuments(container, qboId, openFolder = null) {
   container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading documents…</div>`;
   let data;
   try { data = await api(`/documents/project/${encodeURIComponent(qboId)}`); }

@@ -14,9 +14,8 @@ import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { toast } from "../utils/help.js";
-import { projectLink } from "../utils/ui.js";
 import { openDocViewer } from "../utils/doc-viewer.js";
-import { openProjectDrawer } from "../utils/project-drawer.js";
+import { openSetupOverlay } from "../utils/setup-overlay.js";
 import { openFormsPanel } from "./crew-payments.js";
 
 const DAY = 864e5;
@@ -291,7 +290,7 @@ export async function crewPayPage(routeFn) {
     const e = st.job; if (!e || !J[e]) return;
     const j = J[e], X = E(e), b = budget(e), paid = tot(e, "paid"), hz = tot(e, "housing"), s = tot(e, "schedule"), left = tot(e, "left"), ov = paid - hz - b;
     $("#cpPh").innerHTML = `<div style="flex:1;min-width:0"><h2>${esc(j.name)}</h2><div class="meta">${pill(e)}<span>${esc(j.pm || "no PM")}</span><span>·</span><span>${j.start ? mdy(pd(j.start)) : "?"} – ${j.end ? mdy(pd(j.end)) : "?"}</span><span>·</span><span>${esc({ active: "Running", upcoming: "Not started", finished: "Finished" }[j.state] || j.state)}</span>${j.contract ? `<span>·</span><span>contract ${money(j.contract)}</span>` : ""}</div>
-      <div class="meta" style="margin-top:6px"><button class="pd-btn" type="button" id="cpBilling" title="Add or remove payments, build a schedule, change the crew">Billing &amp; schedule</button><button class="pd-btn" type="button" data-forms="${esc(e)}">Crew forms</button><a class="pd-btn" href="${projectLink(e)}">Project page</a></div></div><button class="x2" type="button" id="cpX" aria-label="Close">×</button>`;
+      <div class="meta" style="margin-top:6px"><button class="pd-btn" type="button" id="cpBilling" title="Change the crew, dates or crew payments: the same editors as Project Setup">Assignment &amp; schedule</button><button class="pd-btn" type="button" data-forms="${esc(e)}">Crew forms</button></div></div><button class="x2" type="button" id="cpX" aria-label="Close">×</button>`;
     const iss = X.issues.filter((i) => !PAPER.has(i.type) && !DRIVE.has(i.type)).sort((a, c) => isOpenIssue(c) - isOpenIssue(a) || a.severity - c.severity);
     const nOpen = iss.filter(isOpenIssue).length;
     let h = `<div class="figs">
@@ -442,7 +441,7 @@ export async function crewPayPage(routeFn) {
   on(pane, "click", (ev) => {
     const t = ev.target;
     if (t.closest("#cpX")) return closeJob();
-    if (t.closest("#cpBilling")) { const e = st.job; openProjectDrawer({ entityId: e, name: J[e]?.name, onChange: () => { st.extra[e] = null; refresh(); }, backLabel: "Contractor Payments", backHash: "#/crew-payments" }); return; }
+    if (t.closest("#cpBilling")) { const e = st.job; openSetupOverlay({ qboId: e, name: J[e]?.name, onClose: (changed) => { if (changed) { st.extra[e] = null; refresh(); } } }); return; }
     const fm = t.closest("[data-forms]"); if (fm) { openFormsPanel(fm.dataset.forms, J[fm.dataset.forms]?.name); return; }
     const sh = t.closest("[data-sheet]"); if (sh) { openDocViewer({ drive: sh.dataset.sheet, filename: sh.dataset.fn }); return; }
     const dc = t.closest("[data-dec]"); if (dc) { st.deciding = dc.dataset.dec; renderPane(); const sel = pane.querySelector(`form[data-decide] select`); if (sel) { sel.value = dc.dataset.st; pane.querySelector("form[data-decide] input")?.focus(); } return; }

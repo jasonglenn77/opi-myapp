@@ -10,8 +10,6 @@
 //   By job       one row per job (next invoice, payments due, next crew pay, in
 //                and out); click a job to open its lines (a read-only list).
 //   By week      the same lines by week, overdue / late / undated first.
-//   QuickBooks bills  bills, card charges, checks and credits booked to each job
-//                (GET /money/bills), by week or by job.
 //
 // 12/7 (owner): read only. No date pickers or one-line edits here: a job's
 // "Assignment & schedule" (utils/setup-overlay.js, the Project Setup editors)
@@ -23,19 +21,17 @@
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
-import { money0, projectLink } from "../utils/ui.js";
+import { money0 } from "../utils/ui.js";
 import { openSetupOverlay } from "../utils/setup-overlay.js";
 
 const SHOW = [["money", "Invoices & crew pay"], ["invoice", "Invoices"], ["crew", "Crew pay"], ["expense", "Planned expenses"], ["all", "Everything"]];
 const RANGES = [["14", "Next 2 weeks"], ["30", "Next 30 days"], ["90", "Next 90 days"], ["180", "Next 6 months"]];
-const BILL_WEEKS = [["4", "Last 4 weeks"], ["8", "Last 8 weeks"], ["13", "Last 13 weeks"], ["26", "Last 6 months"]];
-const VIEWS = [["jobs", "By job"], ["week", "By week"], ["bills", "QuickBooks bills"]];
+const VIEWS = [["jobs", "By job"], ["week", "By week"]];
 const STATE = {
   overdue: ["Overdue", "bad"], late: ["Late", "bad"], no_date: ["No date", "warn"], waiting: ["Waiting on payment", "info"],
   upcoming: ["Upcoming", "quiet"], retainage: ["Retainage", "quiet"], past: ["Past week", "quiet"],
 };
 const TYPE = { invoice: ["Invoice", "info"], crew: ["Crew pay", "warn"], expense: ["Expense", "quiet"] };
-const BILL_TYPE = { Bill: "info", Card: "quiet", Check: "quiet", "Card refund": "good", "Vendor credit": "good" };
 const KEY = "opi_paydates";
 const LATE = ["overdue", "late", "no_date"];
 
@@ -57,14 +53,14 @@ const isCollect = (i) => i.type === "invoice" && !isSend(i);
 export async function payDatesPage(routeFn) {
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem(KEY) || "{}"); } catch (_) { saved = {}; }
-  // (older saved shape: tab = money|invoice|crew|expense|bills, group = week|job)
+  // (older saved shape: tab = money|invoice|crew|expense, group = week|job)
   const st = {
-    v: saved.v || (saved.tab === "bills" ? "bills" : saved.group === "week" ? "week" : "jobs"),
+    v: saved.v === "week" || saved.group === "week" ? "week" : "jobs",   // 12/7: the QuickBooks bills tab was removed
     show: saved.show || (["money", "invoice", "crew", "expense"].includes(saved.tab) ? saved.tab : "money"),
-    range: saved.range || "30", past: !!saved.past, billWeeks: saved.billWeeks || "8", billGroup: saved.billGroup || "week",
-    pm: "", crew: "", q: "", tile: "", week: "", open: new Set(), bills: null,
+    range: saved.range || "30", past: !!saved.past,
+    pm: "", crew: "", q: "", tile: "", week: "", open: new Set(),
   };
-  const remember = () => { try { sessionStorage.setItem(KEY, JSON.stringify({ v: st.v, show: st.show, range: st.range, past: st.past, billWeeks: st.billWeeks, billGroup: st.billGroup })); } catch (_) { /* private mode */ } };
+  const remember = () => { try { sessionStorage.setItem(KEY, JSON.stringify({ v: st.v, show: st.show, range: st.range, past: st.past })); } catch (_) { /* private mode */ } };
 
   setShell({
     title: "Invoice & Pay Dates",
@@ -86,13 +82,6 @@ export async function payDatesPage(routeFn) {
     const start = addD(TODAY, -14), end = addD(TODAY, Number(st.range));
     D = await api(`/pay-dates?start=${start}&end=${end}`);
     if (!days) TODAY = D.today;
-  }
-  async function loadBills() {
-    st.bills = null;
-    if (st.v === "bills") renderBody();
-    try { st.bills = await api(`/money/bills?weeks=${st.billWeeks}`); }
-    catch (e) { st.bills = { error: e?.message || String(e), rows: [], projects: {} }; }
-    if (st.v === "bills") renderBody();
   }
 
   // ---------- filters ----------
@@ -128,10 +117,9 @@ export async function payDatesPage(routeFn) {
     const crews = [...new Set(items.map((i) => i.crew).filter(Boolean))].sort();
     if (st.pm && !pms.includes(st.pm)) st.pm = "";
     if (st.crew && !crews.includes(st.crew)) st.crew = "";
-    const bills = st.v === "bills";
     root.innerHTML = `
       <div class="ipd-tiles" id="ipdTiles" role="group" aria-label="Show only"></div>
-      <div class="card ipd-strip" id="ipdStrip"${bills ? " hidden" : ""}>
+      <div class="card ipd-strip" id="ipdStrip">
         <div class="ipd-sh"><h2>Week by week</h2><span class="ipd-sub" id="ipdSub"></span>
           <span class="ipd-sctl">
             <select id="ipdRange" class="input ipd-sel" aria-label="Date range">${RANGES.map(([k, l]) => `<option value="${k}"${k === st.range ? " selected" : ""}>${l}</option>`).join("")}</select>
@@ -142,14 +130,10 @@ export async function payDatesPage(routeFn) {
       </div>
       <div class="ipd-tb" id="ipdTb">
         <div class="tabs" role="tablist" aria-label="View">${VIEWS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-v="${k}" aria-selected="${st.v === k}">${l}<span class="tab-n" data-vn="${k}"></span></button>`).join("")}</div>
-        <input id="ipdQ" class="input ipd-q" type="search" placeholder="${bills ? "Search job, vendor, bill #" : "Search job, crew, estimate #"}" value="${esc(st.q)}" aria-label="Search">
+        <input id="ipdQ" class="input ipd-q" type="search" placeholder="Search job, crew, estimate #" value="${esc(st.q)}" aria-label="Search">
         <select id="ipdPm" class="input ipd-sel" aria-label="PM"><option value="">All PMs</option>${pms.map((p) => `<option${p === st.pm ? " selected" : ""}>${esc(p)}</option>`).join("")}</select>
-        ${bills ? `
-          <select id="ipdBillWeeks" class="input ipd-sel" aria-label="Weeks">${BILL_WEEKS.map(([k, l]) => `<option value="${k}"${k === st.billWeeks ? " selected" : ""}>${l}</option>`).join("")}</select>
-          <div class="tabs" role="tablist" aria-label="Group by">${[["week", "By week"], ["job", "By job"]].map(([k, l]) => `<button type="button" role="tab" class="tab" data-bg="${k}" aria-selected="${st.billGroup === k}">${l}</button>`).join("")}</div>`
-        : `
-          <select id="ipdCrew" class="input ipd-sel" aria-label="Crew"><option value="">All crews</option>${crews.map((c) => `<option${c === st.crew ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
-          <select id="ipdShow" class="input ipd-sel" aria-label="Show">${SHOW.map(([k, l]) => `<option value="${k}"${k === st.show ? " selected" : ""}>${l}</option>`).join("")}</select>`}
+        <select id="ipdCrew" class="input ipd-sel" aria-label="Crew"><option value="">All crews</option>${crews.map((c) => `<option${c === st.crew ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
+        <select id="ipdShow" class="input ipd-sel" aria-label="Show">${SHOW.map(([k, l]) => `<option value="${k}"${k === st.show ? " selected" : ""}>${l}</option>`).join("")}</select>
       </div>
       <div class="ipd-active" id="ipdActive"></div>
       <div id="ipdBody"></div>`;
@@ -209,7 +193,6 @@ export async function payDatesPage(routeFn) {
     if (st.tile) bits.push(`<button type="button" class="ipd-af" data-clr="tile">${esc(tl[st.tile])} <span aria-hidden="true">×</span></button>`);
     if (st.week) bits.push(`<button type="button" class="ipd-af" data-clr="week">${st.week === "late" ? "Overdue, late or no date" : `Week of ${md(st.week)}`} <span aria-hidden="true">×</span></button>`);
     const el = root.querySelector("#ipdActive");
-    if (st.v === "bills") { el.innerHTML = ""; return; }
     const n = S.shown.length, jobs = new Set(S.shown.map((i) => i.entity_id)).size;
     const inn = sum(S.shown.filter((i) => i.type === "invoice")), out = sum(S.shown.filter((i) => i.type !== "invoice"));
     el.innerHTML = `${bits.length ? `<span>Showing only</span>${bits.join("")}<button type="button" class="ipd-lnk" data-clr="all">Clear</button><span class="sep"></span>` : ""}
@@ -322,47 +305,17 @@ export async function payDatesPage(routeFn) {
     }).join("");
   }
 
-  // ---------- QuickBooks bills ----------
-  function billsHtml() {
-    const b = st.bills;
-    if (!b) return `<div class="card ipd-empty">Loading QuickBooks bills…</div>`;
-    if (b.error) return `<div class="card ipd-empty c-bad">Couldn't load the bills: ${esc(b.error)}</div>`;
-    const proj = (id) => b.projects[id] || { name: `Project ${id}` };
-    const q = st.q.trim().toLowerCase();
-    const rows = b.rows.filter((r) => (!st.pm || (proj(r.entity_id).pm || "") === st.pm)
-      && (!q || `${proj(r.entity_id).name} ${r.vendor} ${r.doc || ""} ${r.category || ""} ${r.item || ""}`.toLowerCase().includes(q)));
-    if (!rows.length) return `<div class="card ipd-empty">No QuickBooks bills in this range.</div>`;
-    const byJob = st.billGroup === "job";
-    const groups = new Map();
-    for (const r of rows) { const key = byJob ? r.entity_id : monday(r.date); (groups.get(key) || groups.set(key, []).get(key)).push(r); }
-    const keys = [...groups.keys()].sort(byJob ? (a, c) => sum(groups.get(c)) - sum(groups.get(a)) : (a, c) => c.localeCompare(a));
-    const open = rows.reduce((a, r) => a + (r.open || 0), 0);
-    return `<div class="ipd-btot">${money0(sum(rows))} booked to jobs since ${mdy(b.since)}${open > 0.5 ? ` · ${money0(open)} of bills still open` : ""} · ${plural(rows.length, "line")}</div>` + keys.map((key) => {
-      const list = groups.get(key).sort((x, y) => y.date.localeCompare(x.date) || y.amount - x.amount);
-      const crew = sum(list.filter((r) => r.kind === "crew")), exp = sum(list.filter((r) => r.kind === "expense"));
-      const title = byJob ? `<a href="${projectLink(key, "financials")}">${esc(proj(key).name)}</a> <small>${esc(proj(key).pm || "No PM")}</small>` : `Week of ${esc(mdy(key))}`;
-      return `<section class="card ipd-sec"><div class="ipd-sech"><b>${title}</b><span><b>${money0(sum(list))}</b> · crew ${money0(crew)} · expenses ${money0(exp)}</span></div>
-        <div class="ipd-bl${byJob ? " nj" : ""}">${list.slice(0, 400).map((r) => `<div class="ipd-br">
-          <span class="d">${mdy(r.date)}</span>
-          ${byJob ? "" : `<a class="jb" href="${projectLink(r.entity_id, "financials")}">${esc(proj(r.entity_id).name)}</a>`}
-          <span class="w">${r.kind === "crew" ? "Crew" : esc(r.category || "Expense")} · ${esc(r.vendor)}${r.doc ? ` <small>#${esc(r.doc)}</small>` : ""}</span>
-          <span class="p">${pill(r.type, BILL_TYPE[r.type] || "quiet")}${r.open > 0.5 ? pill(`${money0(r.open)} open`, "warn", r.due ? `Due ${mdy(r.due)}` : "") : ""}</span>
-          <span class="a">${money0(r.amount)}</span></div>`).join("")}</div>
-        ${list.length > 400 ? `<div class="ipd-more">${list.length - 400} more: narrow the filters.</div>` : ""}</section>`;
-    }).join("");
-  }
-
   // ---------- render ----------
   function renderBody() {
     remember();
     const S = sets();
     tiles(S);
-    if (st.v !== "bills") strip(S);
+    strip(S);
     activeBar(S);
     const vn = (k, t) => { const el = root.querySelector(`[data-vn="${k}"]`); if (el) el.textContent = t; };
-    vn("jobs", ` ${new Set(S.shown.map((i) => i.entity_id)).size}`); vn("week", ` ${S.shown.length}`); vn("bills", st.bills?.rows ? ` ${st.bills.rows.length}` : "");
+    vn("jobs", ` ${new Set(S.shown.map((i) => i.entity_id)).size}`); vn("week", ` ${S.shown.length}`);
     const body = root.querySelector("#ipdBody");
-    body.innerHTML = st.v === "bills" ? billsHtml() : st.v === "week" ? weekHtml(S) : jobsHtml(S);
+    body.innerHTML = st.v === "week" ? weekHtml(S) : jobsHtml(S);
   }
   function render() { frame(); renderBody(); }
 
@@ -370,15 +323,13 @@ export async function payDatesPage(routeFn) {
   on(root, "click", (ev) => {
     const t = ev.target;
     const v = t.closest("[data-v]");
-    if (v) { if (st.v !== v.dataset.v) { st.v = v.dataset.v; render(); if (st.v === "bills" && !st.bills) loadBills(); } return; }
+    if (v) { if (st.v !== v.dataset.v) { st.v = v.dataset.v; render(); } return; }
     const tl = t.closest("[data-tile]");
-    if (tl) { st.tile = st.tile === tl.dataset.tile ? "" : tl.dataset.tile; if (st.v === "bills") { st.v = "jobs"; render(); } else renderBody(); return; }
+    if (tl) { st.tile = st.tile === tl.dataset.tile ? "" : tl.dataset.tile; renderBody(); return; }
     const wk = t.closest("[data-wk]");
     if (wk) { st.week = st.week === wk.dataset.wk ? "" : wk.dataset.wk; renderBody(); return; }
     const clr = t.closest("[data-clr]");
     if (clr) { const k = clr.dataset.clr; if (k === "all" || k === "tile") st.tile = ""; if (k === "all" || k === "week") st.week = ""; renderBody(); return; }
-    const bg = t.closest("[data-bg]");
-    if (bg) { st.billGroup = bg.dataset.bg; render(); return; }
     const so = t.closest("[data-so]");
     if (so) {
       const e = so.dataset.so, it = D.items.find((i) => i.entity_id === e);
@@ -395,7 +346,6 @@ export async function payDatesPage(routeFn) {
     if (t.id === "ipdShow") { st.show = t.value; renderBody(); return; }
     if (t.id === "ipdPast") { st.past = t.checked; renderBody(); return; }
     if (t.id === "ipdRange") { st.range = t.value; if (st.week && st.week !== "late" && st.week > addD(TODAY, Number(st.range))) st.week = ""; reload(); return; }
-    if (t.id === "ipdBillWeeks") { st.billWeeks = t.value; remember(); loadBills(); }
   });
   on(root, "input", (ev) => { if (ev.target.id === "ipdQ") { st.q = ev.target.value; renderBody(); } });
 
@@ -423,5 +373,4 @@ export async function payDatesPage(routeFn) {
   }
 
   await reload();
-  if (st.v === "bills") loadBills();
 }

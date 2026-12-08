@@ -105,19 +105,6 @@ def _actuals(conn, since, until):
     return out
 
 
-@router.get("/bills")
-def bills(weeks: int = Query(8, ge=1, le=26), user=Depends(get_current_user)):
-    """QuickBooks bills, card charges, checks and credits booked to a job in the
-    last `weeks` weeks (Invoice & Pay Dates > QuickBooks bills, 2026-12-01)."""
-    _require(user)
-    today = date.today()
-    since = today - timedelta(days=7 * weeks)
-    with engine.connect() as conn:
-        rows = _actuals(conn, since, today)
-        projects = _project_meta(conn, {a["entity_id"] for a in rows})
-    return {"today": str(today), "since": str(since), "rows": rows, "projects": projects}
-
-
 @router.get("/schedule")
 def schedule(background: BackgroundTasks, weeks_back: int = Query(4, ge=0, le=26),
              weeks_ahead: int = Query(13, ge=1, le=52), user=Depends(get_current_user)):

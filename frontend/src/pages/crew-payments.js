@@ -22,7 +22,8 @@ import { fmtMoney } from "../utils/format.js";
 import { escapeHtml } from "../utils/html.js";
 import { openDocViewer } from "../utils/doc-viewer.js";
 import { openFinancialExport } from "../utils/financial-export.js";
-import { openProjectDrawer } from "../utils/project-drawer.js";
+import { openSetupOverlay } from "../utils/setup-overlay.js";
+import { mountPmDocuments } from "./pm.js";
 
 const money0 = (n) => `${n < 0 ? "-" : ""}$${Math.round(Math.abs(n || 0)).toLocaleString()}`;
 const money = (n) => (n == null ? "—" : money0(n));
@@ -303,7 +304,20 @@ export function openFormsPanel(entityId, name) {
   const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape" && document.body.lastElementChild === wrap) close(); };
   document.addEventListener("keydown", onKey);
-  wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]") || e.target.closest("[data-folderlink]")) close(); });
+  wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]")) close(); });
+  // 2026-12-07: the job's Documents open right here (no trip to the old All Projects workspace)
+  let formsHtml = null;
+  wrap.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-folderlink]"); if (!b) return;
+    if (b.dataset.folderlink === "docs") {
+      formsHtml = body.innerHTML;
+      body.innerHTML = `<section class="card" data-docs></section>`;
+      mountPmDocuments(body.querySelector("[data-docs]"), entityId);
+      b.dataset.folderlink = "forms"; b.textContent = "← Back to crew forms";
+    } else {
+      body.innerHTML = formsHtml || ""; b.dataset.folderlink = "docs"; b.textContent = "Documents";
+    }
+  });
 
   const answerList = (a) => {
     const items = Object.entries(a && typeof a === "object" ? a : {}).filter(([, v]) => v != null && v !== "" && typeof v !== "object");
@@ -321,7 +335,7 @@ export function openFormsPanel(entityId, name) {
     let d;
     try { d = await api(`/crew-payments/job/${encodeURIComponent(entityId)}/forms`); }
     catch (e) { body.innerHTML = `<div class="card p-4 text-sm text-red-700">Couldn't load the forms: ${escapeHtml(e?.message || String(e))}</div>`; return; }
-    if (d.can_browse) wrap.querySelector("[data-folder]").innerHTML = `<a class="pd-btn" data-folderlink href="#/entity/project/${encodeURIComponent(entityId)}?tab=documents">Open Documents folder</a>`;
+    if (d.can_browse) wrap.querySelector("[data-folder]").innerHTML = `<button type="button" class="pd-btn" data-folderlink="docs">Documents</button>`;
     const groups = d.groups.filter((g) => g.files.length || g.key !== "other");
     body.innerHTML = groups.map((g) => `<section class="card p-4">
       <div class="flex items-center justify-between gap-3"><h3 class="font-bold text-sm">${escapeHtml(g.label)}</h3><span class="text-xs text-black/50 tabular-nums">${g.files.length}</span></div>
@@ -341,7 +355,7 @@ function openJobPanel(entityId, name, onChange) {
     <div class="flex items-center gap-2 flex-wrap bg-white border-b border-black/10" style="padding:10px 16px">
       <div class="font-extrabold text-sm" style="flex:1;min-width:180px;color:#1c2430">${escapeHtml(name || "Project")}</div>
       <button class="pd-btn" data-forms>Crew forms</button>
-      <button class="pd-btn" data-billing>Open Billing &amp; Schedule</button>
+      <button class="pd-btn" data-billing>Assignment &amp; schedule</button>
       <button class="pd-btn" data-x aria-label="Close">Close</button></div>
     <div data-body class="grid gap-3" style="flex:1;min-height:0;overflow:auto;padding:14px 16px 40px;align-content:start;color:#1c2430"><div class="text-sm text-black/45">Loading…</div></div></div>`;
   document.body.appendChild(wrap);
@@ -353,7 +367,7 @@ function openJobPanel(entityId, name, onChange) {
   wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
   wrap.querySelector("[data-x]").addEventListener("click", close);
   wrap.querySelector("[data-forms]").addEventListener("click", () => openFormsPanel(entityId, name));
-  wrap.querySelector("[data-billing]").addEventListener("click", () => openProjectDrawer({ entityId, name, onChange: () => { dirty = true; load(); }, backLabel: "Contractor Payments", backHash: "#/crew-payments" }));
+  wrap.querySelector("[data-billing]").addEventListener("click", () => openSetupOverlay({ qboId: entityId, name, onClose: (changed) => { if (changed) { dirty = true; load(); } } }));
 
   const ACTION = { "crew_payment.update": "Changed a payment", "crew_payment.add": "Added a payment", "crew_payment.delete": "Removed a payment", "crew_payment.approved": "Approved", "crew_payment.hold": "Put on hold", "crew_payment.approval_cleared": "Cleared approval", "crew_schedule.lodging": "Set lodging included", "crew_schedule.housing": "Set housing in crew pay", "crew_schedule.crew": "Changed the crew", "crew_schedule.generate": "Built a schedule", "crew_schedule.delete": "Removed a schedule", "crew_review.decision": "Recorded a decision" };
   const logDetail = (l) => {
