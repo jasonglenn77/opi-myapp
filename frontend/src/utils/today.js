@@ -3,17 +3,19 @@
 // to the page that owns it. A tile the person can't open is left out.
 import { api, hasCapability } from "../api.js";
 import { money0 } from "./ui.js";
+// Tiles open the page that owns them: Cash Flow, Project Setup, Invoice & Pay Dates,
+// Project Closeout, Issues.
 
 const TILES = [
-  { key: "cash", cap: "page.cashflow", href: "#/cashflow-plan", label: "Lowest cash ahead", load: async () => {
-      const d = await api("/cash-plan?weeks=13");
-      const sides = { in: 0, out: 0 };
-      let b = d.opening, lo = Infinity, at = null;
-      d.week_ends.forEach((w, i) => {
-        const net = d.lines.filter((l) => l.layer === "forecast" || l.layer === "won").reduce((a, l) => a + (l.side === "in" ? 1 : -1) * l.weekly[i], 0);
-        b += net; if (b < lo) { lo = b; at = w; }
-      });
-      return { value: money0(lo), caption: `Week ending ${new Date(at + "T00:00:00").toLocaleDateString([], { month: "short", day: "numeric" })}; today ${money0(d.opening)}`, bad: lo < 0 };
+  // 12/8 review: the same 13-week forecast the Cash Flow page shows (it used to read
+  // the Cash Plan, a different model with its own opening balance).
+  { key: "cash", cap: "page.cashflow", href: "#/cashflow", label: "Lowest cash, next 13 weeks", load: async () => {
+      const d = await api("/cashflow/forecast");
+      const end = d.summary?.ending || [];
+      let lo = Infinity, at = null;
+      end.forEach((v, i) => { if (v < lo) { lo = v; at = d.week_ends[i]; } });
+      if (!at) return { value: "—", caption: "No forecast yet" };
+      return { value: money0(lo), caption: `Week ending ${new Date(at + "T00:00:00").toLocaleDateString([], { month: "short", day: "numeric" })} · Cash Flow forecast`, bad: lo < 0 };
     } },
   { key: "setup", cap: "page.assignment", href: "#/setup", label: "New jobs to set up", load: async () => {
       const d = await api("/setup/queue");

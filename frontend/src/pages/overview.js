@@ -103,7 +103,7 @@ export function mountJobCost(root) {
         <tbody>${list.map((j) => {
           const key = `${j.id}|${r.category}`, open = st.openJob === key;
           return `<tr class="border-t border-black/[0.05] cursor-pointer hover:bg-black/[0.02]" data-job="${escapeHtml(key)}">
-            <td class="py-1.5 px-2"><span class="text-black/35 mr-1">${open ? "▾" : "▸"}</span><a href="#/entity/project/${encodeURIComponent(j.id)}" class="font-semibold hover:underline">${escapeHtml(j.name)}</a></td>
+            <td class="py-1.5 px-2"><span class="text-black/35 mr-1">${open ? "▾" : "▸"}</span><a href="#/pm/project/${encodeURIComponent(j.id)}" class="font-semibold hover:underline" title="Open in the Projects Dashboard">${escapeHtml(j.name)}</a></td>
             <td class="py-1.5 px-2 text-black/55 whitespace-nowrap">${escapeHtml(j.pm || "—")}</td>
             <td class="py-1.5 px-2 text-black/55 tabular-nums whitespace-nowrap">${active ? `${day(j.start)} – ${day(j.end)}` : day(j.end)}</td>
             <td class="py-1.5 px-2 text-right tabular-nums">${fmtMoney(j.estimated)}</td>
@@ -261,7 +261,7 @@ export function mountJobCost(root) {
 
 // ---- Today tab -----------------------------------------------------------------
 export async function overviewPage(routeFn) {
-  const st = { money: null, review: null, res: null };
+  const st = { money: null, review: null, res: null, pd: null };
   setShell({
     title: "Financials",
     subtitle: "How finished jobs did, money coming due, and what needs attention today.",
@@ -308,7 +308,11 @@ export async function overviewPage(routeFn) {
     const rv = st.review;
     const openRv = rv ? Object.values(rv.counts || {}).reduce((a, c) => a + (c.open || 0), 0) : null;
     const reviewTile = tile("#/review", "Data Review", openRv != null ? openRv.toLocaleString() : "…", openRv != null ? "open items where records disagree" : "checking…", openRv ? "text-amber-700" : "");
-    if (!cash) { el.innerHTML = `<div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">${reviewTile}</div>`; return; }
+    if (!cash) {
+      const pd0 = st.pd;
+      el.innerHTML = `<div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">${pd0 ? tile("#/financials?tab=bookings", "Customers past due", money0(pd0.total), `${pd0.rows.length} invoices`, pd0.total > 0 ? "text-rose-700" : "") : ""}${reviewTile}</div>`;
+      return;
+    }
     if (!m) { el.innerHTML = `<div class="card p-4 text-sm text-black/45">Loading money schedule…</div>`; return; }
     const sum = (rows) => rows.reduce((a, r) => a + r.amount, 0);
     const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
@@ -317,12 +321,19 @@ export async function overviewPage(routeFn) {
     const crew4 = m.planned.filter((r) => r.kind === "crew" && !r.overdue && r.date <= in4);
     const exp4 = m.planned.filter((r) => r.kind === "expense" && !r.overdue && r.date <= in4);
     const late = m.planned.filter((r) => r.overdue);
-    el.innerHTML = `<div class="text-[11px] uppercase tracking-wide font-bold text-white/55 mb-2">Money going out</div>
+    // 12/8 review: "Past due" here used to be planned expense rows whose date had
+    // passed (Project Money's rule), which read like money customers owe. It's now
+    // what customers owe past due (the Bookings & revenue tab's list); the late
+    // planned rows stay on Project Money / Invoice & Pay Dates.
+    const pd = st.pd;
+    const pdTile = pd ? tile("#/financials?tab=bookings", "Customers past due", money0(pd.total), `${pd.rows.length} invoices${pd.retainage ? ` · ${money0(pd.retainage)} retainage held` : ""}`, pd.total > 0 ? "text-rose-700" : "")
+                      : tile("#/financials?tab=bookings", "Customers past due", "…", "checking…");
+    el.innerHTML = `<div class="text-[11px] uppercase tracking-wide font-bold text-white/55 mb-2">Money coming in and going out</div>
       <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
-      ${tile("#/pay-dates", `Next payday · ${day(m.next_payday)}`, money0(sum(payday)), `${payday.length} crew payments`)}
-      ${tile("#/pay-dates", "Crew pay, next 4 weeks", money0(sum(crew4)), `${new Set(crew4.map((r) => r.entity_id)).size} projects`)}
-      ${tile("#/pay-dates", "Expenses, next 4 weeks", money0(sum(exp4)), "planned, not yet billed")}
-      ${/* Project Money's past-due rule; stays until the past-due review with Ashley (2026-12-01) */ ""}${tile("#/money", "Past due", money0(sum(late)), `${late.length} planned payments or bills`, late.length ? "text-rose-700" : "")}
+      ${pdTile}
+      ${tile("#/crew-payments", `Next payday · ${day(m.next_payday)}`, money0(sum(payday)), `${payday.length} crew payments · Contractor Payments`)}
+      ${tile("#/crew-payments", "Crew pay, next 4 weeks", money0(sum(crew4)), `${new Set(crew4.map((r) => r.entity_id)).size} projects`)}
+      ${tile("#/pay-dates", "Expenses, next 4 weeks", money0(sum(exp4)), `planned, not yet billed${late.length ? ` · ${late.length} planned rows past their date` : ""}`)}
       ${reviewTile}
     </div>`;
   }
@@ -331,4 +342,5 @@ export async function overviewPage(routeFn) {
   api("/margins?months=12").then((r) => { st.res = r; results(); }).catch(() => { st.res = { rows: [] }; results(); });
   if (cash) api("/money/schedule?weeks_back=0&weeks_ahead=5").then((m) => { st.money = m; money(); }).catch(() => {});
   api("/review/summary").then((r) => { st.review = r; money(); }).catch(() => {});
+  api("/bookings/past-due").then((r) => { st.pd = r; money(); }).catch(() => {});
 }

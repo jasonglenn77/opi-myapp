@@ -85,6 +85,7 @@ from app.msauth.routes import router as msauth_router
 from app.cashplan.routes import router as cashplan_router
 from app.custportal.routes import router as custportal_router
 from app.margins.routes import router as margins_router
+from app.bookings.routes import router as bookings_router  # 12/8 Bookings & Revenue (Financials tab)
 from app.coregister.routes import router as coregister_router
 from app.sandbox.routes import router as sandbox_router
 from app.website.routes import router as website_router
@@ -157,6 +158,7 @@ app.include_router(msauth_router)
 app.include_router(cashplan_router)
 app.include_router(custportal_router)
 app.include_router(margins_router)
+app.include_router(bookings_router)
 app.include_router(coregister_router)
 app.include_router(sandbox_router)
 app.include_router(website_router)

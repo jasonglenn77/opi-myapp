@@ -5,6 +5,7 @@ import { setPasswordPage } from "./pages/set-password.js";
 import { dashboardPage } from "./pages/dashboard.js";
 import { projectsHubPage } from "./pages/projects-hub.js";
 import { projectsPage } from "./pages/projects.js";
+import { finLedgerPage } from "./pages/fin-ledger.js";
 import { schedulePage } from "./pages/schedule.js";
 import { schedule2Page } from "./pages/schedule2.js";
 // assignment.js (the old Assignments sheet) is retired 2026-11-16 and no longer routed
@@ -44,6 +45,7 @@ import { cashPlanPage } from "./pages/cash-plan.js";
 import { clientPage } from "./pages/client.js";
 import { customerPortalAdminPage } from "./pages/customer-portal-admin.js";
 import { marginsPage } from "./pages/margins.js";
+import { bookingsPage } from "./pages/bookings.js";
 import { finTab, cashPlanTab } from "./utils/fin-tabs.js";
 import { sandboxPage } from "./pages/sandbox.js";
 import { initSandbox } from "./utils/sandbox.js";
@@ -276,7 +278,9 @@ async function routePage() {
     // One exec Financials page, three tabs (utils/fin-tabs.js), 2026-12-01.
     const t = finTab(hash);
     if (t === "margins") return marginsPage(route);
-    if (t === "ledger") return projectsPage(route);
+    if (t === "bookings") return bookingsPage(route);
+    // Ledger rebuilt 12/8/26 (pages/fin-ledger.js); the old page stays at ?tab=ledger&v=old until signed off.
+    if (t === "ledger") return /[?&]v=old\b/.test(hash) ? projectsPage(route) : finLedgerPage(route);
     return overviewPage(route);
   }
   if (hash === "#/cashflow") return cashflowPage(route);

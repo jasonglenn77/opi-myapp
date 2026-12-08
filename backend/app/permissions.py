@@ -79,8 +79,9 @@ FALLBACK_ROLE_DEFAULTS: Dict[str, Set[str]] = {
         PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY, TEAMS_MANAGE, PROJECTS_ADMIN,
     },
 
-    "pm": {  # project manager: scoped to own projects; Projects, Financials, Estimate + PM portal
+    "pm": {  # project manager. 12/8 owner: open access for now, every project, edit schedules/offers/expenses
         PAGE_DASHBOARD, PAGE_FINANCIALS, PAGE_ESTIMATE, PAGE_PM_PORTAL,
+        PAGE_SCHEDULE, PAGE_ASSIGNMENT, PAGE_CUSTOMERS, PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY,
     },
 
     "crew_lead": {  # parent crew (boss): enters the portal at their subtree (children → projects → foreman)
@@ -97,7 +98,7 @@ FALLBACK_ROLE_DEFAULTS: Dict[str, Set[str]] = {
 BUILTIN_ROLE_META = {
     "admin":        ("Administrator", "Full access to everything (locked).", True),
     "user":         ("Office staff", "Office team: projects, financials, estimates, scheduling, cash flow.", True),
-    "pm":           ("Project manager", "Scoped to their own assigned projects.", True),
+    "pm":           ("Project manager", "Sees and edits every project (open access, 12/8).", True),
     "crew_lead":    ("Crew lead", "Parent-crew boss: their crew subtree in the Crew Portal.", True),
     "crew_foreman": ("Crew foreman", "Child-crew foreman: their assigned project's foreman view.", True),
 }

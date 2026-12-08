@@ -3,9 +3,10 @@
 //   #/financials?tab=today    Today: results, money coming due, queues (was Overview)
 //   #/financials?tab=margins  Margins & job cost (was Margins by PM + Overview's job cost)
 //   #/financials?tab=ledger   Projects ledger (was Financials)
+//   #/financials?tab=bookings Bookings & revenue by month, this year vs last + past dues (12/8, Chris)
 // #/financials alone opens the tab last used. Old #/overview and #/margins links
 // redirect here (app.js).
-const TABS = [["today", "Today"], ["margins", "Margins & job cost"], ["ledger", "Projects ledger"]];
+const TABS = [["today", "Today"], ["margins", "Margins & job cost"], ["ledger", "Projects ledger"], ["bookings", "Bookings & revenue"]];
 const KEY = "opi_fin_tab";
 const valid = (t) => TABS.some(([k]) => k === t);
 

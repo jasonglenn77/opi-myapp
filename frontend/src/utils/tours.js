@@ -249,21 +249,32 @@ export const TOURS = {
   "#/financials:today": {
     title: "Financials: Today",
     steps: [
-      { title: "Financials", body: "The owners' money page, in three tabs: Today, Margins & job cost, and the Projects ledger." },
-      { el: "#finTabs", title: "Tabs", body: "Today is the one glance. Margins & job cost shows how finished jobs did. The Projects ledger lists every project's numbers." },
+      { title: "Financials", body: "The owners' money page, in four tabs: Today, Margins & job cost, the Projects ledger, and Bookings & revenue." },
+      { el: "#finTabs", title: "Tabs", body: "Today is the one glance. Margins & job cost shows how finished jobs did. The Projects ledger lists every project's numbers. Bookings & revenue compares this year's sales and collections with last year's." },
       { el: "#ovResults", title: "Results", body: "Finished jobs in the last 12 months: revenue, cost, profit and margin, against the margin the estimates planned. Jobs with nothing billed or no costs yet aren't counted." },
       { el: "#ovToday", title: "Today", body: "Lowest cash ahead, new jobs to set up, invoices overdue to send, finished jobs not closed, and open problems. Each tile opens its page." },
-      { el: "#ovMoney", title: "Money going out", body: "Crew pay and expenses coming due, and Data Review items." },
+      { el: "#ovMoney", title: "Money coming in and going out", body: "Customers past due, the next crew payday, crew pay and expenses coming due, and Data Review items. Each tile opens its page." },
     ],
   },
   "#/financials:ledger": {
     title: "Financials: Projects ledger",
     steps: [
       { title: "Projects ledger", body: "Every project's numbers in one table: contract, invoiced, open balance, estimated cost, actual cost and profit. From QuickBooks." },
-      { el: "#stageTabs", title: "Stage", body: "All jobs, jobs under way, finished jobs, or only jobs Closeout has signed off." },
-      { el: "#kpiStrip", title: "Totals", body: "The totals for what's shown." },
-      { el: "#searchInput", title: "Search and filters", body: "Search, and each column's filter. Clear Filters resets them." },
-      { el: "#projectsTableScroll", title: "Projects", body: "Click a heading to sort; click a project to open its Financials tab. Export sends what's shown to Excel." },
+      { el: "#flRoot .su-kpis", title: "Totals", body: "The totals for the projects shown. Profit so far is invoiced minus cost, so jobs still being billed pull it down." },
+      { el: "#flStatus", title: "Status", body: "Each project's status from Project Setup and Closeout. Pick one to list only those." },
+      { el: "#flQ", title: "Search and filters", body: "Search a project, PM or crew; pick a PM; or show only projects with an open balance. Export sends exactly what's listed to Excel." },
+      { el: ".fl-t", title: "Projects", body: "Click a heading to sort. Click a project's name to open it in the Projects Dashboard; click anywhere else on the row for its cost by item and links to Project Setup, Contractor Payments, Invoice & Pay Dates and the project record." },
+    ],
+  },
+  "#/financials:bookings": {
+    title: "Financials: Bookings & revenue",
+    steps: [
+      { title: "Bookings & revenue", body: "Bookings are estimates accepted in QuickBooks, by accepted date. Revenue is customer payments received, by payment date. This year against last, month by month." },
+      { el: "#bkYears", title: "Year and month to date", body: "Pick the years to compare. The current month is left out until you tick \"Include … so far\"." },
+      { el: "#bkRoot .bkr-t", title: "Months", body: "Click any amount to list the estimates or payments behind it. A yellow \"note\" means someone explained that month; open it to read, add or edit notes." },
+      { el: "#bkNoDate", title: "No accepted date", body: "Accepted estimates with no accepted date in QuickBooks aren't in any month. Click to list them; click an estimate # to see its lines." },
+      { el: "#bkPastDue", title: "Past dues", body: "Open invoices past their due date, by customer, retainage included and labelled. Click a customer for its invoices; type a collections note and it's saved." },
+      { el: "#bkCopy", title: "Copy for email", body: "Copies the summary, the notes and the past-due invoices, ready to paste into an email." },
     ],
   },
   "#/financials:margins": {
@@ -405,7 +416,7 @@ export const TOURS = {
 // The project workspace has its id in the route; tours are matched by prefix.
 export function tourFor(hash) {
   const h = (hash || "").split("?")[0];
-  if (h === "#/financials") return `#/financials:${finTab(hash)}`;
+  if (h === "#/financials") { const k = `#/financials:${finTab(hash)}`; return TOURS[k] ? k : null; }
   if (h === "#/cashflow-plan" && cashPlanTab(hash) === "pnl") return "#/cashflow-plan:pnl";
   if (TOURS[h]) return h;
   if (h.startsWith("#/entity/project/")) return "#/entity/project";
