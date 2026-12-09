@@ -9,6 +9,10 @@ services:
     expose:
       - "8000"
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    volumes:
+      # 12/9: customer-portal photo thumbnails survive a deploy (they were re-made from
+      # S3 the first time anyone looked after every restart, which made photos slow)
+      - photo_cache:/tmp/cpx_img
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health').read()\""]
       interval: 10s
@@ -38,3 +42,4 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  photo_cache:

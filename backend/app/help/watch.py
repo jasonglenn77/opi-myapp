@@ -251,6 +251,16 @@ def run(force=False):
                 PCP.sync_all()
             except Exception:
                 pass
+            try:   # 12/8: parked Setup jobs whose revisit date has come go back to To do (setup/parked.py)
+                from app.setup import parked as PK
+                sent += PK.release_due()
+            except Exception:
+                pass
+            try:   # 12/8: job cost alerts + execs' daily summary (jobtrack/alerts.py), at most every 30 minutes
+                from app.jobtrack import alerts as JTA
+                sent += JTA.run()
+            except Exception:
+                pass
             try:   # crew Daily Update deadline reminders (pm/reminders.py), at most every 5 minutes
                 from app.pm import reminders
                 sent += reminders.run()

@@ -16,6 +16,8 @@ customer endpoints below and only for that customer's projects.
     POST /api/customer-portal/preview               {customer_qbo_id} -> 2-hour read-only preview session
   Public
     POST /api/customer-portal/login                 {token} -> customer session
+    POST /api/customer-portal/request-link          {email} -> same answer whatever the email (12/9)
+    POST /api/customer-portal/login-link            {token} -> customer session from a sign-in link
   Customer session
     GET  /api/customer-portal/me
     GET  /api/customer-portal/projects
@@ -25,6 +27,7 @@ customer endpoints below and only for that customer's projects.
 """
 import hashlib
 import secrets
+from html import escape as _he
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -61,9 +64,15 @@ def _doc_rows(conn, qbo_id):
     the opportunity once it's linked), with the office's share choice."""
     opp = conn.execute(text("SELECT id FROM opportunities WHERE project_qbo_id = :p ORDER BY id DESC LIMIT 1"),
                        {"p": qbo_id}).scalar()
-    return conn.execute(text("""SELECT id, entity_type, folder, original_filename, content_type, created_at, customer_share
-                                FROM documents WHERE drive_removed_at IS NULL AND s3_key IS NOT NULL
-                                  AND ((entity_type = 'project' AND entity_id = :e) OR (entity_type = 'opportunity' AND entity_id = :o))
+    # 12/9: two indexed lookups (the OR form scanned the whole table: 1.2 s on a big job)
+    return conn.execute(text("""SELECT * FROM (
+                                  SELECT id, entity_type, folder, original_filename, content_type, created_at, customer_share
+                                  FROM documents WHERE entity_type = 'project' AND entity_id = :e
+                                    AND drive_removed_at IS NULL AND s3_key IS NOT NULL
+                                  UNION ALL
+                                  SELECT id, entity_type, folder, original_filename, content_type, created_at, customer_share
+                                  FROM documents WHERE entity_type = 'opportunity' AND entity_id = :o
+                                    AND drive_removed_at IS NULL AND s3_key IS NOT NULL) d
                                 ORDER BY folder, created_at DESC"""), {"e": qbo_id, "o": str(opp) if opp else "-"}).mappings().all()
 
 
@@ -196,6 +205,124 @@ def login(body: LoginIn):
         conn.execute(text("UPDATE customer_portal_access SET last_used_at = NOW() WHERE id = :i"), {"i": a["id"]})
     tok = jwt.encode({"cust_session": True, "aid": a["id"], "exp": datetime.utcnow() + timedelta(days=SESSION_DAYS)},
                      JWT_SECRET, algorithm=JWT_ALG)
+    return {"session": tok, "customer": a["display_name"], "name": a["name"]}
+
+
+# ---------------------------------------------------------------- sign in by email (12/9)
+# The website's "Customer Login" opens #/client. A customer with no session types
+# their email; when it's on an active portal access row we make a sign-in link
+# (a signed token, not stored) and email it. The answer never says whether the
+# email was found. Until the app can send email (no SMTP on prod yet; never in the
+# sandbox) the request goes to the office bell instead, with the link to pass on.
+LINK_HOURS_EMAIL = 1        # a link we email works for an hour
+LINK_HOURS_STAFF = 24       # one the office passes on (text, phone) for a day
+_rl = {}                    # key -> [epoch, ...]  (per process; enough to stop a flood)
+
+
+def _limited(key, n, window_s):
+    import time as _t
+    now = _t.time()
+    hits = [t for t in _rl.get(key, []) if now - t < window_s]
+    if len(hits) >= n:
+        _rl[key] = hits
+        return True
+    hits.append(now)
+    _rl[key] = hits
+    return False
+
+
+class LinkRequestIn(BaseModel):
+    email: str
+
+
+@router.post("/request-link")
+def request_link(body: LinkRequestIn, request: Request):
+    from app.help.notify import notify, users_with_capability
+    email = (body.email or "").strip().lower()[:200]
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "") or "").split(",")[0].strip()
+    emailing = mailer.is_configured()
+    answer = {"ok": True, "emailed": emailing}
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(400, "Enter the email address OnPoint Installers has for you.")
+    if _limited(f"ip:{ip}", 8, 900) or _limited(f"em:{email}", 3, 3600):
+        return answer          # same answer: a flood learns nothing and sends nothing
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT a.id, a.customer_qbo_id, a.name, a.created_by, c.display_name
+            FROM customer_portal_access a LEFT JOIN qbo_customers c ON c.qbo_id = a.customer_qbo_id
+            WHERE LOWER(a.email) = :e AND a.active = 1 AND (a.expires_at IS NULL OR a.expires_at > UTC_TIMESTAMP())
+            ORDER BY a.id DESC"""), {"e": email}).mappings().all()
+        seen, picks = set(), []
+        for r in rows:                      # one link per customer they can see
+            if r["customer_qbo_id"] not in seen:
+                seen.add(r["customer_qbo_id"])
+                picks.append(r)
+        makers = {r[0] for r in conn.execute(text("SELECT id FROM users WHERE LOWER(email) IN :m AND is_active = 1")
+                                             .bindparams(bindparam("m", expanding=True)),
+                                             {"m": [str(r["created_by"] or "").lower() for r in picks] or ["-"]}).all()}
+    hours = LINK_HOURS_EMAIL if emailing else LINK_HOURS_STAFF
+
+    def link_for(r):
+        tok = jwt.encode({"cust_link": True, "aid": r["id"], "exp": datetime.utcnow() + timedelta(hours=hours)},
+                         JWT_SECRET, algorithm=JWT_ALG)
+        return f"{mailer.app_base_url()}/#/client?s={tok}"
+
+    sent = False
+    if picks and emailing:
+        first = picks[0]
+        html = mailer._shell("Sign in to your OnPoint Installers projects",
+                             f"Here's your sign-in link{'s' if len(picks) > 1 else ''}. "
+                             f"{'Each works' if len(picks) > 1 else 'It works'} for {hours} hour{'s' if hours != 1 else ''}."
+                             + "".join(f"<br><br><b>{_he(r['display_name'] or 'Your projects')}</b>: <a href=\"{link_for(r)}\">open</a>" for r in picks[1:])
+                             + "<br><br>Didn't ask for this? You can ignore this email.",
+                             f"Open {first['display_name'] or 'my projects'}", link_for(first))
+        sent = mailer.send_email(email, "Your OnPoint Installers sign-in link", html,
+                                 "\n".join(f"{r['display_name']}: {link_for(r)}" for r in picks))
+    if not sent:
+        # The office passes it on. Admins always; the person who gave that customer access too.
+        to = set(users_with_capability("users.manage")) | makers
+        if picks:
+            for r in picks:
+                notify(to, "customer_portal.link_request",
+                       f"{r['name'] or email} at {r['display_name'] or 'a customer'} asked to sign in to the customer portal",
+                       body=(f"{email} asked for a sign-in link on the customer portal. The app can't send email yet, "
+                             f"so send them this link (works for {hours} hours):\n{link_for(r)}"),
+                       link="#/customer-portal", subject=str(r["customer_qbo_id"]), email=False)
+        else:
+            notify(to, "customer_portal.link_request",
+                   f"Someone asked to sign in to the customer portal as {email}",
+                   body=f"{email} has no portal access. If they're a customer, give them access in Customer Portal.",
+                   link="#/customer-portal", dedupe_key=f"cpl:{email}:{datetime.utcnow():%Y-%m-%d}", email=False)
+    record_audit({"id": None, "email": f"customer:{email}"}, "customer_portal.link_request", "customer_portal_access",
+                 picks[0]["id"] if picks else None, picks[0]["display_name"] if picks else None,
+                 {"matched": len(picks), "emailed": sent, "ip": ip})
+    return answer
+
+
+class LinkLoginIn(BaseModel):
+    token: str
+
+
+@router.post("/login-link")
+def login_link(body: LinkLoginIn):
+    bad = "This sign-in link has expired. Ask for a new one below."
+    try:
+        p = jwt.decode(body.token or "", JWT_SECRET, algorithms=[JWT_ALG])
+    except JWTError:
+        raise HTTPException(401, bad)
+    if not p.get("cust_link") or not p.get("aid"):
+        raise HTTPException(401, bad)
+    with engine.begin() as conn:
+        a = conn.execute(text("""SELECT a.id, a.name, a.active, a.expires_at, c.display_name
+                                 FROM customer_portal_access a LEFT JOIN qbo_customers c ON c.qbo_id = a.customer_qbo_id
+                                 WHERE a.id = :i"""), {"i": p["aid"]}).mappings().first()
+        if not a or not a["active"] or (a["expires_at"] and a["expires_at"] < datetime.utcnow()):
+            raise HTTPException(401, "Your portal access has ended. Ask OnPoint Installers for a new link.")
+        conn.execute(text("UPDATE customer_portal_access SET last_used_at = NOW() WHERE id = :i"), {"i": a["id"]})
+    tok = jwt.encode({"cust_session": True, "aid": a["id"], "exp": datetime.utcnow() + timedelta(days=SESSION_DAYS)},
+                     JWT_SECRET, algorithm=JWT_ALG)
+    record_audit({"id": None, "email": f"customer:{a['name'] or a['id']}"}, "customer_portal.sign_in",
+                 "customer_portal_access", a["id"], a["display_name"], {"via": "sign-in link"})
     return {"session": tok, "customer": a["display_name"], "name": a["name"]}
 
 
@@ -332,9 +459,9 @@ def _co_details(conn, qbo_id, cos, docs):
     qlines, alines = {}, {}
     if q_ids:
         for r in conn.execute(text("""
-                SELECT t.qbo_id, sl.line_num, sl.detail_type, sl.description, sl.amount
+                SELECT STRAIGHT_JOIN t.qbo_id, sl.line_num, sl.detail_type, sl.description, sl.amount
                 FROM qbo_transactions t JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = t.id
-                WHERE t.entity_type = 'Estimate' AND t.qbo_id IN :q
+                WHERE t.entity_type = 'Estimate' AND t.qbo_id IN :q   -- 12/9: estimates first (it read all 175K lines)
                   AND (sl.line_level = 'parent' OR sl.parent_line_key IS NULL)
                   AND sl.detail_type <> 'SubTotalLineDetail'
                 ORDER BY t.qbo_id, sl.line_num""").bindparams(bindparam("q", expanding=True)), {"q": q_ids}).mappings():

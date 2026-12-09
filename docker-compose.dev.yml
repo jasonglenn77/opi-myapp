@@ -42,6 +42,15 @@ services:
       - ./backend/migrations:/app/migrations
     command: uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
     networks: [devnet]
+    # 12/9: the --reload server child sometimes dies (native crash) while the
+    # reload parent keeps the port open, so every request hangs -> nginx 504.
+    # If /api/health fails twice in a row, stop the container; restart brings it back.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=30)\" || (sleep 5; python3 -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=30)\") || kill 1"]
+      interval: 45s
+      timeout: 90s
+      start_period: 60s
 
   frontend:
     build:

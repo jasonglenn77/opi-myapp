@@ -21,6 +21,9 @@ import { openProjectDrawer } from "../utils/project-drawer.js";
 import { mountAssignmentPanel } from "./assignment-panel.js";
 import { mountBillingPanel, openEstimateOfferModal } from "./billing.js";
 import { mountPendingPlans } from "../utils/pending-plans.js";
+// 12/8 (owner review): the shared Assignment & schedule panel on the Dates, Crew and Schedules cards
+import { mountSchedulePanel, fmtD } from "../utils/schedule-panel.js";
+import { useOldView, setOldView } from "../utils/setup-overlay.js";
 import { mountHistory } from "./setup-history.js";
 import { stepCardHtml, bindStepCards } from "../utils/stepcards.js";
 import { projectLink } from "../utils/ui.js";
@@ -58,7 +61,13 @@ const ICON = {
 // live project (Setup, Ready, In progress), to edit in place.
 // 2026-12-03 (#13/#14): "Set up" = every step done, nothing to answer (waiting to
 // start or running); the job stays here until its work is done, then Closeout.
-const VIEWS = [["todo", "To do"], ["review", "Back for re-review"], ["action", "Urgent"], ["setup", "Set up"], ["all", "All active"]];
+// 12/8 (owner + Ashley): Parked = reviewed, can't be scheduled yet (revisit later);
+// Canceled = projects someone canceled, with who/when/why and Restore.
+const VIEWS = [["todo", "To do"], ["review", "Back for re-review"], ["action", "Urgent"], ["setup", "Set up"], ["all", "All active"],
+  ["parked", "Parked"], ["canceled", "Canceled"]];
+// "Fri 12/18/26"
+const dow = (s) => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "2-digit", day: "2-digit", year: "2-digit" }).replace(",", "") : "—";
+const MENU_I = "display:block;width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:7px 10px;font-size:13px;font-weight:600;color:#111827;cursor:pointer";
 const LIFE = { setup: C.warn, ready: C.info, in_progress: C.good, closing: C.warn, closed: C.quiet, on_hold: C.bad, canceled: C.quiet };
 const MANUAL = { details: "Mark checked", invoice_schedule: "Mark reviewed", crew_schedule: "Mark reviewed", expense_schedule: "Mark reviewed" };
 
@@ -83,7 +92,7 @@ export async function setupPage(routeFn) {
   const want = hashQ.get("job");
   let wantStep = hashQ.get("step");     // 12/7: a bell can open one step (e.g. crew_schedule)
   const st = { kpi: null, jobs: [], view: VIEWS.some(([k]) => k === saved.view) ? saved.view : "todo", q: "", pm: "",
-    sel: want || saved.sel || null, open: !!want, cache: {}, scope: null, meta: {} };
+    sel: want || saved.sel || null, open: !!want, cache: {}, scope: null, meta: {}, canceled: [] };
   if (want) st.view = "todo";
   const remember = () => { try { sessionStorage.setItem("opi_setup", JSON.stringify({ view: st.view, sel: st.sel })); } catch (_) {} };
 
@@ -137,7 +146,8 @@ export async function setupPage(routeFn) {
   // job; each row says in_todo) serves all four tabs, so every count shows.
   async function load(keepDetail = false) {
     try {
-      const d = await api(`/setup/queue?scope=all`);
+      const [d, cx] = await Promise.all([api(`/setup/queue?scope=all`), api("/setup/canceled").catch(() => ({ projects: [] }))]);
+      st.canceled = cx.projects || [];
       // 12/7 (owner test): a link to a job that isn't on Setup's lists (ended, in
       // Closeout) still opens it, with a note, instead of the list's first job.
       const off = st.jobs.find((j) => j.off_list);
@@ -163,9 +173,13 @@ export async function setupPage(routeFn) {
   // every row. Tab counts use the tab, PM and search filters, not the tile.
   function visible(view = st.view, useKpi = true) {
     const q = st.q.trim().toLowerCase();
+    if (view === "canceled") {
+      return st.canceled.filter((c) => !q || `${c.project_name || ""} ${c.customer || ""} ${c.reason || ""}`.toLowerCase().includes(q));
+    }
     return st.jobs.filter((j) => {
       if (useKpi && st.kpi && KPI[st.kpi] && !KPI[st.kpi][1](j)) return false;
-      if (view === "setup") { if (j.in_todo !== false || j.done !== j.total) return false; }
+      if (view === "parked") { if (!j.parked) return false; }
+      else if (view === "setup") { if (j.in_todo !== false || j.done !== j.total) return false; }
       else if (view !== "all" && j.in_todo === false) return false;
       if (view === "action" && !needsAction(j)) return false;
       if (view === "review" && !KPI.review[1](j)) return false;
@@ -207,7 +221,12 @@ export async function setupPage(routeFn) {
 
   function listHtml() {
     const rows = visible();
-    if (!rows.length) return `<div class="p-4 text-sm text-black/50">No jobs here.</div>`;
+    if (!rows.length) return `<div class="p-4 text-sm text-black/50">${st.view === "canceled" ? "No canceled projects." : st.view === "parked" ? "Nothing parked. Park a job from its More ▾ menu when you can't schedule it yet." : "No jobs here."}</div>`;
+    if (st.view === "canceled") return rows.map((c) => `<button type="button" class="su-job${c.key === st.sel ? " on" : ""}" data-key="${escapeHtml(c.key)}" aria-current="${c.key === st.sel}">
+        <div class="font-bold text-sm truncate">${escapeHtml(c.project_name)}</div>
+        <div class="text-[11.5px] text-black/50 truncate">${escapeHtml([c.canceled_at ? `canceled ${dow(c.canceled_at)}` : "canceled", c.canceled_by].filter(Boolean).join(" · "))}</div>
+        <div class="flex flex-wrap gap-1 mt-1.5">${chip("Canceled", C.quiet)}${c.reason ? chip(c.reason, C.quiet) : ""}</div>
+      </button>`).join("");
     return rows.map((j) => {
       const pct = Math.round((100 * j.done) / j.total);
       return `<button type="button" class="su-job${j.key === st.sel ? " on" : ""}" data-key="${escapeHtml(j.key)}" aria-current="${j.key === st.sel}">
@@ -219,7 +238,7 @@ export async function setupPage(routeFn) {
           <span class="text-[11px] font-bold tabular-nums text-black/55">${j.done}/${j.total}</span>
         </div>
         <div class="su-bar" aria-hidden="true"><span style="width:${pct}%"></span></div>
-        <div class="flex flex-wrap gap-1 mt-1.5">${j.off_list ? chip("Not on Setup's lists", C.warn, "Opened from a link") : ""}${j.life ? chip(j.life.label, LIFE[j.life.status] || C.quiet, j.life.why || "") : ""}${chip(j.stage === "Ready" ? "Set up" : `Next: ${j.stage}`, j.stage === "Ready" ? C.good : C.quiet)}${j.flags.map((f) => chip(f.text, C[f.tone])).join("")}</div>
+        <div class="flex flex-wrap gap-1 mt-1.5">${j.off_list ? chip("Not on Setup's lists", C.warn, "Opened from a link") : ""}${j.parked ? chip(j.parked.revisit_on ? `Parked till ${dow(j.parked.revisit_on)}` : "Parked", C.info, j.parked.note) : ""}${j.life ? chip(j.life.label, LIFE[j.life.status] || C.quiet, j.life.why || "") : ""}${chip(j.stage === "Ready" ? "Set up" : `Next: ${j.stage}`, j.stage === "Ready" ? C.good : C.quiet)}${j.flags.map((f) => chip(f.text, C[f.tone])).join("")}</div>
       </button>`;
     }).join("");
   }
@@ -304,11 +323,13 @@ export async function setupPage(routeFn) {
     if (!box) return;
     // a fresh element per job, so listeners from the last job don't pile up
     const fresh = box.cloneNode(false); box.replaceWith(fresh); box = fresh;
+    if (st.view === "canceled") { D = null; renderCanceled(box); return; }
     if (!j) {
       const label = st.kpi && KPI[st.kpi] ? KPI[st.kpi][0] : (VIEWS.find(([k]) => k === st.view) || [])[1];
       box.innerHTML = `<div class="card p-6 text-sm text-black/50">${visible().length ? "Pick a job on the left." : `No jobs ${label ? `in ${escapeHtml(label)}` : "here"} right now.`}</div>`;
       D = null; return;
     }
+    if (newViewFor(j)) { renderDetailNew(j, box); return; }
     D = { j, editor: null, billing: null };
     const intro = {
       QuickBooks: "",
@@ -331,8 +352,12 @@ export async function setupPage(routeFn) {
           ${j.project_qbo_id ? `<a class="pd-btn" href="${projectLink(j.project_qbo_id)}">Open workspace</a>` : ""}
           ${j.opportunity_id ? `<button class="pd-btn" data-act="pipeline">Open in Pipeline</button>` : `<span class="text-xs text-black/45">No pipeline row</span>`}
           ${j.project_qbo_id ? `<button class="pd-btn" data-act="history" title="Estimates, POs, Job Schedule, crew pay and invoices on one page (read-only)">Job history</button>` : ""}
+          ${j.project_qbo_id ? `<button class="pd-btn" data-act="spview" title="The Dates, Crew and Schedules cards: the new shared Assignment &amp; schedule panel, or the old editors">${useOldView() ? "Use the new view" : "Use the old view"}</button>` : ""}
+          ${moreMenuHtml(j)}
           ${j.flags.map((f) => flagChip(f, C)).join(" ")}
         </div>
+        <div data-parkbox>${parkStripHtml(j)}</div>
+        <div data-cancelbox style="display:none"></div>
         <div class="su-stages mt-3">${STAGES.map((sg) => `<div class="su-stage" data-stage="${sg}">
           <div class="flex items-center justify-between"><a href="#" class="text-[11px] uppercase tracking-wide font-bold text-black/50 hover:underline" data-jumpsec="${sg}">${sg}</a><div class="text-[11px] font-bold tabular-nums text-black/45" data-n>${stageCount(j, sg)}</div></div>
           <div class="grid gap-1 mt-1.5" data-links>${j.steps.filter((s) => s.stage === sg).map(stepLink).join("")}</div></div>`).join("")}</div>
@@ -361,6 +386,8 @@ export async function setupPage(routeFn) {
       document.querySelector(`.su-job[data-key="${CSS.escape(j.key)}"]`)?.scrollIntoView({ block: "center" });
     });
     box.querySelector("[data-act=pipeline]")?.addEventListener("click", () => openPipelineDrawer(j));
+    box.querySelector("[data-act=spview]")?.addEventListener("click", () => switchView(!useOldView()));
+    wireMore(j, box);
     const hist = box.querySelector("[data-history]");
     box.querySelector("[data-act=history]")?.addEventListener("click", () => {
       hist.hidden = !hist.hidden;
@@ -402,12 +429,459 @@ export async function setupPage(routeFn) {
     else if (next) D.cards.open(next.key, { scroll: false });
   }
 
+
+  // ── 12/8 rebuild (owner): the compact job view ─────────────────────────
+  // Default for any job in QuickBooks; "Use the old view" keeps the step cards.
+  //   header   name, actions, flags, park strip + the panel's money tiles
+  //            (Contract, Collected, Crew left to pay, Est. profit and margin)
+  //   steps    the 11 steps in three short columns with their buttons (Reviewed,
+  //            Mark reviewed, Mark checked…); a step's name opens ONE drawer under
+  //            them with that step's tools (PO, estimates, first invoice, PM and
+  //            crew availability, the date-change answers, job-detail hints)
+  //   why      what reopened which step
+  //   panel    Needs a look, Who and when, the money schedule (utils/schedule-panel.js):
+  //            the one place the PM, crew, dates and schedules are edited.
+  // Same endpoints, same derived steps: only the layout changed.
+  const newViewFor = (j) => !useOldView() && !!j.project_qbo_id && !!j.project_internal_id;
+  const STEP_GO = { pm: ["who", "Pick PMs in Who and when"], crew: ["who", "Pick crews in Who and when"], dates: ["dates:first", "Edit the dates"],
+    details: ["dates:first", "Dates & ranges"], invoice_schedule: ["tab:inv", "Open the invoices"],
+    crew_schedule: ["tab:crew", "Open crew pay"], expense_schedule: ["tab:exp", "Open the expenses"] };
+  const SU2_CSS = `
+.su2-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+@media (max-width:1100px){.su2-steps{grid-template-columns:1fr}}
+.su2-col{border:1px solid rgba(0,0,0,.14);border-radius:12px;overflow:hidden;background:#fff}
+.su2-colh{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;background:#eef2f6;border-bottom:1px solid rgba(0,0,0,.16);font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#334155}
+.su2-colh b{font-variant-numeric:tabular-nums;color:rgba(0,0,0,.5)}
+.su2-step{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 4px;border-bottom:1px solid rgba(0,0,0,.12);min-height:34px}
+.su2-step:last-child{border-bottom:0}
+.su2-step.on{background:#eff6ff;box-shadow:inset 3px 0 0 #2563eb}
+.su2-step[data-state="review"]{background:#fff5f6}
+.su2-step[data-state="review"].on{background:#eff6ff}
+.su2-lab{flex:1;min-width:0;display:flex;align-items:center;gap:7px;background:none;border:0;padding:3px 4px;border-radius:7px;cursor:pointer;text-align:left;color:#111827}
+.su2-lab:hover{background:rgba(37,99,235,.07)}
+.su2-lab svg{flex:none}
+.su2-tx{min-width:0;display:flex;flex-direction:column}
+.su2-t{font-size:12.5px;font-weight:700;line-height:1.2}
+.su2-d{font-size:11px;color:rgba(0,0,0,.52);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.su2-act{display:flex;gap:4px;flex:none;align-items:center}
+.su2-act .pd-btn{font-size:11.5px;padding:3px 8px}
+.su2-c{font-size:11px;font-weight:700;color:#475569;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:1px 7px;cursor:pointer}
+.su2-drawer{margin-top:10px;border:1px solid rgba(0,0,0,.18);border-radius:12px;background:#fbfcfd;overflow:hidden}
+.su2-drawer > .sc-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;background:#f1f5f9;border-bottom:1px solid rgba(0,0,0,.14);cursor:default}
+.su2-drawer > .sc-head b{font-size:13.5px}
+.su2-drawer > .sc-body{padding:10px 12px}
+.su2-drawer .su-cthread{padding:8px 12px;border-bottom:1px solid rgba(0,0,0,.1)}
+.su2-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.su2-why{padding:12px 14px}
+.su2-why .su-why-item{padding:6px 10px}
+#suDetail .su2-wrap{display:flex;flex-direction:column;gap:12px}
+#suDetail .su2-why{padding:10px 14px;border-left:3px solid #e11d48}
+#suDetail .su2-why-h{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:13px}
+#suDetail .su2-why-h span{font-size:11.5px}
+#suDetail .su2-why-list{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:0}
+#suDetail .su2-why-row{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;font-size:12.5px;padding:5px 0;border-top:1px solid rgba(0,0,0,.1)}
+#suDetail .su2-why-tx{flex:1 1 320px;min-width:0}
+#suDetail .su2-why-steps{display:flex;flex-wrap:wrap;gap:4px}
+#suDetail .su2-why-s{font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid #fecdd3;background:#fff1f2;color:#9f1239;cursor:pointer}
+#suDetail .su2-why-s:hover{background:#ffe4e6}
+#suDetail .su2-why-more summary{cursor:pointer;font-size:12px;color:#1d4ed8;padding:4px 0}
+#suDetail .su2-why-ask{margin-top:6px;font-size:12.5px;padding:6px 10px;border:1px dashed #fda4af;border-radius:8px;background:#fff7f8}
+`;
+  (function injectSu2() {
+    if (document.getElementById("su2-css")) return;
+    const el = document.createElement("style"); el.id = "su2-css"; el.textContent = SU2_CSS; document.head.appendChild(el);
+  })();
+
+  // 12/9: step details read "Wed 07/08/26", not 2026-07-08
+  const isoTxt = (t) => (t ? String(t).replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (x) => fmtD(x)) : t);
+  function stripRow(j, s) {
+    const p = headParts0(j, s);
+    const tip = [isoTxt(s.detail), p.hint].filter(Boolean).join(" · ");
+    return `<div class="su2-step${D && D.open === s.key ? " on" : ""}" data-step2="${s.key}" data-state="${s.state}">
+      <button type="button" class="su2-lab" data-open2="${s.key}" title="${escapeHtml(tip || s.label)}" aria-expanded="${D && D.open === s.key}">${ICON[s.state] || ICON.todo}
+        <span class="su2-tx"><span class="su2-t">${escapeHtml(s.label)}</span>${tip ? `<span class="su2-d">${escapeHtml(tip)}</span>` : ""}</span></button>
+      <span class="su2-act">${p.actions}${s.comments ? `<button type="button" class="su2-c" data-cmt2="${s.key}" title="Comments on this step">${s.comments} 💬</button>` : ""}</span></div>`;
+  }
+  const stripCols = (j) => STAGES.map((sg) => `<div class="su2-col" data-stage="${sg}">
+      <div class="su2-colh"><span>${sg}</span><b data-n>${stageCount(j, sg)}</b></div>
+      <div data-links>${j.steps.filter((x) => x.stage === sg).map((x) => stripRow(j, x)).join("")}</div></div>`).join("");
+
+  function renderDetailNew(j, box) {
+    D = { j, newView: true, open: null, editor: null, billing: null };
+    box.innerHTML = `<div class="su2-wrap">
+      <button type="button" class="su-back" data-back>← All jobs</button>
+      ${j.off_list ? `<div class="su-offlist">This job isn't on Setup's lists${j.life ? ` (status: ${escapeHtml(j.life.label)}${j.life.why ? `, ${escapeHtml(j.life.why)}` : ""})` : ""}. It opened here from a link so you can finish what the link was about.</div>` : ""}
+      <section class="card p-4" data-head>
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="text-lg font-extrabold leading-tight">${escapeHtml(j.project_name || j.title)}</div>
+            <div class="text-xs text-black/55 mt-0.5">${escapeHtml([j.title !== j.project_name ? j.title : null, j.dealer ? `Dealer: ${j.dealer}` : null, `Quote #${j.quote_number}`, j.won ? `Won ${day(j.won)}` : null, j.pipeline_status].filter(Boolean).join(" · "))}</div>
+          </div>
+          ${j.pending_n ? `<div class="text-right text-[11px] text-black/55">${j.pending_n} pending ${j.pending_n === 1 ? "estimate" : "estimates"} · ${money0(j.pending_total)}<div>not in the contract yet</div></div>` : ""}
+        </div>
+        <div class="su2-top mt-3" data-flags>
+          ${j.life ? chip(`Status: ${j.life.label}`, LIFE[j.life.status] || C.quiet, "Worked out from the job: set up, started, ended, closed out") : ""}
+          <a class="pd-btn" href="${projectLink(j.project_qbo_id)}">Open workspace</a>
+          <a class="pd-btn" href="${projectLink(j.project_qbo_id, "documents")}" data-docslink title="The job's Documents folders (POs, drawings, offers, notes) in the project workspace">📁 Documents<span data-docsn></span></a>
+          ${j.opportunity_id ? `<button class="pd-btn" data-act="pipeline">Open in Pipeline</button>` : ""}
+          <button class="pd-btn" data-act="history" title="Estimates, POs, Job Schedule, crew pay and invoices on one page (read-only)">Job history</button>
+          ${moreMenuHtml(j)}
+          <button class="pd-btn" data-act="spview" title="Go back to the step cards with the old editors">Use the old view</button>
+          ${j.flags.map((f) => flagChip(f, C)).join(" ")}
+        </div>
+        <div data-parkbox>${parkStripHtml(j)}</div>
+        <div data-cancelbox style="display:none"></div>
+        <div data-sphead><div class="text-xs text-black/45 mt-3">Loading the money…</div></div>
+        <div class="su2-steps" data-steps>${stripCols(j)}</div>
+        <div data-drawer></div>
+        <details class="su-hcmt mt-3" data-pcomments>
+          <summary><span class="su-hcmt-t">Comments <span data-pcount>${j.comments ? `(${j.comments})` : ""}</span></span><span class="su-hcmt-add">Add comment</span></summary>
+          <div class="mt-2">${projectCommentsShell(j)}</div>
+        </details>
+      </section>
+      <section class="card p-4" data-history hidden>
+        <div class="flex items-center gap-2"><h3 class="su-h flex-1">Job history</h3>
+          <button type="button" class="su-linkbtn" data-histclose>Close</button></div>
+        <div class="mt-2" data-histbody></div>
+      </section>
+      <div data-why>${whyCompact(j)}</div>
+      <div data-spmain></div>
+    </div>`;
+
+    box.querySelector("[data-back]")?.addEventListener("click", () => {
+      st.open = false;
+      root.classList.remove("su-open");
+      document.querySelector(`.su-job[data-key="${CSS.escape(j.key)}"]`)?.scrollIntoView({ block: "center" });
+    });
+    box.querySelector("[data-act=pipeline]")?.addEventListener("click", () => openPipelineDrawer(j));
+    box.querySelector("[data-act=spview]")?.addEventListener("click", () => switchView(true));
+    // 12/9 (#8): the Documents folders, with how many files are in them
+    getDocs(j).then((files) => {
+      const n = Array.isArray(files) ? files.length : Object.values(files || {}).reduce((t, v) => t + (Array.isArray(v) ? v.length : 0), 0);
+      const el = box.querySelector("[data-docsn]");
+      if (el && n) el.textContent = ` (${n})`;
+    }).catch(() => {});
+    wireMore(j, box);
+    const hist = box.querySelector("[data-history]");
+    box.querySelector("[data-act=history]")?.addEventListener("click", () => {
+      hist.hidden = !hist.hidden;
+      if (!hist.hidden) {
+        const b = hist.querySelector("[data-histbody]");
+        if (!b.dataset.loaded) { b.dataset.loaded = "1"; mountHistory(b, j.key); }
+        hist.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+    hist?.querySelector("[data-histclose]")?.addEventListener("click", () => { hist.hidden = true; });
+
+    // the panel: tiles in the header, the rest below
+    const panel = box.querySelector("[data-spmain]");
+    let moneyTimer = null;
+    mountSchedulePanel(panel, j.project_qbo_id, { parts: ["head", "needs", "who", "money"], headSlot: box.querySelector("[data-sphead]"),
+      internalId: j.project_internal_id, oldView: () => switchView(true),
+      onChange: (kind) => {
+        // not "details": the Job details drawer's editor redraws from the fresh data
+        if (kind === "assign") { onAssignChange(D?.j || j, ["pm", "crew", "dates"]); return; }
+        clearTimeout(moneyTimer); moneyTimer = setTimeout(() => reloadJob(j.key), 500);   // schedules: steps and flags follow
+      } });
+
+    D.cards = {
+      isOpen: (key) => D.open === key,
+      open: (key, { scroll = true } = {}) => openStep(key, scroll),
+      setHead: () => {},
+    };
+    box.addEventListener("click", (e) => {
+      const o = e.target.closest("[data-open2]");
+      if (o) { e.preventDefault(); D.open === o.dataset.open2 ? closeStep() : openStep(o.dataset.open2, false); return; }
+      const c2 = e.target.closest("[data-cmt2]");
+      if (c2) {
+        e.preventDefault();
+        if (D.open !== c2.dataset.cmt2) openStep(c2.dataset.cmt2, false);
+        box.querySelector(`[data-drawer] [data-cmt="${c2.dataset.cmt2}"]`)?.click();
+        return;
+      }
+      if (e.target.closest("[data-close2]")) { closeStep(); return; }
+      const g = e.target.closest("[data-go2]");
+      if (g) { panel._spJump?.(g.dataset.go2); return; }
+      const a = e.target.closest("[data-jump]");     // "Why it came back" step buttons
+      if (a) { e.preventDefault(); openStep(a.dataset.jump, true); }
+    });
+    wireMarks(j, box);
+    wireComments(j, box);
+
+    // open a step only when a link asked for it, or a crew offer waits for approval
+    const linked = wantStep && j.key === want && j.steps.some((x) => x.key === wantStep) ? wantStep : null;
+    wantStep = null;
+    if (linked) openStep(linked, true);
+    else if (j.offers_to_approve) setTimeout(() => panel._spJump?.("tab:crew"), 900);
+  }
+
+  function openStep(key, scroll) {
+    const box = document.getElementById("suDetail");
+    const j = D.j;
+    const sx = j.steps.find((x) => x.key === key);
+    if (!box || !sx) return;
+    D.open = key;
+    box.querySelectorAll("[data-step2]").forEach((r) => {
+      r.classList.toggle("on", r.dataset.step2 === key);
+      r.querySelector("[data-open2]")?.setAttribute("aria-expanded", String(r.dataset.step2 === key));
+    });
+    const dr = box.querySelector("[data-drawer]");
+    const sc = STATE[sx.state];
+    const go = STEP_GO[key];
+    dr.innerHTML = `<div class="sc open su2-drawer" data-sc="${key}">
+      <div class="sc-head"><b>${escapeHtml(sx.label)}</b>${sc ? chip(sc[0], sc[1]) : ""}
+        ${sx.detail ? `<span class="text-xs text-black/55">${escapeHtml(isoTxt(sx.detail))}</span>` : ""}
+        <span class="flex-1"></span>
+        ${go ? `<button type="button" class="pd-btn" data-go2="${go[0]}">${go[1]} ↓</button>` : ""}
+        ${cmtBtn(sx)}
+        <button type="button" class="su-linkbtn" data-close2>Close</button></div>
+      <div class="sc-body"></div></div>`;
+    const body = dr.querySelector(".sc-body");
+    (BODY2[key] || BODY[key] || (async (_j, b) => { b.innerHTML = ""; }))(j, body);
+    if (scroll) dr.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  function closeStep() {
+    const box = document.getElementById("suDetail");
+    D.open = null;
+    box.querySelector("[data-drawer]").innerHTML = "";
+    box.querySelectorAll("[data-step2]").forEach((r) => { r.classList.remove("on"); r.querySelector("[data-open2]")?.setAttribute("aria-expanded", "false"); });
+  }
+  function refreshNew(row) {
+    const box = document.getElementById("suDetail");
+    if (!box) return;
+    const steps = box.querySelector("[data-steps]");
+    if (steps) steps.innerHTML = stripCols(row);
+    wireMarks(row, box);
+    const why = box.querySelector("[data-why]");
+    if (why) why.innerHTML = whyCompact(row);
+    const pn = box.querySelector("[data-pcomments] [data-pcount]");
+    if (pn) pn.textContent = row.comments ? `(${row.comments})` : "";
+    const fl = box.querySelector("[data-flags]");
+    if (fl) {
+      fl.querySelectorAll(".inline-flex").forEach((c) => c.remove());
+      fl.insertAdjacentHTML("afterbegin", row.life ? chip(`Status: ${row.life.label}`, LIFE[row.life.status] || C.quiet) : "");
+      fl.insertAdjacentHTML("beforeend", row.flags.map((f) => flagChip(f, C)).join(" "));
+    }
+    const pb = box.querySelector("[data-parkbox]");
+    if (pb) pb.innerHTML = parkStripHtml(row);
+    // the open drawer's head follows the step's new state
+    const dh = box.querySelector("[data-drawer] .sc-head");
+    const sx = D.open && row.steps.find((x) => x.key === D.open);
+    if (dh && sx) {
+      const old = dh.querySelector(".inline-flex");
+      const sc = STATE[sx.state];
+      if (old && sc) old.outerHTML = chip(sc[0], sc[1]);
+    }
+  }
+
+  // Drawer bodies for the steps the panel edits: the tools around the editor
+  // (availability, the date-change answers, hints), not a second copy of it.
+  const BODY2 = {
+    pm: async (j, body) => {
+      body.innerHTML = `<div class="text-xs text-black/55">Click a PM in Who and when (each estimate), or use “Set PM for all” there. A PM can be set before there are dates.</div>
+        <div class="su-sub mt-2"><h4 class="font-bold text-sm">PM availability<span data-rangetitle></span></h4>
+        <div class="text-xs text-black/55 mt-0.5">Each PM's running and upcoming jobs and how many overlap these dates. Click a PM for their jobs on a timeline.</div>
+        <div data-ranges></div><div data-pms class="text-xs text-black/45 mt-2">Loading…</div></div>`;
+      mountAvail(j, body);
+    },
+    crew: async (j, body) => {
+      const diffs = j.crew_diffs || [];
+      body.innerHTML = `${diffs.length ? `<div class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 mb-2 text-xs text-amber-900"><b>Crew paid differs.</b> ${diffs.map((x) => escapeHtml(x)).join(" · ")}. Check which crew is right before sending the offer; the Job Schedule is reference only.</div>` : ""}
+        <div class="text-xs text-black/55">The crew company paid per estimate is set in Who and when (click Crew, or “Set crew for all”); who is on site (boss, leads, slots) under “Crew on site” in each package.</div>
+        <div class="su-sub mt-2"><h4 class="font-bold text-sm">Crew availability<span data-rangetitle></span></h4>
+          <div class="text-xs text-black/55 mt-0.5">${j.start ? "Pick a date range. Click a crew to see each day (each week on long jobs) and what they're booked on. This job's own bookings don't count." : ""}</div>
+          <div data-ranges></div>
+          <div data-avail class="text-xs text-black/45 mt-1.5">${j.start ? "Loading…" : "Set the dates first to see which crews are free."}</div></div>`;
+      if (j.start) mountAvail(j, body);
+    },
+    dates: async (j, body) => {
+      body.innerHTML = `<div class="text-xs text-black/55">${j.target_start ? `The quote targeted ${day(j.target_start)} to ${day(j.target_end)}${j.labor_days ? ` (${j.labor_days} labor days${j.travel_days ? `, ${j.travel_days} travel` : ""})` : ""}. ` : ""}Each package's dates are edited in Who and when (click its dates). Moving a date sends the job back here and asks why, below.</div>
+        <div data-dchanges class="mt-2"></div>`;
+      loadDateChanges(j, body.querySelector("[data-dchanges]"));
+    },
+    // 12/9 (owner #10): wire guidance, travel, days off and equipment are edited
+    // right here (the same editor as each package's "Dates, ranges & details").
+    details: async (j, body) => {
+      const intro = "Wire guidance, travel days, days off and equipment for each date range (its estimates share them). Changes save as you go; then press “Mark checked”.";
+      body.innerHTML = `<div data-part></div>
+        <div class="su-sub mt-2"><h4 class="font-bold text-sm">Hints from the PO and the estimate</h4>
+          <div data-hints class="mt-1 text-xs text-black/45">Looking for hints…</div></div>`;
+      const slot = body.querySelector("[data-part]");
+      if (!j.project_internal_id) slot.innerHTML = `<div class="text-xs text-black/50">Opens once the project is in QuickBooks.</div>`;
+      else {
+        slot.classList.add("su-embed");
+        slot._apPart = { show: ["details"], intro };     // another card's change remounts it
+        const sp = document.querySelector("#suDetail [data-spmain]")?._spData;    // what the panel already loaded
+        // a save here refreshes the panel's copy too (its Dates editor shows the same fields)
+        const onSaved = () => { onAssignChange(j, ["details"]); clearTimeout(slot._rt); slot._rt = setTimeout(() => document.querySelector("#suDetail [data-spmain]")?._spReload?.("assign"), 800); };
+        slot._apMount = (fresh) => mountAssignmentPanel(slot, j.project_internal_id, onSaved, { show: ["details"], intro, noHoldCancel: true,
+          preload: !fresh && sp && sp.bundle ? { bundle: sp.bundle, pk: sp.pk } : null });
+        slot._apMount(false);
+      }
+      loadHints(j, body.querySelector("[data-hints]"));
+    },
+    invoice_schedule: async (j, body) => { body.innerHTML = `<div class="text-xs text-black/55">The customer invoices, in the Money schedule's Invoices tab, one section per estimate: dates, amounts, a status pill (to bill, sent, partly sent, past due, paid, retainage) and, on the same row, the QuickBooks invoice that billed it. Click any date or amount to change it. Check it, then press “Mark reviewed”.</div>`; },
+    crew_schedule: async (j, body) => { body.innerHTML = `<div class="text-xs text-black/55">The crew payment schedule, in the Money schedule's Crew pay tab: set up per estimate (pay date, amount, the date the crew sends its invoice, housing, “Send offer”), then every payment by payday and crew company with what QuickBooks paid. Check it, then press “Mark reviewed”.</div>`; },
+    expense_schedule: async (j, body) => { body.innerHTML = `<div class="text-xs text-black/55">The expense schedule, in the Money schedule's Expenses tab, one section per expense type with what QuickBooks has: lodging on Hotel Engine's monthly statements; materials, propane, rentals and travel at each month-end. Click a row to change it. Check it, then press “Mark reviewed”.</div>`; },
+  };
+
+  // ── Parked / Cancel (12/8, owner + Ashley) ───────────────────────────────
+  function moreMenuHtml(j) {
+    const items = [
+      j.parked ? `<button type="button" style="${MENU_I}" data-act="unpark">Unpark: back to To do</button>`
+        : `<button type="button" style="${MENU_I}" data-act="park">Park: revisit later…</button>`,
+      j.project_qbo_id && !["canceled", "closed"].includes(j.life?.status)
+        ? `<button type="button" style="${MENU_I};color:#be123c" data-act="cancelproj">Cancel project…</button>` : "",
+    ].join("");
+    return `<span style="position:relative;display:inline-block"><button type="button" class="pd-btn" data-act="more" aria-expanded="false" aria-haspopup="true">More ▾</button>
+      <span data-moremenu role="menu" style="display:none;position:absolute;left:0;top:calc(100% + 4px);z-index:40;background:#fff;border:1px solid rgba(0,0,0,.15);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.14);padding:5px;min-width:210px">${items}</span></span>`;
+  }
+  function parkStripHtml(j) {
+    const p = j.parked;
+    if (!p) return "";
+    const when = p.revisit_on ? `comes back to To do on <b>${escapeHtml(dow(p.revisit_on))}</b>` : "no revisit date: stays here until someone unparks it";
+    return `<div class="mt-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm flex flex-wrap items-start gap-2">
+      <div class="min-w-0 flex-1"><div class="font-bold text-sky-800">Parked: revisit later</div>
+        <div class="text-black/70 mt-0.5">${escapeHtml(p.note)}</div>
+        <div class="text-xs text-black/50 mt-1">Parked by ${escapeHtml(p.by || "someone")} on ${escapeHtml(dow(p.at))} · ${when}</div></div>
+      <button type="button" class="pd-btn" data-act="unpark">Unpark</button></div>`;
+  }
+  function parkFormHtml() {
+    return `<form class="mt-3 rounded-lg border border-black/15 bg-slate-50 p-3 grid gap-2" data-parkform>
+      <div class="font-bold text-sm">Park this job: revisit later</div>
+      <div class="text-xs text-black/55">It leaves To do for the Parked tab. Nothing else changes: no dates, schedules or Cash Flow. With a revisit date it comes back to To do on that day and you get a bell; without one it stays parked until someone unparks it.</div>
+      <label class="text-xs font-bold text-black/60">Why it's parked<textarea class="input text-sm mt-1 w-full" rows="2" name="note" required placeholder="e.g. Customer hasn't given a start date; check back after their kickoff call"></textarea></label>
+      <label class="text-xs font-bold text-black/60">Revisit on (optional)<input type="date" class="input text-sm mt-1" name="revisit_on" style="max-width:190px"></label>
+      <div class="flex gap-2"><button type="submit" class="pd-btn" style="background:#4f7f61;color:#fff;border-color:#4f7f61">Park it</button><button type="button" class="pd-btn" data-act="parkcancel">Never mind</button></div>
+    </form>`;
+  }
+  function cancelFormHtml(j) {
+    return `<form class="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 grid gap-2" data-cancelform>
+      <div class="font-bold text-sm text-rose-800">Cancel ${escapeHtml(j.project_name || "this project")}?</div>
+      <div class="text-xs text-black/60">Every schedule line is marked canceled, so the project leaves Setup, Schedules and Cash Flow. It stays in QuickBooks. You can bring it back from Setup's Canceled tab.</div>
+      <label class="text-xs font-bold text-black/60">Why<input class="input text-sm mt-1 w-full" name="reason" required placeholder="e.g. Customer canceled"></label>
+      <div class="flex gap-2"><button type="submit" class="pd-btn" style="background:#be123c;color:#fff;border-color:#be123c">Cancel the project</button><button type="button" class="pd-btn" data-act="cancelkeep">Keep it</button></div>
+    </form>`;
+  }
+  function wireMore(j, box) {
+    const menu = box.querySelector("[data-moremenu]");
+    const btn = box.querySelector("[data-act=more]");
+    const parkbox = box.querySelector("[data-parkbox]");
+    const cancelbox = box.querySelector("[data-cancelbox]");
+    const closeMenu = () => { if (menu) { menu.style.display = "none"; btn?.setAttribute("aria-expanded", "false"); } };
+    btn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = menu.style.display === "none";
+      menu.style.display = open ? "block" : "none";
+      btn.setAttribute("aria-expanded", String(open));
+      if (open) {
+        const off = (ev) => { if (!menu.contains(ev.target) && ev.target !== btn) { closeMenu(); document.removeEventListener("click", off, true); } };
+        document.addEventListener("click", off, true);
+      }
+    });
+    box.querySelector("[data-head]")?.addEventListener("click", async (e) => {
+      const a = e.target.closest("[data-act]");
+      if (!a) return;
+      const act = a.dataset.act;
+      if (act === "park") {
+        closeMenu();
+        parkbox.innerHTML = parkFormHtml();
+        parkbox.querySelector("textarea")?.focus();
+      } else if (act === "parkcancel") {
+        parkbox.innerHTML = parkStripHtml(j);
+      } else if (act === "unpark") {
+        closeMenu(); a.disabled = true;
+        try { await api(`/setup/job/${encodeURIComponent(j.key)}/unpark`, { method: "POST" }); toast("Unparked: it's back on To do."); await load(); }
+        catch (err) { a.disabled = false; toast("Couldn't unpark: " + (err?.message || err)); }
+      } else if (act === "cancelproj") {
+        closeMenu();
+        cancelbox.innerHTML = cancelFormHtml(j); cancelbox.style.display = "";
+        cancelbox.querySelector("input")?.focus();
+      } else if (act === "cancelkeep") {
+        cancelbox.innerHTML = ""; cancelbox.style.display = "none";
+      }
+    });
+    box.querySelector("[data-head]")?.addEventListener("submit", async (e) => {
+      const f = e.target;
+      e.preventDefault();
+      const sub = f.querySelector("[type=submit]");
+      if (f.matches("[data-parkform]")) {
+        const note = f.note.value.trim();
+        if (!note) { f.note.focus(); return; }
+        sub.disabled = true;
+        try {
+          await api(`/setup/job/${encodeURIComponent(j.key)}/park`, { method: "POST", body: JSON.stringify({ note, revisit_on: f.revisit_on.value || null }) });
+          toast(f.revisit_on.value ? `Parked until ${dow(f.revisit_on.value)}: it's under the Parked tab.` : "Parked: it's under the Parked tab until someone unparks it.");
+          await load();
+        } catch (err) { sub.disabled = false; toast("Couldn't park: " + (err?.message || err)); }
+      } else if (f.matches("[data-cancelform]")) {
+        const reason = f.reason.value.trim();
+        if (!reason) { f.reason.focus(); return; }
+        sub.disabled = true;
+        try {
+          await api(`/projects/${encodeURIComponent(j.project_qbo_id)}/status`, { method: "POST", body: JSON.stringify({ status: "canceled", reason }) });
+          toast("Project canceled. It's under Setup's Canceled tab if it needs to come back.");
+          await load();
+        } catch (err) { sub.disabled = false; toast("Couldn't cancel: " + (err?.message || err)); }
+      }
+    });
+  }
+
+  function renderCanceled(box) {
+    const c = st.canceled.find((x) => x.key === st.sel);
+    if (!c) {
+      box.innerHTML = `<div class="card p-6 text-sm text-black/50">${st.canceled.length ? "Pick a project on the left." : "No canceled projects. A project canceled from its More ▾ menu shows here, with who canceled it and why, and can be restored."}</div>`;
+      return;
+    }
+    box.innerHTML = `
+      <button type="button" class="su-back" data-back>← All jobs</button>
+      <section class="card p-4">
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="text-lg font-extrabold leading-tight">${escapeHtml(c.project_name)}</div>
+            <div class="text-xs text-black/55 mt-0.5">${escapeHtml(c.customer || "")}</div>
+          </div>
+          ${chip("Canceled", C.quiet)}
+        </div>
+        <dl class="grid gap-1 mt-3 text-sm" style="grid-template-columns:max-content 1fr;column-gap:14px">
+          <dt class="text-black/50">Canceled by</dt><dd>${escapeHtml(c.canceled_by || "not recorded")}</dd>
+          <dt class="text-black/50">When</dt><dd>${escapeHtml(c.canceled_at ? dow(c.canceled_at) : "not recorded")}</dd>
+          <dt class="text-black/50">Why</dt><dd>${escapeHtml(c.reason || "not recorded")}</dd>
+        </dl>
+        <div class="text-xs text-black/55 mt-3">Canceled projects leave Setup, Schedules and Cash Flow but stay in QuickBooks. Restore puts every schedule line back; its status then follows its dates again.</div>
+        <div class="flex flex-wrap gap-2 mt-3">
+          <a class="pd-btn" href="${projectLink(c.project_qbo_id)}">Open workspace</a>
+          <button type="button" class="pd-btn" data-act="restore">Restore…</button>
+        </div>
+        <form data-restoreform style="display:none" class="mt-3 rounded-lg border border-black/15 bg-slate-50 p-3 grid gap-2">
+          <label class="text-xs font-bold text-black/60">Why it's coming back<input class="input text-sm mt-1 w-full" name="reason" required placeholder="e.g. Customer re-approved the work"></label>
+          <div class="flex gap-2"><button type="submit" class="pd-btn" style="background:#4f7f61;color:#fff;border-color:#4f7f61">Restore the project</button><button type="button" class="pd-btn" data-act="restorecancel">Never mind</button></div>
+        </form>
+      </section>`;
+    const form = box.querySelector("[data-restoreform]");
+    box.querySelector("[data-back]")?.addEventListener("click", () => { st.open = false; root.classList.remove("su-open"); });
+    box.querySelector("[data-act=restore]")?.addEventListener("click", () => { form.style.display = ""; form.reason.focus(); });
+    box.querySelector("[data-act=restorecancel]")?.addEventListener("click", () => { form.style.display = "none"; });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const reason = form.reason.value.trim();
+      if (!reason) { form.reason.focus(); return; }
+      const sub = form.querySelector("[type=submit]"); sub.disabled = true;
+      try {
+        await api(`/projects/${encodeURIComponent(c.project_qbo_id)}/status`, { method: "POST", body: JSON.stringify({ status: "not_started", reason }) });
+        toast("Restored. It's back on Setup's lists and in Cash Flow.");
+        await load();
+      } catch (err) { sub.disabled = false; toast("Couldn't restore: " + (err?.message || err)); }
+    });
+  }
+
   async function reloadJob(key) {
     try {
       const row = await api(`/setup/job/${encodeURIComponent(key)}`);
       const i = st.jobs.findIndex((x) => x.key === key);
       if (i >= 0) st.jobs[i] = st.jobs[i].off_list ? { ...row, off_list: true } : row;
       refreshList();
+      if (st.sel === key && D && D.j.key === key && D.newView) { D.j = row; refreshNew(row); return; }
       if (st.sel === key && D && D.j.key === key) {
         D.j = row;
         // refresh the ticks and the card heads only, so open cards keep their state
@@ -492,6 +966,40 @@ export async function setupPage(routeFn) {
       <div class="text-xs text-black/55 mt-0.5">A change after setup reopened these steps. Check each one, then press Reviewed on it.</div>
       ${items ? `<ul class="grid gap-2 mt-2">${items}</ul>` : ""}
       ${n ? `<div class="su-why-ask mt-2"><b>${n} date change${n === 1 ? "" : "s"}</b> still need${n === 1 ? "s" : ""} a reason (why it moved, change order?). <button type="button" class="su-linkbtn" data-jump="dates">Answer in Dates</button></div>` : ""}
+    </section>`;
+  }
+
+  // Compact "Why it came back" for the new job view: one line per change,
+  // the reopened steps as small links; past two changes the rest fold away.
+  function whyCompact(j) {
+    const by = new Map();
+    for (const s of j.steps || []) {
+      const rv = s.review;
+      if (!rv) continue;
+      for (const piece of String(rv.reason || "").split(" · ").map((x) => x.trim()).filter(Boolean)) {
+        if (!by.has(piece)) by.set(piece, { kind: rv.kind, at: rv.at, by: rv.by, steps: [] });
+        const g = by.get(piece);
+        if (!g.steps.some((x) => x.key === s.key)) g.steps.push(s);
+        if (rv.at && (!g.at || rv.at < g.at)) g.at = rv.at;
+      }
+    }
+    const n = j.unanswered_dates || 0;
+    if (!by.size && !n) return "";
+    const row = ([txt, g]) => {
+      const hasWho = /\(.*\)\s*$/.test(txt);
+      const md = g.at ? `${Number(String(g.at).slice(5, 7))}/${Number(String(g.at).slice(8, 10))}` : "";
+      const who = hasWho ? "" : ` <span class="text-black/50">(${escapeHtml(shortWho(g.by || "the app"))}${md ? `, ${md}` : ""})</span>`;
+      return `<li class="su2-why-row"><span class="su2-why-tx"><b>${escapeHtml(KIND_LABEL[g.kind] || "Changed")}:</b> ${escapeHtml(shortWho(txt))}${who}</span>
+        <span class="su2-why-steps">${g.steps.map((s) => `<button type="button" class="su2-why-s" data-jump="${s.key}">${escapeHtml(s.label)}</button>`).join("")}</span></li>`;
+    };
+    const all = [...by.entries()];
+    const head = all.slice(0, 2).map(row).join("");
+    const rest = all.slice(2).map(row).join("");
+    return `<section class="card su2-why" aria-label="Why it came back">
+      <div class="su2-why-h"><b>Why it came back</b><span class="text-black/50">${all.length} change${all.length === 1 ? "" : "s"} reopened steps. Check each, then press Reviewed on it.</span></div>
+      ${all.length ? `<ul class="su2-why-list">${head}</ul>` : ""}
+      ${rest ? `<details class="su2-why-more"><summary>Show ${all.length - 2} more</summary><ul class="su2-why-list">${rest}</ul></details>` : ""}
+      ${n ? `<div class="su2-why-ask"><b>${n} date change${n === 1 ? "" : "s"}</b> still need${n === 1 ? "s" : ""} a reason. <button type="button" class="su-linkbtn" data-jump="dates">Answer in Dates</button></div>` : ""}
     </section>`;
   }
 
@@ -1046,11 +1554,27 @@ export async function setupPage(routeFn) {
   // Each Assignment card shows only its part of the assignment editor (the same
   // editor as the project workspace), and each Schedules card only its part of
   // the Billing panel.
+  // 12/8: switch the Dates, Crew and Schedules cards between the new panel and the old editors
+  function switchView(old) {
+    // keep the cards that were open (the redraw would otherwise only open the next step to do)
+    const box = document.getElementById("suDetail");
+    const was = [...(box?.querySelectorAll(".sc.open[data-sc]") || [])].map((c) => c.dataset.sc);
+    const y = window.scrollY;
+    setOldView(old); renderDetail();
+    was.forEach((k) => { if (D?.cards && !D.cards.isOpen(k)) D.cards.open(k, { scroll: false }); });
+    window.scrollTo(0, y);
+  }
   function mountPart(j, slot, show, intro) {
     if (!slot) return;
     if (!j.project_internal_id) { slot.innerHTML = `<div class="text-xs text-black/50">Opens once the project is in QuickBooks.</div>`; return; }
+    if (slot._apMount) { slot._apMount(true); return; }   // the new view's Job details drawer: its own editor, fresh data
     slot.classList.add("su-embed");
     slot._apPart = { show, intro };     // so another card's change can remount it (#18)
+    if (!useOldView() && j.project_qbo_id && (show.includes("dates") || show.includes("crew"))) {
+      mountSchedulePanel(slot, j.project_qbo_id, { parts: ["who"], internalId: j.project_internal_id, oldView: () => switchView(true),
+        onChange: (kind) => { if (kind === "assign") onAssignChange(j, show); } });
+      return;
+    }
     mountAssignmentPanel(slot, j.project_internal_id, () => onAssignChange(j, show), { show, intro });
   }
   function onAssignChange(j, from = []) {
@@ -1064,8 +1588,11 @@ export async function setupPage(routeFn) {
       // on the server, so it goes first and the job row below already counts it.
       const dc = document.querySelector('#suDetail .sc[data-sc="dates"] [data-dchanges]');
       if (dc) await loadDateChanges(D?.j || j, dc);
+      else if (D?.newView && j.project_qbo_id) await api(`/setup/job/${encodeURIComponent(j.key)}/dates`).catch(() => null);
       await reloadJob(j.key);
       const fresh = D?.j;
+      // 12/8 new view: a date change to answer opens the Dates step (its why form)
+      if (D?.newView && fresh && (fresh.unanswered_dates || 0) > (before?.unanswered_dates || 0) && D.open !== "dates") D.cards.open("dates");
       // 2026-11-19 (owner): the PM and crew availability follow every change
       // (a PM just picked shows this job in their list straight away).
       if (fresh) {
@@ -1168,7 +1695,8 @@ export async function setupPage(routeFn) {
       <div data-pcp-slot></div>
       <div data-dchanges class="mt-2"></div>`;
     if (j.project_qbo_id) loadDateChanges(j, body.querySelector("[data-dchanges]"));
-    if (j.project_qbo_id) mountPendingPlans(body.querySelector("[data-pcp-slot]"), j.project_qbo_id, { mode: "dates", openOffer: openEstimateOfferModal });
+    // the new panel shows the pending change orders in its Who and when table
+    if (j.project_qbo_id && useOldView()) mountPendingPlans(body.querySelector("[data-pcp-slot]"), j.project_qbo_id, { mode: "dates", openOffer: openEstimateOfferModal });
     mountPart(j, body.querySelector("[data-part]"), ["dates"], "Each package has its own dates; a change order with its own dates gets its own package. Overage days are only for running past the scheduled end without a change order. Changes save, with why they moved.");
   }
   async function bodyDetails(j, body) {
@@ -1187,6 +1715,11 @@ export async function setupPage(routeFn) {
     const slot = body.querySelector("[data-billing-slot]");
     if (!j.project_qbo_id || !j.start) { slot.innerHTML = `<div class="text-xs text-black/50">${j.project_qbo_id ? "Set the start and end dates first. The schedules are built from them." : "Opens once the project is in QuickBooks and has dates."}</div>`; return; }
     slot.classList.add("su-embed");
+    if (!useOldView()) {
+      mountSchedulePanel(slot, j.project_qbo_id, { parts: only === "invoice" ? ["needs", "money"] : ["money"], tab: { invoice: "inv", crew: "crew", expense: "exp" }[only],
+        internalId: j.project_internal_id, oldView: () => switchView(true) });
+      return;
+    }
     mountBillingPanel(slot, j.project_qbo_id, { only });
   }
 
@@ -1365,7 +1898,9 @@ export async function setupPage(routeFn) {
         tr.setAttribute("aria-expanded", "true"); tr.lastElementChild.textContent = "▾";
         drill.querySelector("[data-offer-crew]")?.addEventListener("click", () => {
           const sel = document.querySelector('#suDetail .sc[data-sc="crew"] [data-pk-crewall]');
-          if (sel) { sel.value = String(c.id); sel.closest(".ap-proj")?.querySelector("[data-pk-crewall-go]")?.click(); }
+          if (sel) { sel.value = String(c.id); sel.closest(".ap-proj")?.querySelector("[data-pk-crewall-go]")?.click(); return; }
+          const ps = document.querySelector("#suDetail [data-sp-crewall]");   // 12/8 new view: the panel's "Set crew for all"
+          if (ps && [...ps.options].some((o) => o.value === String(c.id))) { ps.value = String(c.id); ps.closest(".sp-bar")?.querySelector("[data-sp-crewall-go]")?.click(); }
         });
       };
       tr.addEventListener("click", (ev) => { if (!ev.target.closest("a")) toggle(); });
@@ -1376,7 +1911,7 @@ export async function setupPage(routeFn) {
     const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const byProj = {};
     for (const b of c.bookings || []) (byProj[b.project || "—"] ||= { entity_id: b.entity_id, rows: [] }).rows.push(b);
-    const canOffer = !!document.querySelector('#suDetail .sc[data-sc="crew"] [data-pk-crewall]');
+    const canOffer = !!document.querySelector('#suDetail .sc[data-sc="crew"] [data-pk-crewall]') || !!document.querySelector("#suDetail [data-sp-crewall]");
     // long jobs (over ~3 months): one box per week = the fewest crews free on a weekday that week
     const weeks = [];
     if (st.availWeekly) {

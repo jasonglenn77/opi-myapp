@@ -36,6 +36,8 @@ services:
       S3_SHARED_READONLY: "1"   # deleting a document never deletes the file prod uses
     expose: ["8000"]
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+    volumes:
+      - sandbox_photo_cache:/tmp/cpx_img   # 12/9: portal thumbnails survive a deploy
     depends_on:
       mysql:
         condition: service_healthy
@@ -65,3 +67,4 @@ volumes:
   sandbox_mysql:
   sandbox_caddy_data:
   sandbox_caddy_config:
+  sandbox_photo_cache:

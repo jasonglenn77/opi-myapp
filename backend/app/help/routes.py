@@ -79,6 +79,9 @@ NOTIFICATION_KINDS = [
     ("schedule.overdue", "Invoices or crew pay overdue"),
     ("pm.daily", "Crew Daily Update reminders: due 7 PM, missed at 9 PM, yesterday's misses at 7 AM (my jobs; every job if alerts for every project is on)"),
     ("closeout.ready", "Jobs ready to close out"),
+    ("jobcost.alert", "Job cost alerts: a cost category at 90% or over its estimate, crew pay scheduled over the estimate, a job's margin when it ends and when it's ready to sign off (my jobs; every job for execs)"),
+    ("jobcost.exec", "Execs: every job's cost alerts, not only mine, plus the daily summary"),
+    ("jobcost.daily", "Execs: daily job cost summary (needs the switch above)"),
 ]
 
 
@@ -593,7 +596,7 @@ def get_prefs(user=Depends(get_current_user)):
                             {"u": user["id"]}).all()
     saved = {r[0]: (bool(r[1]), bool(r[2])) for r in rows}
     triager = user["id"] in feedback_triagers()
-    dflt = lambda k: (False, False) if k == "watch.all_projects" else ((triager, triager) if k == "feedback.new" else (True, True))   # opt-in
+    dflt = lambda k: (False, False) if k in ("watch.all_projects", "jobcost.exec") else ((triager, triager) if k == "feedback.new" else (True, True))   # opt-in
     return {"email_configured": mailer.is_configured(),
             "kinds": [{"kind": k, "label": lbl, "in_app": saved.get(k, dflt(k))[0],
                        "email": saved.get(k, dflt(k))[1]} for k, lbl in NOTIFICATION_KINDS]}

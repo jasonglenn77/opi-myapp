@@ -60,6 +60,44 @@ function frame(inner, d) {
   </div>`;
 }
 
+// 12/9 (owner): the website's Customer Login lands here. With no session, the
+// customer types their email and gets a sign-in link (POST /request-link; the
+// answer is the same whether or not the email is on file).
+function signIn(note = "") {
+  const r = root();
+  r.innerHTML = frame(`<div class="card cpx-c cpx-msg cpx-signin">
+      <h1>Your projects with OnPoint Installers</h1>
+      <p>Sign in to see your projects: status and dates, invoices, documents and change orders.</p>
+      ${note ? `<p class="cpx-si-note bad" role="alert">${esc(note)}</p>` : ""}
+      <form id="cpxSi" novalidate>
+        <label for="cpxSiEmail">Your email</label>
+        <div class="cpx-si-row"><input id="cpxSiEmail" type="email" autocomplete="email" inputmode="email" required placeholder="you@company.com">
+          <button type="submit">Email me a sign-in link</button></div>
+      </form>
+      <p class="cpx-si-help">Use the email OnPoint Installers has for you. Already have a link from us? Open it and you're in. Questions? Ask your project manager or email mason@onpointinstallers.com.</p>
+    </div>`);
+  const f = r.querySelector("#cpxSi"), inp = r.querySelector("#cpxSiEmail");
+  inp.focus();
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = inp.value.trim();
+    const btn = f.querySelector("button");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { inp.setAttribute("aria-invalid", "true"); inp.focus(); return; }
+    btn.disabled = true; btn.textContent = "Sending…";
+    try {
+      const d = await capi("/request-link", { method: "POST", body: JSON.stringify({ email }) });
+      const card = r.querySelector(".cpx-signin");
+      card.innerHTML = d.emailed
+        ? `<h1>Check your email</h1><p>If ${esc(email)} has access to the portal, a sign-in link is on its way. It works for one hour. Nothing there in a few minutes? Check your spam folder, or ask your project manager.</p><p class="cpx-si-help"><a href="#/client" id="cpxSiAgain">Use a different email</a></p>`
+        : `<h1>Request sent</h1><p>Thanks. The OnPoint Installers office has your request and will send your sign-in link to ${esc(email)}. If you need it sooner, ask your project manager or email mason@onpointinstallers.com.</p><p class="cpx-si-help"><a href="#/client" id="cpxSiAgain">Use a different email</a></p>`;
+      card.querySelector("#cpxSiAgain")?.addEventListener("click", (ev) => { ev.preventDefault(); signIn(); });
+    } catch (err) {
+      btn.disabled = false; btn.textContent = "Email me a sign-in link";
+      signIn(err.message);
+    }
+  });
+}
+
 function message(title, text, tone2 = "") {
   root().innerHTML = frame(`<div class="card cpx-c cpx-msg ${tone2}"><h1>${esc(title)}</h1><p>${esc(text)}</p></div>`);
 }
@@ -87,11 +125,27 @@ export async function clientPage() {
       sessionStorage.removeItem(PKEY);   // a real link always wins over a staff preview
       D = null;
     } catch (e) {
-      message("This link doesn't work", e.message);
+      signIn(e.message);
       return;
     }
     hash = hash.replace(/([?&])k=[^&]*&?/, "$1").replace(/[?&]$/, "");
     history.replaceState(null, "", location.pathname + hash);
+  }
+  // 12/9: a sign-in link from the email (or passed on by the office): #/client?s=<token>
+  const sl = (hash.match(/[?&]s=([^&]+)/) || [])[1];
+  if (sl) {
+    if (!r.querySelector("#cpx")) r.innerHTML = frame(`<div class="cpx-loading">Signing you in…</div>`);
+    hash = hash.replace(/([?&])s=[^&]*&?/, "$1").replace(/[?&]$/, "");
+    history.replaceState(null, "", location.pathname + hash);
+    try {
+      const s2 = await capi("/login-link", { method: "POST", body: JSON.stringify({ token: decodeURIComponent(sl) }) });
+      localStorage.setItem(KEY, s2.session);
+      sessionStorage.removeItem(PKEY);
+      D = null;
+    } catch (e) {
+      signIn(e.message);
+      return;
+    }
   }
   // #/client?p=<id>: the same as #/client/project/<id>
   const p = (hash.match(/[?&]p=([^&]+)/) || [])[1];
@@ -101,7 +155,7 @@ export async function clientPage() {
     history.replaceState(null, "", location.pathname + hash);
   }
   if (!ctoken()) {
-    message("Your projects with OnPoint Installers", "Open the private link OnPoint Installers sent you by email to see your projects: status and dates, invoices, documents and change orders. Lost it, or it stopped working? Ask your project manager or email mason@onpointinstallers.com for a new one.");
+    signIn();
     return;
   }
 

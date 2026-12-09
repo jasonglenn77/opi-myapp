@@ -34,6 +34,7 @@ from app.db import engine
 from . import estimate as EST
 from . import reviews as RV
 from . import first_invoices as FI
+from . import parked as PK
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
 CAP = "page.assignment"
@@ -643,6 +644,8 @@ def queue(include_all: bool = False, scope: str = "todo", user=Depends(require_c
             "SELECT DISTINCT entity_id FROM work_offers WHERE status = 'crew_accepted'")).all()]
         opps, d = _gather(conn, extra_eids=sorted(set((extra or []) + reviewed + to_approve)))
     rows = [_row(o, d, today) for o in opps]
+    with engine.connect() as conn:      # 12/8: parked jobs leave To do (setup/parked.py)
+        PK.apply(conn, rows)
     if scope == "all":
         # 2026-12-03 (feedback #14): All active is a superset of To do, so one
         # load serves every tab (each row says whether it's in To do: in_todo)
@@ -655,6 +658,45 @@ def queue(include_all: bool = False, scope: str = "todo", user=Depends(require_c
     return {"today": str(today), "scope": scope, "jobs": rows,
             "steps": [{"key": k, "stage": s, "label": l} for k, s, l, _ in STEPS],
             "reasons": RV.REASONS, "note_reasons": NOTE_REASONS}
+
+
+class ParkIn(BaseModel):
+    note: str
+    revisit_on: Optional[str] = None
+
+
+@router.post("/job/{key}/park")
+def park_job(key: str, req: ParkIn, user=Depends(require_capability(CAP))):
+    """12/8 (Ashley): park a job she has reviewed but can't schedule yet. It leaves
+    To do for the Parked tab; on the optional revisit date it comes back by itself.
+    Changes no dates, schedules or Cash Flow."""
+    with engine.connect() as conn:
+        o, d = _one(conn, key)
+        row = _row(o, d, date.today())
+    try:
+        with engine.begin() as conn:
+            PK.park(conn, row, req.note, req.revisit_on, user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
+
+
+@router.post("/job/{key}/unpark")
+def unpark_job(key: str, user=Depends(require_capability(CAP))):
+    with engine.connect() as conn:
+        o, d = _one(conn, key)
+        row = _row(o, d, date.today())
+    with engine.begin() as conn:
+        n = PK.unpark(conn, row, user)
+    return {"ok": True, "ended": n}
+
+
+@router.get("/canceled")
+def canceled_projects(user=Depends(require_capability(CAP))):
+    """12/8 (owner): canceled projects drop off Setup's lists; the Canceled tab
+    lists them (who, when, why) so they can be found and restored."""
+    with engine.connect() as conn:
+        return {"projects": PK.canceled(conn)}
 
 
 def _one(conn, key):
@@ -678,7 +720,7 @@ def _one(conn, key):
 def job(key: str, user=Depends(require_capability(CAP))):
     with engine.connect() as conn:
         o, d = _one(conn, key)
-        return _row(o, d, date.today())
+        return PK.apply(conn, [_row(o, d, date.today())])[0]
 
 
 @router.get("/job/{key}/estimates")
@@ -1195,7 +1237,7 @@ def estimate_layout(qbo_id: str, user=Depends(require_capability(CAP))):
             raise HTTPException(status_code=404, detail="Estimate not found")
         rows = conn.execute(text("""
             SELECT line_num, line_key, parent_line_key, line_level, detail_type, description, group_item_name,
-                   item_name, qty, unit_price, amount
+                   item_name, qty, unit_price, amount, cost_amount
             FROM qbo_sales_transaction_lines WHERE transaction_id = :t
             ORDER BY line_num IS NULL, line_num, id"""), {"t": t["id"]}).mappings().all()
     try:
@@ -1208,6 +1250,19 @@ def estimate_layout(qbo_id: str, user=Depends(require_capability(CAP))):
         if r["line_level"] == "child":
             kids.setdefault(str(r["parent_line_key"]), []).append(r)
     out, subtotal = [], None
+    # Our cost per line (QuickBooks line cost = what OPI expects to pay, e.g. the
+    # crew offer) next to the customer price. Ashley feedback #41, 2026-12-08.
+    cost_total, priced_with_cost, priced_total = 0.0, 0.0, 0.0
+
+    def _cost(r):
+        nonlocal cost_total, priced_with_cost, priced_total
+        c = num(r["cost_amount"])
+        a = num(r["amount"]) or 0
+        priced_total += a
+        if c is not None:
+            cost_total += c
+            priced_with_cost += a
+        return c
     for r in rows:
         if r["line_level"] == "child":
             continue
@@ -1216,17 +1271,19 @@ def estimate_layout(qbo_id: str, user=Depends(require_capability(CAP))):
             subtotal = num(r["amount"])
             continue
         if dt == "GroupLineDetail":
+            lines = [{"item": k["item_name"], "description": k["description"], "qty": num(k["qty"]),
+                      "rate": num(k["unit_price"]), "amount": num(k["amount"]) or 0, "cost": _cost(k)}
+                     for k in kids.get(str(r["line_key"]), [])]
+            kc = [l["cost"] for l in lines if l["cost"] is not None]
             out.append({"kind": "group", "name": r["group_item_name"] or "Section", "description": r["description"],
                         "qty": num(r["qty"]), "amount": num(r["amount"]) or 0,
-                        "lines": [{"item": k["item_name"], "description": k["description"], "qty": num(k["qty"]),
-                                   "rate": num(k["unit_price"]), "amount": num(k["amount"]) or 0}
-                                  for k in kids.get(str(r["line_key"]), [])]})
+                        "cost": round(sum(kc), 2) if kc else None, "lines": lines})
         elif dt == "DescriptionOnly":
             if (r["description"] or "").strip():
                 out.append({"kind": "note", "description": r["description"]})
         else:
             out.append({"kind": "line", "item": r["item_name"], "description": r["description"], "qty": num(r["qty"]),
-                        "rate": num(r["unit_price"]), "amount": num(r["amount"]) or 0})
+                        "rate": num(r["unit_price"]), "amount": num(r["amount"]) or 0, "cost": _cost(r)})
     tax = (raw.get("TxnTaxDetail") or {}).get("TotalTax")
     return {
         "qbo_id": t["qbo_id"], "doc": t["doc_number"], "project": t["project"], "project_qbo_id": t["customer_qbo_id"],
@@ -1236,6 +1293,12 @@ def estimate_layout(qbo_id: str, user=Depends(require_capability(CAP))):
                                                           if "po" in str(f.get("Name") or "").lower() and f.get("StringValue")), None),
         "memo": (raw.get("CustomerMemo") or {}).get("value"), "subtotal": subtotal, "tax": num(tax) if tax else None,
         "sections": out,
+        # Cost only counts lines that carry a QuickBooks cost; "cost_coverage"
+        # is the share of the price those lines make up, so a partial cost
+        # never reads as a fat profit.
+        "cost_total": round(cost_total, 2) if priced_with_cost or cost_total else None,
+        "est_profit": round(priced_with_cost - cost_total, 2) if priced_with_cost else None,
+        "cost_coverage": round(priced_with_cost / priced_total, 4) if priced_total else None,
     }
 
 

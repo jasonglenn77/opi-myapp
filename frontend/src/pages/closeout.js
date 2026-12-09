@@ -7,8 +7,10 @@
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
-import { openProjectDrawer } from "../utils/project-drawer.js";
-import { chip, C, day, money0, money2, projectLink } from "../utils/ui.js";
+import "../utils/project-drawer.js";          // the right-side panel styles (.pd-backdrop, .pd-panel, …)
+import { openSetupOverlay } from "../utils/setup-overlay.js";
+import { chip, C, day, money0, money2 } from "../utils/ui.js";
+import { mountPmDocuments } from "./pm.js";
 import { openDocViewer, DOC_ICON } from "../utils/doc-viewer.js";
 import { stepCardHtml, bindStepCards, STATE_ICON } from "../utils/stepcards.js";
 import { modal, closeModal, toast } from "../utils/help.js";
@@ -22,18 +24,39 @@ const VIEWS = [...TABS, ...Object.entries(TILES)];
 const GROUPS = ["Job", "Money in", "Money out", "Review"];
 // Money steps a reviewer can close even when the money is short (books closed), or note as not ready.
 const REVIEW_STEPS = ["final_invoice", "paid", "retainage", "crew_paid", "expenses"];
-// Where to go to fix each step.
+// Where to go to fix each step. 12/9 (owner): nothing links to All Projects (being
+// retired): "@docs" opens the job's documents and "@sched" the Assignment &
+// schedule overlay, both over this page; {id} is the job's QuickBooks project id.
 const FIX = {
-  marked_complete: ["Open project", "workspace"], completion_form: ["Documents", "documents"], change_orders: ["Change orders", "changeorders"],
-  final_invoice: ["Billing", "billing"], paid: ["Billing", "billing"], retainage: ["Billing", "billing"],
-  crew_paid: ["Contractor Payments", "#/crew-payments"], expenses: ["Financials", "financials"], signoff: ["Running Jobs", "#/running"],
+  marked_complete: ["Projects Dashboard", "#/pm/project/{id}"], completion_form: ["Documents", "@docs"], change_orders: ["Change orders", "#/change-orders"],
+  final_invoice: ["Assignment & schedule", "@sched"], paid: ["Assignment & schedule", "@sched"], retainage: ["Assignment & schedule", "@sched"],
+  crew_paid: ["Contractor Payments", "#/crew-payments?job={id}"], expenses: ["Margins & job cost", "#/financials?tab=margins&job={id}"], signoff: ["Projects Dashboard", "#/pm/project/{id}"],
 };
+
+// The job's documents folders in a right-side panel over the page (12/9): the
+// same folders view as the Projects Dashboard's Documents tab.
+export function openDocsOverlay(entityId, name) {
+  const wrap = document.createElement("div");
+  wrap.className = "pd-backdrop";
+  wrap.innerHTML = `<div class="pd-panel" role="dialog" aria-modal="true" aria-label="Documents" style="width:min(980px,96vw)">
+      <div class="pd-head"><div class="pd-title"><div class="pd-name">${esc(name || "Project")}</div><div class="pd-sub">Documents: the job's folders. Open a file to view it, or drop files on a folder to upload.</div></div>
+        <button type="button" class="pd-x" data-x aria-label="Close">×</button></div>
+      <div class="pd-body"><section class="card" data-docs></section></div></div>`;
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape" && !document.querySelector(".dv-backdrop")) close(); };
+  document.addEventListener("keydown", onKey);
+  wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]")) close(); });
+  wrap.querySelector("[data-x]").focus();
+  mountPmDocuments(wrap.querySelector("[data-docs]"), entityId);
+}
 
 export async function closeoutPage(routeFn) {
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem("opi_closeout") || "{}"); } catch (_) {}
   const isPhone = () => window.matchMedia("(max-width: 1023px)").matches;
-  const st = { jobs: [], closedJobs: null, view: VIEWS.some(([k]) => k === saved.view) ? saved.view : "all", q: "", pm: "", sel: saved.sel || null, open: false, meta: {} };
+  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("job");   // 12/8: links from cost alerts / Margins
+  const st = { jobs: [], closedJobs: null, view: want ? "all" : VIEWS.some(([k]) => k === saved.view) ? saved.view : "all", q: "", pm: "", sel: want || saved.sel || null, open: !!want, meta: {} };
   const remember = () => { try { sessionStorage.setItem("opi_closeout", JSON.stringify({ view: st.view, sel: st.sel })); } catch (_) {} };
 
   setShell({
@@ -165,8 +188,9 @@ export async function closeoutPage(routeFn) {
   function fixLink(j, key) {
     const f = FIX[key];
     if (!f) return "";
-    const href = f[1].startsWith("#") ? f[1] : projectLink(j.entity_id, f[1] === "workspace" ? null : f[1]);
-    return `<a class="pd-btn" href="${href}">${f[0]}</a>`;
+    if (f[1] === "@docs") return `<button type="button" class="pd-btn" data-act="docs">${f[0]}</button>`;
+    if (f[1] === "@sched") return `<button type="button" class="pd-btn" data-act="sched">${esc(f[0])}</button>`;
+    return `<a class="pd-btn" href="${f[1].replace("{id}", encodeURIComponent(j.entity_id))}">${esc(f[0])}</a>`;
   }
 
   // ── Detail: the job at a glance, then one step card per step ────────────
@@ -219,13 +243,15 @@ export async function closeoutPage(routeFn) {
             <div class="text-lg font-extrabold leading-tight">${esc(j.name)}</div>
             <div class="text-xs text-black/55 mt-0.5">${esc([j.dealer ? `Dealer: ${j.dealer}` : null, (j.pms || []).length ? `PM: ${j.pms.join(", ")}` : null, `${day(j.start)} to ${day(j.end)}`, j.days_since_end != null && j.days_since_end >= 0 ? `ended ${j.days_since_end} days ago` : null].filter(Boolean).join(" · "))}</div>
           </div>
-          <div class="text-right"><div class="text-[10px] uppercase tracking-wide font-bold text-black/45">Margin so far</div>
-            <div class="font-extrabold tabular-nums ${j.margin_pct != null && j.margin_pct < 0 ? "text-rose-700" : ""}">${j.margin_pct != null ? `${j.margin_pct.toFixed(1)}%` : "—"}</div>
-            ${j.profit != null ? `<div class="text-[11px] text-black/50">${money0(j.profit)} profit</div>` : ""}</div>
+          <div class="text-right"><div class="text-[10px] uppercase tracking-wide font-bold text-black/45">${j.closed ? "Final margin" : "Margin (preliminary)"}</div>
+            <div class="font-extrabold tabular-nums ${j.final_margin_pct != null && j.final_margin_pct < 0 ? "text-rose-700" : ""}">${j.final_margin_pct != null ? `${j.final_margin_pct.toFixed(1)}%` : "—"}</div>
+            ${j.est_margin_pct != null ? `<div class="text-[11px] text-black/50">vs ${j.est_margin_pct.toFixed(1)}% estimated${j.gap_pts != null ? ` · <b class="${j.gap_pts < 0 ? "text-rose-700" : "text-emerald-700"}">${j.gap_pts > 0 ? "+" : ""}${j.gap_pts.toFixed(1)} pts</b>` : ""}</div>` : ""}</div>
         </div>
         <div class="flex flex-wrap gap-2 mt-3">
-          <button type="button" class="pd-btn" data-act="drawer">Quick view</button>
-          <a class="pd-btn" href="${projectLink(j.entity_id)}">Open project workspace</a>
+          <button type="button" class="pd-btn" data-act="docs" title="The job's documents folders, over this page">📁 Documents</button>
+          <button type="button" class="pd-btn" data-act="sched" title="Crew, dates, invoice and crew pay schedules: the same editors as Project Setup">Assignment &amp; schedule</button>
+          <a class="pd-btn" href="#/setup?job=${encodeURIComponent(j.entity_id)}">Open in Project Setup</a>
+          <a class="pd-btn" href="#/pm/project/${encodeURIComponent(j.entity_id)}">Open in Projects Dashboard</a>
           <span data-flags class="contents">${j.flags.map((f) => chip(f.text, C[f.tone], f.title || "")).join(" ")}</span>
         </div>
         <div class="co-money mt-3" data-money>${moneyTiles(j.money)}</div>
@@ -238,6 +264,11 @@ export async function closeoutPage(routeFn) {
           <div class="grid gap-1 mt-1.5" data-links>${j.steps.filter((s) => s.group === g).map(stepLink).join("")}</div></div>`).join("")}</div>
         <div class="text-[11px] text-black/45 mt-2">Click a step to open it below.</div>
       </section>
+      <section class="card p-4 su-sec" data-folders>
+        <div class="flex items-center gap-2"><div class="su-h flex-1">Job folders</div><button type="button" class="pd-btn" data-act="docs">Open Documents</button></div>
+        <div class="text-xs text-black/55 mt-1">The job's document folders (from Drive): open one to check the paperwork without leaving.</div>
+        <div class="grid gap-1 mt-2" data-folders-body><span class="text-xs text-black/40">Loading…</span></div>
+      </section>
       <section class="card p-4 su-sec" data-planned>
         <div class="su-h">Still planned</div>
         <div class="text-xs text-black/55 mt-1" data-planned-note>What the job's schedules still plan to bill or pay.</div>
@@ -249,8 +280,11 @@ export async function closeoutPage(routeFn) {
       </section>`).join("")}`;
 
     box.querySelector("[data-back]").addEventListener("click", () => { st.open = false; root.classList.remove("su-open"); });
-    box.querySelector('[data-act="drawer"]').addEventListener("click", () =>
-      openProjectDrawer({ entityId: j.entity_id, name: j.name, onChange: () => reload(j.entity_id), backLabel: "Project Closeout", backHash: "#/closeout" }));
+    box.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      if (b.dataset.act === "docs") openDocsOverlay(j.entity_id, j.name);
+      else if (b.dataset.act === "sched") openSetupOverlay({ qboId: j.entity_id, name: j.name, onClose: (changed) => { if (changed) reload(j.entity_id); } });
+    });
     D.cards = bindStepCards(box, { onOpen: async (key, body) => { const d = await getDetail(j.entity_id); if (BODY[key]) BODY[key](j, d, body); else body.innerHTML = ""; } });
     box.addEventListener("click", async (e) => {
       const a = e.target.closest("[data-jump]");
@@ -259,8 +293,27 @@ export async function closeoutPage(routeFn) {
       if (!b) return;
       const step = b.dataset.step;
       const status = b.dataset.mark || null;
-      let note = null, closeAll = false;
-      if (status) {
+      let note = null, closeAll = false, reason = null;
+      // 12/8 (owner): a final margin 5+ points off the estimate is signed off
+      // from the Margin step's reason form (the header button opens it)
+      if (step === "margin" && status === "done" && j.needs_reason && !b.hasAttribute("data-withreason")) {
+        await D.cards.open("margin");
+        setTimeout(() => box.querySelector("[data-reasonform]")?.scrollIntoView({ behavior: "smooth", block: "center" }), 250);
+        return;
+      }
+      if (status && b.hasAttribute("data-withreason")) {
+        const f = box.querySelector("[data-reasonform]"), msg = f.querySelector("[data-rmsg]");
+        reason = f.querySelector("input[name=coReason]:checked")?.value || null;
+        note = f.querySelector("[data-rnote]").value.trim();
+        if (!reason) { msg.textContent = "Pick the main reason."; return; }
+        if (reason === "other" && !note) { msg.textContent = "Say what happened in the note."; return; }
+        const others = j.steps.filter((x) => x.state === "todo" && x.key !== "margin");
+        if (others.length) {
+          if (!confirm(`${others.length} step${others.length === 1 ? " is" : "s are"} still open:\n• ${others.map((x) => x.label).join("\n• ")}\n\nClose this job out anyway? ${others.length === 1 ? "It" : "They"} will be marked Reviewed with your note.`)) return;
+          if (!note) { msg.textContent = "Add a note: why is this job being closed with steps open?"; return; }
+          closeAll = true;
+        }
+      } else if (status) {
         const others = j.steps.filter((x) => x.state === "todo" && x.key !== "margin");
         if (step === "margin" && others.length) {
           if (!confirm(`${others.length} step${others.length === 1 ? " is" : "s are"} still open:\n• ${others.map((x) => x.label).join("\n• ")}\n\nClose this job out anyway? ${others.length === 1 ? "It" : "They"} will be marked Reviewed with your note.`)) return;
@@ -277,7 +330,7 @@ export async function closeoutPage(routeFn) {
       }
       b.disabled = true;
       try {
-        const row = await api(`/closeout/job/${encodeURIComponent(j.entity_id)}/step/${step}`, { method: "POST", body: JSON.stringify({ status, note, close_all: closeAll }) });
+        const row = await api(`/closeout/job/${encodeURIComponent(j.entity_id)}/step/${step}`, { method: "POST", body: JSON.stringify({ status, note, close_all: closeAll, reason }) });
         Object.assign(j, row);
         if (row.closed && st.view !== "closed") {
           st.jobs = st.jobs.filter((x) => x.entity_id !== j.entity_id);
@@ -296,6 +349,9 @@ export async function closeoutPage(routeFn) {
     if (next) D.cards.open(next.key, { scroll: false });
     loadForecast(j, box.querySelector("[data-fc]"));
     loadPlanned(j, box.querySelector("[data-planned-body]"));
+    getDetail(j.entity_id).then((d) => folderBody(d.folders, box.querySelector("[data-folders-body]"))).catch(() => {
+      const el = box.querySelector("[data-folders-body]"); if (el) el.textContent = "Couldn't load the folders.";
+    });
   }
 
   // ── Still planned (2026-11-22): the schedules' leftover plans, by kind, with
@@ -475,7 +531,7 @@ export async function closeoutPage(routeFn) {
     marked_complete(j, d, body) {
       const x = d.marked_complete || {};
       body.innerHTML = err(x) || `${table(["Schedule line", "Start", "End", ">Overage", "Status"], (x.items || []).map((i, n) => `<tr><td>#${n + 1}</td><td>${day(i.start)}</td><td>${day(i.end)}</td>${r(i.overage_days || 0)}<td>${esc(statusTxt[i.status] || i.status || "")}</td></tr>`), "No schedule lines.")}
-        <div class="text-xs text-black/55 mt-2">${(x.pms || []).length ? `PM: ${esc(x.pms.join(", "))}. ` : ""}The status follows the dates: if the work is done, set the real last day on the project's Assignment (Open project workspace).</div>`;
+        <div class="text-xs text-black/55 mt-2">${(x.pms || []).length ? `PM: ${esc(x.pms.join(", "))}. ` : ""}The status follows the dates: if the work is done, set the real last day under Assignment &amp; schedule (button above).</div>`;
     },
     completion_form(j, d, body) {
       const x = d.completion_form || {};
@@ -533,13 +589,41 @@ export async function closeoutPage(routeFn) {
         ${(x.signoffs || []).length ? `<div class="mt-2">${table(["Milestone", "Decision", "By", "When", "Note"], x.signoffs.map((s) => `<tr><td>${esc(String(s.milestone))}%</td><td>${esc(s.decision || "")}</td><td>${esc(s.by || "")}</td><td>${day(s.at)}</td><td>${esc(s.note || "")}</td></tr>`), "")}</div>` : ""}`;
     },
     margin(j, d, body) {
+      // 12/8 (owner): estimated vs final margin, both against the contract
+      // (jobcost/service.py); 5+ points off needs a reason to sign off.
       const x = d.margin || {};
       if (x.error) { body.innerHTML = err(x); return; }
-      body.innerHTML = `${facts([["Revenue", money0(x.revenue)], ["Cost", money0(x.cost)], ["Profit", money0(x.profit), x.profit < 0 ? "text-rose-700" : ""], ["Margin", pct1(x.margin_pct), x.margin_pct != null && x.margin_pct < 10 ? "text-rose-700" : ""], ["Planned margin", pct1(x.planned_margin_pct)]])}
-        <div class="mt-2">${table(["Cost category", ">Estimate", ">Actual", ">Over"], (x.categories || []).map((c) => `<tr${c.over > 0 ? ' class="su-diff"' : ""}><td>${esc(c.category || "")}</td>${r(money0(c.estimate))}${r(money0(c.actual))}${r(c.over > 0 ? money0(c.over) : "", c.over > 0 ? "font-bold text-rose-700" : "")}</tr>`), "No cost categories on record.")}</div>
-        <div class="text-xs text-black/50 mt-2">When the numbers are right, press "Close out" on this step. Any step still open is marked Reviewed with your note, and the job leaves the list (find it under Closed; Undo there reopens it).</div>`;
+      const g = x.gap_pts, gcls = g == null ? "" : g < 0 ? "text-rose-700" : "text-emerald-700";
+      const signed = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${money0(Math.abs(v))}`;
+      const rs = x.reason;
+      const form = j.closed ? (rs ? `<div class="su-warn mt-2" style="background:#f1f5f9;border-color:#e2e8f0;color:#111827"><b>Reason:</b> ${esc(rs.label)}${rs.note ? `: ${esc(rs.note)}` : ""} <span class="text-black/50">· ${esc(rs.by || "")} ${day(rs.at)}</span></div>` : "")
+        : x.needs_reason ? `<div class="mt-3 rounded-lg border border-black/10 p-3" data-reasonform>
+          <div class="font-bold text-sm">Sign off the final margin</div>
+          <div class="text-xs text-black/55">Required when the job is 5+ points off the estimate. Feeds the PM and estimator reports (Financials › Margins &amp; job cost).</div>
+          <fieldset class="mt-2 grid gap-1 text-sm"><legend class="text-[11px] uppercase tracking-wide font-bold text-black/45 mb-1">Main reason it ${g < 0 ? "went over" : "came in under"}</legend>
+            ${(x.reasons || []).map(([k, l]) => `<label class="inline-flex items-center gap-2"><input type="radio" name="coReason" value="${k}"${rs && rs.reason === k ? " checked" : ""}> ${esc(l)}</label>`).join("")}</fieldset>
+          <label class="block text-[11px] uppercase tracking-wide font-bold text-black/45 mt-2" for="coRNote">Note</label>
+          <textarea id="coRNote" class="input text-sm w-full" rows="2" data-rnote placeholder="What happened, in a sentence or two">${esc(rs?.note || "")}</textarea>
+          <div class="flex items-center gap-2 mt-2"><button type="button" class="btn-primary text-sm px-3 py-1.5 rounded-lg" data-mark="done" data-step="margin" data-withreason>Sign off final margin ${pct1(x.final_margin_pct)}</button><span class="text-xs text-rose-700" data-rmsg></span></div></div>` : "";
+      body.innerHTML = `${facts([["Contract", money0(x.contract)], ["Estimated margin", pct1(x.planned_margin_pct)], [j.closed ? "Final margin" : "Actual margin (preliminary)", pct1(x.final_margin_pct), x.final_margin_pct != null && x.final_margin_pct < 10 ? "text-rose-700" : ""],
+          ["Against the estimate", g == null ? "—" : `${g > 0 ? "+" : ""}${g.toFixed(1)} pts`, gcls], ["Profit", money0(x.final_profit ?? x.profit), (x.final_profit ?? x.profit) < 0 ? "text-rose-700" : ""], ["Cost", money0(x.cost)], ["Margin on what's invoiced", pct1(x.margin_pct)]])}
+        <div class="mt-2">${table(["Cost category", ">Estimate", ">Actual", ">Difference", ">Margin effect"], (x.categories || []).map((c) => `<tr${c.over > 0 ? ' class="su-diff"' : ""}><td>${esc(c.category || "")}</td>${r(money0(c.estimate))}${r(money0(c.actual))}${r(signed(c.over), c.over > 0 ? "font-bold text-rose-700" : "text-emerald-700")}${r(c.pts == null ? "" : `${c.pts > 0 ? "+" : ""}${c.pts.toFixed(1)} pts`, c.over > 0 ? "text-rose-700" : "")}</tr>`), "No cost categories on record.")}</div>
+        <div class="text-xs text-black/50 mt-2">Margins are measured against the contract (accepted estimates incl. change orders). Margin effect = difference ÷ contract. ${x.needs_reason && !j.closed ? "Pick the main reason below and sign off." : "When the numbers are right, press \"Close out\" on this step."} Any step still open is marked Reviewed with your note, and the job leaves the list (find it under Closed; Undo there reopens it).</div>
+        ${form}`;
     },
   };
+
+  // 12/8 (owner #8): the job's document folders, each opening to its files
+  function folderBody(x, el) {
+    if (!el) return;
+    if (!x || x.error) { el.innerHTML = err(x || { error: "not loaded" }); return; }
+    const nice = (f) => (f || "Top folder").split("/").map((p) => p.replace(/^\d+_/, "").replace(/_/g, " ")).join(" › ");
+    el.innerHTML = (x.folders || []).length ? x.folders.map((g) => `<details class="rounded-lg border border-black/10 px-3 py-1.5">
+        <summary class="text-sm font-semibold cursor-pointer">${esc(nice(g.folder))} <span class="text-xs font-normal text-black/50">${g.count} file${g.count === 1 ? "" : "s"}</span></summary>
+        <div class="mt-1.5">${g.files.map(docBtn).join("")}${g.count > g.files.length ? `<div class="text-xs text-black/50 mt-1">Newest ${g.files.length} shown; Open Documents for the rest.</div>` : ""}</div></details>`).join("")
+      : `<div class="text-xs text-black/55">No documents on this job yet.</div>`;
+    wireDocs(el);
+  }
 
   function invoicesBody(x, body, focus) {
     x = x || {};

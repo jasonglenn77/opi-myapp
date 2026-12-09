@@ -5,6 +5,8 @@
 // total) to list its jobs; Export sends exactly those jobs to the Financials Excel
 // export. Below: job cost vs estimate by category (overview.js mountJobCost).
 // Backend: app/margins.
+// 2026-12-08: replaced by job cost & margin tracking (pages/jobtrack.js); this
+// page stays at #/financials?tab=margins&v=old until the new one is signed off.
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
@@ -12,12 +14,14 @@ import { day, money0, projectLink } from "../utils/ui.js";
 import { exportFinancialRows } from "../utils/financial-export.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
 import { mountJobCost } from "./overview.js";
+import { jobTrackPage } from "./jobtrack.js";
 
 const mname = (m) => new Date(`${m}-01T00:00:00`).toLocaleDateString([], { month: "short", year: "2-digit" });
 const pct = (p, r) => (r ? (p / r) * 100 : null);
 const tone = (v) => v == null ? "" : v < 10 ? "text-rose-700" : v < 20 ? "text-amber-700" : "text-emerald-700";
 
 export async function marginsPage(routeFn) {
+  if (!/[?&]v=old\b/.test(location.hash)) return jobTrackPage(routeFn);
   const st = { months: 12, rows: [], sel: { pm: null, month: null }, pmFilter: "", closedOnly: false };
   setShell({ title: "Financials", subtitle: "Finished jobs by the month they finished: revenue, cost, profit and margin, by PM. Click any number to see its jobs and export them. Below, job cost against estimate by category.", routeFn,
     bodyHtml: `${finTabsHtml("margins")}<div id="mgRoot"><div class="card p-6 text-sm text-black/45">Loading finished jobs…</div></div><div id="mgJobCost" class="mt-6"></div>` });

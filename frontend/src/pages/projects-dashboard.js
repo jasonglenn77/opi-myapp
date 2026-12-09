@@ -25,6 +25,21 @@ import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { mountPmJobTabs, mountMyWork } from "./pm.js";
+import { costCardHtml } from "../utils/jt-view.js";
+
+// 12/8: the Job cost card (job cost & margin tracking, /api/jobtrack/job): per
+// category spent so far vs the estimate, with the heads-up / over flags.
+// Replaces "Budget by line" once loaded; that stays if the job has no data.
+const JT = {};
+function loadJobCost(id) {
+  if (JT[id] !== undefined) return;
+  JT[id] = null;
+  api(`/jobtrack/job/${encodeURIComponent(id)}`).then((d) => {
+    JT[id] = d;
+    const el = document.getElementById("pdbJobCost");
+    if (el && el.dataset.id === id) el.innerHTML = costCardHtml(d);
+  }).catch(() => { JT[id] = false; });
+}
 
 const DAY = 864e5;
 const KEY = "opi_pmdash";
@@ -462,8 +477,9 @@ function sideHtml(j) {
       <div class="pdb-sub" style="color:#111827"><b>${su.done} of ${su.total} done</b>${su.next ? ` · next: ${esc(SHORT[su.next.k] || su.next.label)}` : ""}</div>
       <div class="pdb-mb"><i style="width:${pct(su.done, su.total)}%"></i></div>
       ${fl.map((f) => `<div class="pdb-sub" style="color:${f.tone === "bad" ? "#be123c" : "#92400e"};margin-top:4px">⚑ ${esc(f.text)}</div>`).join("")}</div>` : "";
+  loadJobCost(j.id);
   return `${today}${setup}
-    <div class="card pdb-c"><div class="pdb-hd"><h2>Budget by line</h2><span class="pdb-sub">estimate vs QuickBooks</span></div>${lines}</div>
+    <div class="card pdb-c" id="pdbJobCost" data-id="${esc(j.id)}">${JT[j.id] ? costCardHtml(JT[j.id]) : `<div class="pdb-hd"><h2>Budget by line</h2><span class="pdb-sub">estimate vs QuickBooks</span></div>${lines}`}</div>
     <div class="card pdb-c"><div class="pdb-hd"><h2>Elsewhere in the app</h2></div><div class="pdb-links">
       <a class="pd-btn" href="#/setup?job=${encodeURIComponent(j.id)}">Project Setup</a>
       <a class="pd-btn" href="#/crew-payments?job=${encodeURIComponent(j.id)}">Crew pay</a>
@@ -610,6 +626,7 @@ function wire(routeFn, mode, id) {
   const host = document.getElementById("pdbTabs");
   const changed = async () => {
     try {
+      delete JT[id];
       await load(true);
       const j = D.jobs.find((x) => x.id === id);
       const rail = document.getElementById("pdbRail"), head = document.getElementById("pdbHead"), side = document.getElementById("pdbSide");

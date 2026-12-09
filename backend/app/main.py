@@ -1,3 +1,5 @@
+import faulthandler
+faulthandler.enable()   # a native crash (segfault) prints every thread's stack to the log (12/9: dev crashed in libcrypto)
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -72,6 +74,7 @@ from app.gsync.docs_routes import router as drive_docs_router
 from app.assumptions.routes import router as assumptions_router
 from app.money.routes import router as money_router
 from app.jobcost.routes import router as jobcost_router
+from app.jobtrack.routes import router as jobtrack_router
 from app.crewpay.routes import router as crewpay_router
 from app.progress.routes import router as progress_router
 from app.reports.routes import router as reports_router
@@ -92,6 +95,7 @@ from app.sandbox.routes import router as sandbox_router
 from app.website.routes import router as website_router
 from app.schedule2.routes import router as schedule2_router
 from app.estimating.routes import router as estimating_router
+from app.schedpanel.routes import router as schedpanel_router
 
 app = FastAPI()
 
@@ -145,6 +149,7 @@ app.include_router(drive_docs_router)
 app.include_router(assumptions_router)
 app.include_router(money_router)
 app.include_router(jobcost_router)
+app.include_router(jobtrack_router)
 app.include_router(crewpay_router)
 app.include_router(progress_router)
 app.include_router(reports_router)
@@ -166,6 +171,7 @@ app.include_router(sandbox_router)
 app.include_router(website_router)
 app.include_router(schedule2_router)
 app.include_router(estimating_router)
+app.include_router(schedpanel_router)
 
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 

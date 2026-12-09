@@ -307,10 +307,13 @@ def _steps(e, d):
         if not ok and mark:
             state = "todo" if mark["status"] == "noted" else mark["status"]
         if key == "margin":
+            # 2026-12-08: the final margin is measured against the contract, the
+            # same way as the estimated one (jobcost/service.py track).
             c = d["cost"].get(e) or {}
-            pct = c.get("margin_pct")
-            why = (f"Margin so far {pct:.1f}% (profit ${c['profit']:,.0f})"
-                   + (f" against {c['planned_margin_pct']:.1f}% planned" if c.get("planned_margin_pct") is not None else "")
+            pct = c.get("contract_margin_pct")
+            est = c.get("planned_margin_pct")
+            why = (f"Margin {pct:.1f}% of the contract (profit ${c['contract_profit']:,.0f})"
+                   + (f" against {est:.1f}% estimated, {pct - est:+.1f} pts" if est is not None else "")
                    if pct is not None else
                    "No margin yet: " + " and ".join(c.get("flags") or ["no money on the job"]))
         out.append({"key": key, "group": group, "label": label, "how": how, "state": state, "why": why,
@@ -393,7 +396,29 @@ def _row(e, d, today):
         "crew_diffs": [x["text"] for x in cc.get("diffs") or []],
         "margin_pct": c.get("margin_pct"),
         "profit": c.get("profit") if c.get("margin_pct") is not None else None,
+        **_margin_check(c),
     }
+
+
+def _margin_check(c):
+    """Estimated vs final margin (both against the contract) and whether
+    signing it off needs a reason (5+ points off, jobcost REASON_PTS)."""
+    from app.jobcost import service as JCS
+    est, fin = c.get("planned_margin_pct"), c.get("contract_margin_pct")
+    gap = round(fin - est, 1) if est is not None and fin is not None else None
+    return {"est_margin_pct": est, "final_margin_pct": fin, "final_profit": c.get("contract_profit") if fin is not None else None,
+            "gap_pts": gap, "needs_reason": gap is not None and abs(gap) >= JCS.REASON_PTS}
+
+
+def _save_reason(conn, entity_id, chk, reason, note, user):
+    conn.execute(text("""
+        INSERT INTO project_closeout_margin_reasons (entity_id, reason, note, est_margin_pct, final_margin_pct, gap_pts, by_user_id, by_email)
+        VALUES (:e, :r, :n, :em, :fm, :g, :u, :m)
+        ON DUPLICATE KEY UPDATE reason = VALUES(reason), note = VALUES(note), est_margin_pct = VALUES(est_margin_pct),
+            final_margin_pct = VALUES(final_margin_pct), gap_pts = VALUES(gap_pts), by_user_id = VALUES(by_user_id),
+            by_email = VALUES(by_email), at = CURRENT_TIMESTAMP"""),
+        {"e": entity_id, "r": reason, "n": (note or None) and note[:1000], "em": chk["est_margin_pct"], "fm": chk["final_margin_pct"],
+         "g": chk["gap_pts"], "u": user.get("id"), "m": user.get("email")})
 
 
 def _visible(r, today):
@@ -514,6 +539,7 @@ class StepMark(BaseModel):
     status: Optional[str] = None
     note: Optional[str] = None
     close_all: Optional[bool] = None    # closing out: mark every open step "reviewed" too
+    reason: Optional[str] = None        # margin sign-off 5+ points off the estimate (jobtrack REASONS)
 
 
 def _mark(conn, entity_id, step, status, note, user):
@@ -549,7 +575,20 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
     if step == "signoff" and req.status is not None and not has_capability(user, FINANCIAL_SIGNOFF):
         raise HTTPException(403, "The 100% sign-off needs someone with sign-off access (owners).")
     reviewed = []
+    chk = None
     with engine.begin() as conn:
+        if step == "margin" and req.status == "done":
+            # 2026-12-08 (owner): a final margin 5+ points off the estimate needs a reason
+            from app.jobtrack.service import REASON_KEYS
+            g = _gather(conn, [entity_id])
+            chk = _margin_check(g["cost"].get(entity_id) or {})
+            if chk["needs_reason"]:
+                if req.reason not in REASON_KEYS:
+                    raise HTTPException(400, f"The final margin is {chk['gap_pts']:+.1f} points off the estimate: "
+                                             "pick the main reason on the Margin step before signing it off.")
+                if req.reason == "other" and not (req.note or "").strip():
+                    raise HTTPException(400, "Say what happened in the note (reason: something else).")
+                _save_reason(conn, entity_id, chk, req.reason, req.note, user)
         if step == "margin" and req.status == "done" and req.close_all:
             d = _gather(conn, [entity_id])
             if entity_id not in d["p"]:
@@ -562,7 +601,9 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
         raise HTTPException(404, "Not a project with a schedule")
     row = _row(entity_id, d, date.today())
     record_audit(user, "closeout.step", "project", entity_id, row["name"],
-                 {"step": step, "status": req.status, "note": req.note, "reviewed": reviewed})
+                 {"step": step, "status": req.status, "note": req.note, "reviewed": reviewed,
+                  **({"margin_reason": req.reason, "est_margin_pct": chk["est_margin_pct"], "final_margin_pct": chk["final_margin_pct"],
+                      "gap_pts": chk["gap_pts"]} if chk and chk["needs_reason"] else {})})
     if step == "margin":
         BK.refresh_forecast_for(entity_id)   # closing out (or undoing it) closes / reopens the books
     _patch_snapshot([entity_id])
@@ -598,6 +639,8 @@ def bulk_close(req: BulkClose, user=Depends(require_capability(CAP))):
                 skipped.append(e)
                 continue
             reviewed = _close_out(conn, e, row, f"Bulk close: {note}", user)
+            if row.get("needs_reason"):     # 5+ points off: the bulk note is kept as the reason
+                _save_reason(conn, e, row, "other", f"Bulk close: {note}", user)
             closed.append((e, row["name"], reviewed))
     for e, name, reviewed in closed:
         record_audit(user, "closeout.bulk_close", "project", e, name, {"note": note, "reviewed": reviewed})
@@ -884,9 +927,12 @@ def _det_margin(conn, e, d, money):
     from app import snapshots
     c = d["cost"].get(e) or {}
     # One definition (jobcost/service.py job_money): revenue - cost = profit, always.
+    from app.jobtrack import service as JTS
     out = {"contract": money["contract"], "revenue": c.get("revenue"), "cost": c.get("cost"),
            "profit": c.get("profit"), "margin_pct": c.get("margin_pct"),
            "planned_cost": c.get("planned_cost"), "planned_margin_pct": c.get("planned_margin_pct"),
+           "planned_profit": c.get("planned_profit"),
+           **_margin_check(c), "reason": JTS.margin_reason(conn, e), "reasons": JTS.REASONS,
            "flags": c.get("flags") or [], "categories": []}
     # Categories from the same live budget/actual as the numbers above; pending
     # estimates' cost (spend can arrive before a change order is accepted) from
@@ -900,7 +946,8 @@ def _det_margin(conn, e, d, money):
         budget = _f(est.get(cat)) + _f(pend.get(cat))
         actual = _f(act.get(cat))
         out["categories"].append({"category": cat, "estimate": round(budget, 2), "actual": round(actual, 2),
-                                  "over": round(actual - budget, 2)})
+                                  "over": round(actual - budget, 2),
+                                  "pts": round(-(actual - budget) / money["contract"] * 100, 1) if money["contract"] else None})
     return out
 
 
@@ -924,4 +971,22 @@ def job_detail(entity_id: str, user=Depends(require_capability(CAP))):
             "expenses": _soft(lambda: _det_bills(conn, e)),
             "signoff": _soft(lambda: _det_signoff(conn, e, d, money)),
             "margin": _soft(lambda: _det_margin(conn, e, d, money)),
+            "folders": _soft(lambda: _det_folders(conn, e)),
         }
+
+
+def _det_folders(conn, e):
+    """2026-12-08 (owner #8): the job's document folders (the Drive tree mirrored
+    into documents), so Closeout can check the paperwork without leaving."""
+    files = conn.execute(text("""
+        SELECT id, original_filename, folder, drive_modified, created_at FROM documents
+        WHERE entity_type = 'project' AND entity_id = :e AND drive_removed_at IS NULL
+        ORDER BY folder, COALESCE(drive_modified, created_at) DESC LIMIT 1500"""), {"e": e}).mappings().all()
+    groups = {}
+    for r in files:
+        f = r["folder"] or ""
+        g = groups.setdefault(f, {"folder": f, "count": 0, "files": []})
+        g["count"] += 1
+        if len(g["files"]) < 60:
+            g["files"].append({"id": r["id"], "filename": r["original_filename"], "date": _d(r["drive_modified"] or r["created_at"])})
+    return {"folders": sorted(groups.values(), key=lambda g: g["folder"]), "total": len(files)}

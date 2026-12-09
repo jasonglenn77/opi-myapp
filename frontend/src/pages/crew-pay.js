@@ -5,10 +5,11 @@
 //   Jobs          one row per job: estimate, schedule, paid, left, next payment
 //   Paperwork     crew forms missing (kept apart from the money questions)
 //
-// A job opens in a side pane: what needs a look (with decisions), each crew pay
-// schedule beside the Drive sheet it came from (the app is the record; the sheet
-// is compared, never written), the QuickBooks bills matched to each payment,
-// and the lodging and housing. Payment lines are edited right in the pane.
+// A job opens in a side pane, READ-ONLY since 12/9: the app's crew payment
+// schedule by pay Friday and crew company, the burndown, the Drive Payment
+// Schedule compared (the app is the record; the sheet is never written), the
+// QuickBooks bills matched to each payment, and the change log. Changes are made
+// under "Assignment & schedule" (utils/setup-overlay.js).
 // Data: GET /api/crew-payments/review (backend/app/crewpay/review.py).
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
@@ -19,6 +20,26 @@ import { openSetupOverlay } from "../utils/setup-overlay.js";
 import { openFormsPanel } from "./crew-payments.js";
 
 const DAY = 864e5;
+// Read-only overview pieces (12/9); the rest of the pane's CSS is .cpr in styles.css.
+(function css() {
+  if (document.getElementById("cpo-css")) return;
+  const s = document.createElement("style");
+  s.id = "cpo-css";
+  s.textContent = `
+.cpr .cpo tfoot td{border-top:1px solid rgba(0,0,0,.18);border-bottom:0;padding-top:6px}
+.cpr .cpo tr.hl td{background:#fef9c3}
+.cpr .cpo-quiet{font-size:12px;color:var(--faint);margin-top:6px}
+.cpr .cpo-bd{border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.cpr .cpo-bdh{display:flex;gap:4px 10px;align-items:baseline;flex-wrap:wrap;font-size:13px;margin-bottom:6px}
+.cpr .cpo-bdh .r{margin-left:auto;font-size:12px;font-weight:700}
+.cpr .cpo-bar{position:relative;height:10px;border-radius:6px;background:#e7f0fb;overflow:visible}
+.cpr .cpo-paid{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:#16a34a}
+.cpr .cpo-due{position:absolute;top:-3px;bottom:-3px;width:2px;background:#1c2430;border-radius:1px}
+.cpr .cpo-lod{margin-top:8px;font-size:12.5px}
+.cpr .cpo-lod summary{cursor:pointer;padding:4px 0}
+.cpr .neg{color:var(--bad);font-weight:700}`;
+  document.head.appendChild(s);
+})();
 const pd = (s) => { const [y, m, d] = String(s).slice(0, 10).split("-").map(Number); return new Date(y, m - 1, d); };
 const addD = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -286,97 +307,138 @@ export async function crewPayPage(routeFn) {
     }
     return h + `</div>`;
   }
+  // 12/9 (owner): the pane is a READ-ONLY overview of the job's crew pay, in the
+  // order a reviewer reads it: (a) the app's payment schedule by pay Friday and
+  // crew company, (b) the burndown per crew company, (c) the Drive Payment
+  // Schedule compared, (d) what QuickBooks paid (crew bills are tagged to the
+  // PROJECT, not an estimate, so they match by crew and payday), (e) the change
+  // log. Editing lives in "Assignment & schedule" (utils/setup-overlay.js).
+  // Review decisions on "What needs a look" stay: they note the review, they
+  // don't change the schedule. Rejected estimates are hidden; estimates with no
+  // payments of their own fold into one quiet line.
   function renderPane(top = false) {
     const e = st.job; if (!e || !J[e]) return;
     const j = J[e], X = E(e), b = budget(e), paid = tot(e, "paid"), hz = tot(e, "housing"), s = tot(e, "schedule"), left = tot(e, "left"), ov = paid - hz - b;
+    const jobNo = (j.name || "").split(" - ")[0].trim();
+    const estLabel = (x) => x.est ? `${x.est === jobNo ? "est." : "change order"} ${x.est}` : "no estimate";
     $("#cpPh").innerHTML = `<div style="flex:1;min-width:0"><h2>${esc(j.name)}</h2><div class="meta">${pill(e)}<span>${esc(j.pm || "no PM")}</span><span>·</span><span>${j.start ? mdy(pd(j.start)) : "?"} – ${j.end ? mdy(pd(j.end)) : "?"}</span><span>·</span><span>${esc({ active: "Running", upcoming: "Not started", finished: "Finished" }[j.state] || j.state)}</span>${j.contract ? `<span>·</span><span>contract ${money(j.contract)}</span>` : ""}</div>
-      <div class="meta" style="margin-top:6px"><button class="pd-btn" type="button" id="cpBilling" title="Change the crew, dates or crew payments: the same editors as Project Setup">Assignment &amp; schedule</button><button class="pd-btn" type="button" data-forms="${esc(e)}">Crew forms</button></div></div><button class="x2" type="button" id="cpX" aria-label="Close">×</button>`;
+      <div class="meta" style="margin-top:6px"><button class="pd-btn" type="button" id="cpBilling" title="Change the crew, dates, offers or crew payments: the same editors as Project Setup">Assignment &amp; schedule</button><span class="faint">This overview is read-only; changes are made under Assignment &amp; schedule.</span></div></div><button class="x2" type="button" id="cpX" aria-label="Close">×</button>`;
     const iss = X.issues.filter((i) => !PAPER.has(i.type) && !DRIVE.has(i.type)).sort((a, c) => isOpenIssue(c) - isOpenIssue(a) || a.severity - c.severity);
     const nOpen = iss.filter(isOpenIssue).length;
     let h = `<div class="figs">
         <div class="fig"><span>Labor estimate</span><b>${money(j.labor_est)}</b><small>${j.labor_pend ? `+ ${money(j.labor_pend)} pending` : "&nbsp;"}</small></div>
         <div class="fig"><span>Lodging estimate</span><b>${money(j.lodging_est + j.lodging_pend)}</b><small>${hz ? `${money(hz)} paid with the crew` : "none with the crew"}</small></div>
-        <div class="fig"><span>Scheduled</span><b>${money(s)}</b><small>${X.scheds.length} schedule${X.scheds.length === 1 ? "" : "s"}</small></div>
+        <div class="fig"><span>Scheduled</span><b>${money(s)}</b><small>${X.pairs.length} crew compan${X.pairs.length === 1 ? "y" : "ies"}</small></div>
         <div class="fig${b && ov > TOL(b) ? " bad" : ""}"><span>Paid (QuickBooks)</span><b>${money(paid)}</b><small>${!b ? "no labor estimate" : ov > TOL(b) ? `labor ${money(ov)} over` : "labor within estimate"}</small></div>
-        <div class="fig"><span>Left to pay</span><b>${money(left)}</b><small>${X.pairs.length} crew${X.pairs.length === 1 ? "" : "s"}</small></div></div>`;
-    h += `<div class="sec"><h3>What needs a look <span class="c">${nOpen ? `${nOpen} open` : "nothing open"}${iss.length > nOpen ? ` · ${iss.length - nOpen} decided` : ""}</span></h3>`;
-    if ((j.lodging_est + j.lodging_pend) > 1000 && !hz && b && ov > TOL(b)) h += `<div class="hz"><b>Housing inside crew pay?</b> The estimate has ${money(j.lodging_est + j.lodging_pend)} of lodging and none is recorded with the crew. If the crew housed itself, type each payment's housing in the Housing column below: the labor part then compares to the labor estimate.</div>`;
-    h += iss.map(issueHtml).join("") || `<div class="note">The schedule, the estimate and QuickBooks agree for this job.</div>`;
+        <div class="fig"><span>Left to pay</span><b>${money(left)}</b><small>${X.pairs.filter((p) => p.next_date).length ? `next ${md(pd(X.pairs.filter((p) => p.next_date).sort((a, c) => a.next_date.localeCompare(c.next_date))[0].next_date))}` : "&nbsp;"}</small></div></div>`;
+    if (iss.length) {
+      h += `<div class="sec"><h3>What needs a look <span class="c">${nOpen ? `${nOpen} open` : "nothing open"}${iss.length > nOpen ? ` · ${iss.length - nOpen} decided` : ""}</span></h3>`;
+      if ((j.lodging_est + j.lodging_pend) > 1000 && !hz && b && ov > TOL(b)) h += `<div class="hz"><b>Housing inside crew pay?</b> The estimate has ${money(j.lodging_est + j.lodging_pend)} of lodging and none is recorded with the crew. If the crew housed itself, set each payment's housing under Assignment &amp; schedule: the labor part then compares to the labor estimate.</div>`;
+      h += iss.map(issueHtml).join("") + `</div>`;
+    }
+
+    // which schedules count: Rejected estimates are hidden; schedules with no payments fold into one line
+    const shown = X.scheds.filter((x) => x.est_status !== "Rejected");
+    const withLines = shown.filter((x) => X.lines.some((l) => l.sid === x.id));
+    const quiet = shown.filter((x) => !X.lines.some((l) => l.sid === x.id));
+    const sids = new Set(withLines.map((x) => x.id));
+    const schedOf = Object.fromEntries(X.scheds.map((x) => [x.id, x]));
+    const lineNo = {}; withLines.forEach((x) => X.lines.filter((l) => l.sid === x.id).sort((a, c) => a.seq - c.seq || a.id - c.id).forEach((l, i) => (lineNo[l.id] = i + 1)));
+
+    // (a) the payment schedule, by pay Friday and crew company
+    const rows = {};
+    X.lines.filter((l) => sids.has(l.sid)).forEach((l) => {
+      const key = `${l.date || "~"}|${l.crew}`;
+      const r = rows[key] ||= { date: l.date, dd: l.dd, crew: l.crew, amount: 0, housing: 0, got: 0, lines: [], k: l.k };
+      r.amount += l.amount; r.housing += l.housing || 0; r.got += l.got || 0; r.lines.push(l);
+    });
+    const order = ["more", "part", "unpaid", "due", "early", "marked", "planned", "paid"];
+    const rowState = (r) => { const sts = r.lines.map((l) => l.state); return sts.every((x) => x === "paid") ? "paid" : order.find((x) => sts.includes(x)) || sts[0]; };
+    const rs = Object.values(rows).sort((a, c) => (a.date || "9999").localeCompare(c.date || "9999") || a.crew.localeCompare(c.crew));
+    const crews = [...new Set(rs.map((r) => r.crew))];
+    h += `<div class="sec"><h3>Crew payment schedule <span class="c">what the app plans to pay, by pay Friday and crew company</span></h3>`;
+    if (!rs.length) h += `<div class="note">No crew payments scheduled in the app for this job yet. Build them under Assignment &amp; schedule.</div>`;
+    else {
+      h += `<div class="ox"><table class="qb cpo"><thead><tr><th>Pay Friday</th>${crews.length > 1 ? "<th>Crew company</th>" : ""}<th class="n">Amount</th><th class="n">Housing</th><th class="n">Paid</th><th>Status</th><th>From</th></tr></thead><tbody>${rs.map((r) => {
+        const [lab, cls] = LINE[rowState(r)] || [rowState(r), "st-pending"];
+        const from = r.lines.map((l) => `${estLabel(schedOf[l.sid] || {})} #${lineNo[l.id] || ""}`).join(" + ");
+        const hl = r.k != null && st.jobK != null && r.k === st.jobK && (!st.jobCrew || r.crew === st.jobCrew);
+        return `<tr class="${hl ? "hl" : ""}"><td>${r.date ? `${mdy(pd(r.date))}${r.dd && isOff(r.dd) ? `<span class="offt">${wd(r.dd)}, not a pay Friday</span>` : ""}` : `<span class="faint">No pay date yet</span>`}</td>${crews.length > 1 ? `<td>${esc(r.crew)}</td>` : ""}<td class="n">${money(r.amount)}</td><td class="n">${r.housing ? money(r.housing) : '<span class="faint">—</span>'}</td><td class="n">${r.got ? money(r.got) : '<span class="faint">—</span>'}</td><td><span class="st ${cls}">${lab}</span></td><td class="faint">${esc(from)}</td></tr>`;
+      }).join("")}</tbody><tfoot>${crews.map((c) => { const cr = rs.filter((r) => r.crew === c); return `<tr><td><b>${crews.length > 1 ? esc(c) : `${cr.length} payment${cr.length === 1 ? "" : "s"}`}</b></td>${crews.length > 1 ? `<td class="faint">${cr.length} payment${cr.length === 1 ? "" : "s"}</td>` : ""}<td class="n"><b>${money(cr.reduce((t, r) => t + r.amount, 0))}</b></td><td class="n">${money(cr.reduce((t, r) => t + r.housing, 0))}</td><td class="n">${money(cr.reduce((t, r) => t + r.got, 0))}</td><td colspan="2"></td></tr>`; }).join("")}</tfoot></table></div>`;
+    }
+    X.pairs.filter((p) => !p.has_sched).forEach((p) => {
+      h += `<div class="note" style="margin-top:6px"><b>${esc(p.crew)}: no schedule.</b> ${p.paid ? `QuickBooks shows ${money(p.paid)} paid to this crew on this job, but it has no crew pay schedule.` : "Assigned in Project Setup, with no crew pay schedule yet."}</div>`;
+    });
+    if (quiet.length) {
+      const cov = quiet.filter((x) => x.source === "sheet_covered"), none = quiet.filter((x) => x.source !== "sheet_covered");
+      const nm = (xs) => xs.map((x) => estLabel(x).replace(/^est\. /, "")).join(", ");
+      h += `<div class="cpo-quiet">${cov.length ? `${cov.length} ${cov.length === 1 ? "estimate has" : "estimates have"} no crew payments of ${cov.length === 1 ? "its" : "their"} own (${esc(nm(cov))}): the labor is paid on another estimate's Payment Schedule.` : ""}${none.length ? ` ${none.length} ${none.length === 1 ? "estimate has" : "estimates have"} no crew pay planned (${esc(nm(none))}).` : ""}</div>`;
+    }
     h += `</div>`;
 
-    // schedules
-    h += `<div class="sec"><h3>Crew pay schedules <span class="c">the app on the left (edit here), the Drive Payment Schedule on the right; differences in red</span></h3><div class="stack">`;
-    const scheds = X.scheds.filter((x) => X.lines.some((l) => l.sid === x.id) || x.sheet || x.source === "sheet_covered").sort((a, c) => (c.crew === st.jobCrew) - (a.crew === st.jobCrew) || a.id - c.id);
-    if (!scheds.length) h += `<div class="note">No crew pay schedule in the app for this job yet. Use Billing &amp; schedule to build one.</div>`;
-    const billById = Object.fromEntries(X.bills.map((bl) => [bl.id, bl]));
-    scheds.forEach((x) => {
-      const rows = X.lines.filter((l) => l.sid === x.id).sort((a, c) => a.seq - c.seq || a.id - c.id), f = x.sheet;
-      const sh = f ? f.rows.filter((r) => r.amount) : [];
-      const hzT = rows.reduce((t, l) => t + (l.housing || 0), 0);
-      h += `<div class="sch"><div class="sh"><b>${esc(x.crew)}</b><span class="pill p-est">est. ${esc(x.est || "—")}</span><span class="faint">${esc(SRC[x.source] || x.source)}</span><span class="r">${money(rows.reduce((t, l) => t + l.amount, 0))}${hzT ? ` · ${money(hzT)} housing` : ""}</span></div><div class="two"><div><h4>In the app</h4>`;
-      if (!rows.length) h += `<div class="note">${x.source === "sheet_covered" ? "No payments of its own: this estimate's labor is paid on another estimate's sheet." : "No payments yet."}</div>`;
-      else {
-        h += `<table class="mini"><thead><tr><th>#</th><th title="The day the crew sends its invoice. Moves with the pay date unless you change it.">Crew invoice</th><th>Pay Friday</th><th>Amount</th><th title="The housing part of this payment, when the crew is paid for its own housing">Housing</th><th title="QuickBooks bills matched to this payment (hover a row for the bills)">Paid</th></tr></thead><tbody>`;
-        rows.forEach((l, i) => {
-          const r = sh[i], dd = f && (!r || (r.date || "") !== (l.date || "")), da = f && (!r || Math.abs((r.amount || 0) - l.amount) > 0.5);
-          const bl = l.bills.map((id) => billById[id]).filter(Boolean);
-          const tip = bl.length ? bl.map((x2) => `${x2.kind === "housing" ? "Lodging" : "Labor"} ${money(x2.amount)} · ${x2.type}${x2.doc ? ` #${x2.doc}` : ""} · ${mdy(x2.dd)}`).join("\n") : l.state === "marked" ? `Marked paid${l.paid_source === "sheet" ? " on the Drive sheet" : ""}, with no QuickBooks bill matched` : "No QuickBooks bill matched";
-          const [lab, cls] = LINE[l.state] || [l.state, "st-pending"];
-          h += `<tr class="${l.k != null && st.jobK != null && l.k === st.jobK && x.crew === st.jobCrew ? "hl" : ""}"><td>${i + 1}</td>
-            <td><input type="date" data-f="inv" data-id="${l.id}" value="${esc(l.inv || "")}" aria-label="Crew invoice date, payment ${i + 1}"></td>
-            <td class="${dd ? "df" : ""}"><input type="date" data-f="pay" data-id="${l.id}" value="${esc(l.date || "")}" aria-label="Pay date, payment ${i + 1}">${l.dd && isOff(l.dd) ? `<span class="offt">${wd(l.dd)}, not a pay Friday</span>` : ""}</td>
-            <td class="${da ? "df" : ""}"><input data-f="amt" data-id="${l.id}" inputmode="decimal" value="${Math.round(l.amount).toLocaleString("en-US")}" aria-label="Amount, payment ${i + 1}"></td>
-            <td><input data-f="hz" data-id="${l.id}" inputmode="decimal" value="${l.housing ? Math.round(l.housing).toLocaleString("en-US") : ""}" placeholder="—" aria-label="Housing, payment ${i + 1}"></td>
-            <td title="${esc(tip)}"><span class="st ${cls}">${lab}</span>${l.got ? `<span class="got">${money(l.got)}${bl.some((x2) => x2.kind === "housing") ? " incl. lodging" : ""}</span>` : ""}</td></tr>`;
-        });
-        h += `</tbody></table>`;
-      }
-      h += `</div><div><h4>Drive sheet${f ? ` <span class="fn">${esc(f.name)}${f.modified ? ` · edited ${mdy(pd(f.modified))}` : ""}</span> <button type="button" class="lnk" data-sheet="${esc(f.fid)}" data-fn="${esc(f.name)}">View sheet</button>` : ""}</h4>`;
-      if (!f) h += `<div class="note">${x.source === "app" ? "Made in the app; no Drive sheet behind it." : "No Drive sheet matched this schedule."}</div>`;
-      else {
-        h += `<table class="mini"><thead><tr><th>#</th><th>Date</th><th>Amount</th><th>Paid</th></tr></thead><tbody>${sh.map((r, i) => { const a = rows[i]; const dd = !a || (r.date || "") !== (a.date || ""), da = !a || Math.abs((r.amount || 0) - a.amount) > 0.5; return `<tr><td>${i + 1}</td><td class="${dd ? "df" : ""}">${r.date ? md(pd(r.date)) : "blank"}</td><td class="${da ? "df" : ""}">${money(r.amount)}</td><td>${r.paid ? "✓" : ""}</td></tr>`; }).join("")}</tbody></table>`;
-        h += `<div class="path">${esc(f.path || "")}${f.ptd != null ? ` · paid to date on the sheet ${money(f.ptd)}` : ""}</div>`;
-      }
-      h += `</div></div>`;
-      if (x.cmp.length) h += `<div class="cmp"><b>The app and the sheet differ</b> <span class="faint">(the app now, against the sheet as read last night)</span><ul>${x.cmp.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`;
-      else if (f && rows.length) h += `<div class="cmp ok">The app and the Drive sheet match.</div>`;
-      h += `</div>`;
-    });
-    X.pairs.filter((p) => !p.has_sched).forEach((p) => {
-      h += `<div class="sch"><div class="sh"><b>${esc(p.crew)}</b><span class="pill p-nosched">No schedule</span><span class="r">${money(p.paid)} paid</span></div><div class="note" style="margin:8px 10px">${p.paid ? `QuickBooks shows ${money(p.paid)} paid to this crew on this job, but it has no crew pay schedule.` : "Assigned to this job in Project Setup, with no crew pay schedule."} Build one under Billing &amp; schedule, or record that it isn't needed above.</div></div>`;
-    });
-    const extras = X.bills.filter((bl) => !bl.line && X.pairs.some((p) => p.crew === bl.crew && p.has_sched));
-    if (extras.length) h += `<div class="note"><b>Paid with no payment line:</b> ${extras.map((bl) => `${esc(bl.crew)} ${money(bl.amount)} on ${md(bl.dd)}${bl.kind === "housing" ? " (lodging)" : ""}`).join("; ")}. No scheduled payment was due near these dates.</div>`;
-    const other = D.other_files[e] || [];
-    if (other.length) h += `<div class="note"><b>Other Drive sheets in this job's folder:</b> ${other.map((f) => `<button type="button" class="lnk" data-sheet="${esc(f.fid)}" data-fn="${esc(f.name)}">${esc(f.name)}</button> (${f.rows} rows, ${money(f.total)})`).join("; ")}</div>`;
+    // (b) burndown per crew company
+    h += `<div class="sec"><h3>Burndown <span class="c">scheduled vs paid, per crew company</span></h3><div class="stack">`;
+    h += X.pairs.filter((p) => p.has_sched || p.schedule).map((p) => {
+      const sch = p.schedule || 0, pct = sch ? Math.min(100, (p.paid / sch) * 100) : 0, due = sch ? Math.min(100, ((p.to_date || 0) / sch) * 100) : 0;
+      const behind = (p.to_date || 0) - p.paid;
+      return `<div class="cpo-bd"><div class="cpo-bdh"><b>${esc(p.crew)}</b><span class="faint">${money(p.paid)} paid of ${money(sch)} scheduled · ${money(p.left)} left${p.housing ? ` · ${money(p.housing)} housing` : ""}</span>${p.next_date ? `<span class="r">next ${money(p.next_amount)} on ${md(pd(p.next_date))}</span>` : ""}</div>
+        <div class="cpo-bar" title="Paid ${money(p.paid)} · due by today ${money(p.to_date || 0)} · scheduled ${money(sch)}"><span class="cpo-paid" style="width:${pct.toFixed(1)}%"></span>${sch ? `<i class="cpo-due" style="left:${due.toFixed(1)}%"></i>` : ""}</div>
+        <div class="faint" style="font-size:11.5px;margin-top:3px">Due by today ${money(p.to_date || 0)}${Math.abs(behind) > TOL(p.to_date || 0) ? ` · <span class="${behind > 0 ? "neg" : ""}">${behind > 0 ? `${money(behind)} not paid yet` : `${money(-behind)} paid ahead`}</span>` : " · on track"}</div></div>`;
+    }).join("") || `<div class="note">${X.pairs.length ? "No crew on this job has a payment schedule yet." : "No crew on this job yet."}</div>`;
+    const unsched = X.pairs.filter((p) => !(p.has_sched || p.schedule) && p.paid);
+    if (unsched.length) h += `<div class="faint" style="font-size:12px">Paid with no schedule: ${unsched.map((p) => `${esc(p.crew)} ${money(p.paid)}`).join(" · ")}.</div>`;
+    if (b) h += `<div class="faint" style="font-size:12px">Against the labor estimate: ${money(paid - hz)} labor paid of ${money(b)} (${Math.round(((paid - hz) / b) * 100)}%).</div>`;
     h += `</div></div>`;
 
-    // QuickBooks
-    const qb = X.bills.slice().sort((a, c) => c.date.localeCompare(a.date));
-    const lineNo = {}; X.scheds.forEach((x) => X.lines.filter((l) => l.sid === x.id).sort((a, c) => a.seq - c.seq || a.id - c.id).forEach((l, i) => (lineNo[l.id] = `${x.est ? `est. ${x.est} ` : ""}#${i + 1}`)));
-    const byc = {}; qb.forEach((bl) => (byc[bl.crew] = (byc[bl.crew] || 0) + bl.amount));
-    h += `<div class="sec"><h3>Paid in QuickBooks <span class="c">${Object.entries(byc).map(([c, v]) => `${esc(c)} ${money(v)}`).join(" · ") || "nothing yet"}</span></h3>${qb.length ? `<div class="ox"><table class="qb"><thead><tr><th>Date</th><th>Crew</th><th class="n">Amount</th><th>For</th><th>Paid payment</th><th>Description</th></tr></thead><tbody>${qb.slice(0, 50).map((bl) => `<tr><td>${mdy(bl.dd)}</td><td>${esc(bl.crew)}</td><td class="n">${money(bl.amount)}</td><td>${bl.kind === "housing" ? "Lodging" : "Labor"} · ${esc(bl.type)}${bl.doc ? ` #${esc(bl.doc)}` : ""}</td><td>${bl.line ? esc(lineNo[bl.line] || "") : '<span class="faint">none</span>'}</td><td>${esc(bl.desc || "")}</td></tr>`).join("")}</tbody></table></div>${qb.length > 50 ? `<div class="note">${qb.length - 50} older payments not shown.</div>` : ""}` : ""}</div>`;
+    // (c) the Drive Payment Schedule, compared
+    const drv = withLines.concat(quiet).filter((x) => x.sheet);
+    const other = D.other_files[e] || [];
+    h += `<div class="sec"><h3>Drive Payment Schedule <span class="c">the sheet is compared, never written; differences in red</span></h3>`;
+    if (!drv.length) h += `<div class="note">No Drive Payment Schedule matched this job${withLines.some((x) => x.source === "app") ? ": its schedule was made in the app" : ""}.</div>`;
+    drv.forEach((x) => {
+      const f = x.sheet, sh = f.rows.filter((r) => r.amount), ap = X.lines.filter((l) => l.sid === x.id).sort((a, c) => a.seq - c.seq || a.id - c.id);
+      h += `<div class="sch"><div class="sh"><b>${esc(f.name)}</b><span class="pill p-est">${esc(estLabel(x))}</span>${f.modified ? `<span class="faint">edited ${mdy(pd(f.modified))}</span>` : ""}<button type="button" class="lnk" data-sheet="${esc(f.fid)}" data-fn="${esc(f.name)}">View sheet</button><span class="r">sheet ${money(sh.reduce((t, r) => t + (r.amount || 0), 0))} · app ${money(ap.reduce((t, l) => t + l.amount, 0))}</span></div>
+        <div class="ox"><table class="mini"><thead><tr><th>#</th><th>App date</th><th>Sheet date</th><th>App amount</th><th>Sheet amount</th><th>Sheet paid</th></tr></thead><tbody>${Array.from({ length: Math.max(sh.length, ap.length) }, (_, i) => { const r = sh[i], a = ap[i]; const dd = !r || !a || (r.date || "") !== (a.date || ""), da = !r || !a || Math.abs((r.amount || 0) - a.amount) > 0.5; return `<tr><td>${i + 1}</td><td>${a?.date ? md(pd(a.date)) : "—"}</td><td class="${dd ? "df" : ""}">${r ? (r.date ? md(pd(r.date)) : "blank") : "—"}</td><td>${a ? money(a.amount) : "—"}</td><td class="${da ? "df" : ""}">${r ? money(r.amount) : "—"}</td><td>${r?.paid ? "✓" : ""}</td></tr>`; }).join("")}</tbody></table></div>
+        ${x.cmp.length ? `<div class="cmp"><b>The app and the sheet differ</b> <span class="faint">(the app now, against the sheet as read last night)</span><ul>${x.cmp.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>` : `<div class="cmp ok">The app and the Drive sheet match.</div>`}
+        <div class="path" style="padding:0 10px 8px">${esc(f.path || "")}${f.ptd != null ? ` · paid to date on the sheet ${money(f.ptd)}` : ""}</div></div>`;
+    });
+    if (other.length) h += `<div class="note" style="margin-top:6px"><b>Other Drive sheets in this job's folder:</b> ${other.map((f) => `<button type="button" class="lnk" data-sheet="${esc(f.fid)}" data-fn="${esc(f.name)}">${esc(f.name)}</button> (${f.rows} rows, ${money(f.total)})`).join("; ")}</div>`;
+    h += `</div>`;
 
-    // lodging
+    // (d) QuickBooks actuals
+    const qb = X.bills.slice().sort((a, c) => c.date.localeCompare(a.date));
+    const lineLbl = {}; withLines.forEach((x) => X.lines.filter((l) => l.sid === x.id).forEach((l) => (lineLbl[l.id] = `${l.date ? md(pd(l.date)) : "undated"} · ${estLabel(x)} #${lineNo[l.id] || ""}`)));
+    const byc = {}; qb.forEach((bl) => (byc[bl.crew] = (byc[bl.crew] || 0) + bl.amount));
+    h += `<div class="sec"><h3>Paid in QuickBooks <span class="c">${Object.entries(byc).map(([c, v]) => `${esc(c)} ${money(v)}`).join(" · ") || "nothing yet"}</span></h3>
+      <div class="faint" style="font-size:12px;margin-bottom:6px">QuickBooks tags crew bills to the project, not to an estimate, so each bill is matched to a scheduled payment by crew and pay date.</div>`;
+    if (qb.length) h += `<div class="ox"><table class="qb"><thead><tr><th>Date</th><th>Crew</th><th class="n">Amount</th><th>For</th><th>Matched payment</th><th>Description</th></tr></thead><tbody>${qb.slice(0, 50).map((bl) => `<tr><td>${mdy(bl.dd)}</td><td>${esc(bl.crew)}</td><td class="n">${money(bl.amount)}</td><td>${bl.kind === "housing" ? "Lodging" : "Labor"} · ${esc(bl.type)}${bl.doc ? ` #${esc(bl.doc)}` : ""}</td><td>${bl.line ? esc(lineLbl[bl.line] || "") : '<span class="faint">none</span>'}</td><td>${esc(bl.desc || "")}</td></tr>`).join("")}</tbody></table></div>${qb.length > 50 ? `<div class="note">${qb.length - 50} older payments not shown.</div>` : ""}`;
+    else h += `<div class="note">No crew bills on this job in QuickBooks yet.</div>`;
+    const extras = X.bills.filter((bl) => !bl.line && X.pairs.some((p) => p.crew === bl.crew && p.has_sched));
+    if (extras.length) h += `<div class="note" style="margin-top:6px"><b>Paid with no scheduled payment:</b> ${extras.map((bl) => `${esc(bl.crew)} ${money(bl.amount)} on ${md(bl.dd)}${bl.kind === "housing" ? " (lodging)" : ""}`).join("; ")}. No scheduled payment was due near these dates.</div>`;
     const est = j.lodging_est + j.lodging_pend;
     const hotels = X.lodg.filter((x) => !x.crew).reduce((t, x) => t + x.amount, 0), toCrew = X.lodg.filter((x) => x.crew).reduce((t, x) => t + x.amount, 0);
     const inPay = X.scheds.reduce((t, x) => t + (x.lodging || 0), 0);
     const leftL = est - hotels - Math.max(toCrew, inPay);
-    h += `<div class="sec"><h3>Lodging and housing <span class="c">estimate ${money(est)} · hotels ${money(hotels)} · crew's Lodging bills ${money(toCrew)} · in the crew's payments ${money(inPay)} · <span class="${leftL < -TOL(est) ? "neg" : ""}">left ${money(leftL)}</span></span></h3>`;
-    h += `<div class="note" style="margin-bottom:8px">Housing reaches QuickBooks three ways: hotels OPI books itself, a crew billing its housing as its own Lodging bill (counted as that crew's pay automatically), or housing folded into the crew's Contract Labor bill. Only the last needs the Housing column above.</div>`;
-    if (X.lodg.length) h += `<div class="ox"><table class="qb"><thead><tr><th>Date</th><th>Paid to</th><th class="n">Amount</th><th>Account</th><th>Is</th></tr></thead><tbody>${X.lodg.slice().sort((a, c) => c.date.localeCompare(a.date)).slice(0, 30).map((x) => `<tr><td>${mdy(pd(x.date))}</td><td>${esc(x.vendor || "")}</td><td class="n">${money(x.amount)}</td><td>${esc(x.acct || "")}</td><td>${x.crew ? `<span class="pill p-look">Crew housing · ${esc(x.crew)}</span>` : "Hotel / travel"}</td></tr>`).join("")}</tbody></table></div>`;
-    else h += `<div class="note">No lodging bills on this job in QuickBooks.${est ? " If the crew is housing itself, it's inside the Contract Labor payments: type it in the Housing column." : ""}</div>`;
+    if (est || X.lodg.length) {
+      h += `<details class="cpo-lod"><summary><b>Lodging and housing</b> <span class="faint">estimate ${money(est)} · hotels ${money(hotels)} · crew's Lodging bills ${money(toCrew)} · in the crew's payments ${money(inPay)} · <span class="${leftL < -TOL(est) ? "neg" : ""}">left ${money(leftL)}</span></span></summary>`;
+      h += X.lodg.length ? `<div class="ox"><table class="qb"><thead><tr><th>Date</th><th>Paid to</th><th class="n">Amount</th><th>Account</th><th>Is</th></tr></thead><tbody>${X.lodg.slice().sort((a, c) => c.date.localeCompare(a.date)).slice(0, 30).map((x) => `<tr><td>${mdy(pd(x.date))}</td><td>${esc(x.vendor || "")}</td><td class="n">${money(x.amount)}</td><td>${esc(x.acct || "")}</td><td>${x.crew ? `<span class="pill p-look">Crew housing · ${esc(x.crew)}</span>` : "Hotel / travel"}</td></tr>`).join("")}</tbody></table></div>` : `<div class="note">No lodging bills on this job in QuickBooks.</div>`;
+      h += `</details>`;
+    }
     h += `</div>`;
 
-    // pending + change log (loaded on open)
+    // (e) pending change orders + change log (loaded on open)
     const xx = st.extra[e];
-    if (!xx) h += `<div class="note">Loading pending change orders and the change log…</div>`;
+    h += `<div class="sec"><h3>Change log <span class="c">every change to this job's crew pay and offers in the app</span></h3>`;
+    if (!xx) h += `<div class="note">Loading the change log…</div>`;
     else {
-      if (xx.pending?.length) h += `<div class="sec"><h3>Pending change orders <span class="c">labor counted in the estimate above</span></h3><ul class="dl">${xx.pending.map((p) => `<li>${esc(p.title || (p.doc_number ? `Estimate ${p.doc_number}` : "Change order"))} · ${money(p.amount || 0)}</li>`).join("")}</ul></div>`;
+      if (xx.pending?.length) h += `<div class="note" style="margin-bottom:6px"><b>Pending change orders</b> (labor counted in the estimate above): ${xx.pending.map((p) => `${esc(p.title || (p.doc_number ? `Estimate ${p.doc_number}` : "Change order"))} ${money(p.amount || 0)}`).join("; ")}</div>`;
       const ACT = { "crew_payment.update": "Changed a payment", "crew_payment.add": "Added a payment", "crew_payment.delete": "Removed a payment", "crew_payment.approved": "Approved", "crew_payment.hold": "Put on hold", "crew_schedule.lodging": "Set housing", "crew_schedule.crew": "Changed the crew", "crew_schedule.generate": "Built a schedule", "crew_schedule.delete": "Removed a schedule", "crew_review.decision": "Recorded a decision" };
       const det = (l) => { const ch = l.detail?.changes; return ch ? Object.entries(ch).map(([k2, v]) => `${k2.replace(/_/g, " ")}: ${v[0] ?? "blank"} to ${v[1] ?? "blank"}`).join("; ") : l.detail?.note || ""; };
-      h += `<div class="sec"><h3>Change log</h3>${xx.log?.length ? `<ul class="dl">${xx.log.slice(0, 25).map((l) => `<li><span class="faint">${md(utcDay(l.at))} ${esc((l.who || "").split("@")[0])}</span> ${esc(ACT[l.action] || l.action)}${det(l) ? `: ${esc(det(l))}` : ""}</li>`).join("")}</ul>` : `<div class="note">No changes in the app yet.</div>`}</div>`;
+      const li = (l) => `<li><span class="faint">${md(utcDay(l.at))} ${esc((l.who || "").split("@")[0])}</span> ${esc(ACT[l.action] || String(l.action).replace(/[._]/g, " "))}${det(l) ? `: ${esc(det(l))}` : ""}</li>`;
+      const lg = xx.log || [];
+      h += lg.length ? `<ul class="dl">${lg.slice(0, 10).map(li).join("")}</ul>${lg.length > 10 ? `<details class="cpo-lod"><summary>Show ${lg.length - 10} older change${lg.length - 10 === 1 ? "" : "s"}</summary><ul class="dl">${lg.slice(10, 200).map(li).join("")}</ul></details>` : ""}` : `<div class="note">No changes in the app yet.</div>`;
     }
+    h += `</div>`;
     const pb = $("#cpPb"), y = pb.scrollTop;
     pb.innerHTML = h;
     pb.scrollTop = top ? 0 : y;
@@ -388,19 +450,6 @@ export async function crewPayPage(routeFn) {
     await load();
     chips(); renderView(); if (st.job) renderPane();
     if (msg) toast(msg);
-  }
-  async function saveLine(inp) {
-    const id = +inp.dataset.id, f = inp.dataset.f, l = D.lines.find((x) => x.id === id); if (!l) return;
-    let body;
-    if (f === "pay") { if (!inp.value || inp.value === l.date) return; body = { pay_date: inp.value }; }
-    else if (f === "inv") { if (!inp.value || inp.value === l.inv) return; body = { send_invoice_date: inp.value }; }
-    else if (f === "amt") { const v = num(inp.value); if (v == null || Math.abs(v - l.amount) < 0.005) { inp.value = Math.round(l.amount).toLocaleString("en-US"); return; } body = { amount: v }; }
-    else if (f === "hz") { const v = inp.value.trim() === "" ? null : num(inp.value); if (v != null && v < 0) return; if ((v || 0) === (l.housing || 0)) return; body = { housing: v }; }
-    inp.disabled = true;
-    try {
-      await api(`/payments/installment/${id}`, { method: "PATCH", body: JSON.stringify(body) });
-      await refresh(f === "pay" ? "Saved. The crew invoice date moved with it unless it was set by hand." : "Saved");
-    } catch (err) { inp.disabled = false; toast(`Couldn't save: ${err?.message || err}`); }
   }
   async function decide(key, status, note) {
     const i = D.issues.find((x) => x.key === key);
@@ -442,7 +491,6 @@ export async function crewPayPage(routeFn) {
     const t = ev.target;
     if (t.closest("#cpX")) return closeJob();
     if (t.closest("#cpBilling")) { const e = st.job; openSetupOverlay({ qboId: e, name: J[e]?.name, onClose: (changed) => { if (changed) { st.extra[e] = null; refresh(); } } }); return; }
-    const fm = t.closest("[data-forms]"); if (fm) { openFormsPanel(fm.dataset.forms, J[fm.dataset.forms]?.name); return; }
     const sh = t.closest("[data-sheet]"); if (sh) { openDocViewer({ drive: sh.dataset.sheet, filename: sh.dataset.fn }); return; }
     const dc = t.closest("[data-dec]"); if (dc) { st.deciding = dc.dataset.dec; renderPane(); const sel = pane.querySelector(`form[data-decide] select`); if (sel) { sel.value = dc.dataset.st; pane.querySelector("form[data-decide] input")?.focus(); } return; }
     const rd = t.closest("[data-redo]"); if (rd) { st.deciding = rd.dataset.redo; renderPane(); return; }
@@ -455,8 +503,6 @@ export async function crewPayPage(routeFn) {
     const fd = new FormData(form);
     decide(form.dataset.decide, fd.get("status"), fd.get("note"));
   });
-  on(pane, "change", (ev) => { const inp = ev.target.closest("input[data-f]"); if (inp) saveLine(inp); });
-  on(pane, "keydown", (ev) => { const inp = ev.target.closest("input[data-f]"); if (inp && ev.key === "Enter") { ev.preventDefault(); inp.blur(); } });
   on(document, "keydown", (ev) => { if (ev.key === "Escape" && pane.classList.contains("open") && !document.querySelector(".dv-backdrop, .pd-backdrop")) closeJob(); });
   on(window, "resize", fit);
   fit();

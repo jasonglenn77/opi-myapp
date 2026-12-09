@@ -16,6 +16,12 @@ import { api } from "../api.js";
 import { escapeHtml as esc } from "./html.js";
 import { mountAssignmentPanel } from "../pages/assignment-panel.js";
 import { mountBillingPanel } from "../pages/billing.js";
+// 12/8 (owner review): the new shared panel; the two old tabs stay behind "Use the old view"
+import { mountSchedulePanel } from "./schedule-panel.js";
+
+const OLD_KEY = "sp-old-view";
+export const useOldView = () => { try { return localStorage.getItem(OLD_KEY) === "1"; } catch (_) { return false; } };
+export const setOldView = (on) => { try { if (on) localStorage.setItem(OLD_KEY, "1"); else localStorage.removeItem(OLD_KEY); } catch (_) {} };
 
 const TABS = [["assignment", "Assignment"], ["schedules", "Schedules"]];
 
@@ -29,11 +35,13 @@ export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", o
           <div class="pd-sub" data-so-sub>Assignment &amp; schedule, the same editors as Project Setup. Changes save as you go.</div></div>
         <a class="pd-btn" href="${setupHref}" data-so-setup>Open in Project Setup →</a>
         <button type="button" class="pd-x" data-so-close aria-label="Close">×</button>
-        <div class="so-tabrow"><div class="tabs" role="tablist" aria-label="Part">${TABS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-so-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join("")}</div>
-          <span class="so-hint" data-so-hint>${tab === "assignment" ? HINT.assignment : HINT.schedules}</span></div>
+        <div class="so-tabrow" data-so-tabrow><div class="tabs" role="tablist" aria-label="Part">${TABS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-so-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join("")}</div>
+          <span class="so-hint" data-so-hint>${tab === "assignment" ? HINT.assignment : HINT.schedules}</span>
+          <button type="button" class="pd-btn" data-so-new>Use the new view</button></div>
         <div class="so-ask" data-so-ask hidden></div>
       </div>
       <div class="pd-body" data-scroll-host>
+        <div data-so-pane="new" hidden></div>
         <div class="su-embed" data-so-pane="assignment"${tab === "assignment" ? "" : " hidden"}></div>
         <div class="su-embed" data-so-pane="schedules"${tab === "schedules" ? "" : " hidden"}></div>
       </div>
@@ -59,6 +67,13 @@ export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", o
 
   async function mount(k) {
     const slot = $(`[data-so-pane="${k}"]`);
+    if (k === "new") {
+      try { await internal(); } catch (_) { /* the panel looks it up too */ }
+      mountSchedulePanel(slot, qboId, { internalId: iid, oldView: () => { setOldView(true); showOld(); },
+        onChange: (kind) => { saved(); if (kind === "assign") { clearTimeout(askT); askT = setTimeout(checkAsk, 600); } } });
+      mounted.add(k);
+      return;
+    }
     if (k === "assignment") {
       try { await internal(); } catch (e) { slot.innerHTML = `<div class="card p-4 text-sm text-red-600">Couldn't open the assignment: ${esc(e?.message || e)}</div>`; return; }
       if (!iid) { slot.innerHTML = `<div class="card p-4 text-sm text-black/55">Opens once the project is in QuickBooks.</div>`; return; }
@@ -88,6 +103,20 @@ export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", o
     } catch (_) { el.hidden = true; }
   }
 
+  // new view (default) vs the old two tabs
+  function showNew() {
+    $("[data-so-tabrow]").hidden = true;
+    $("[data-so-tabrow]").style.display = "none";   // .so-tabrow sets display, which beats [hidden]
+    wrap.querySelectorAll("[data-so-pane]").forEach((p) => { p.hidden = p.dataset.soPane !== "new"; });
+    sub.innerHTML = "Assignment &amp; schedule: the same panel as Project Setup. Changes save as you go.";
+    if (!mounted.has("new")) mount("new");
+  }
+  function showOld() {
+    $("[data-so-tabrow]").hidden = false;
+    $("[data-so-tabrow]").style.display = "";
+    mounted.delete("schedules"); mounted.delete("assignment");   // pick up changes made in the new view
+    show(cur === "new" ? tab : cur);
+  }
   function show(k) {
     cur = k;
     wrap.querySelectorAll("[data-so-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.soTab === k)));
@@ -111,19 +140,20 @@ export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", o
   // Escape closes the overlay unless one of the editors' own pop-ups is on top.
   const onKey = (e) => {
     if (e.key !== "Escape") return;
-    if (document.querySelector(".dv-backdrop") || [...document.body.children].some((el) => el !== wrap && el.style?.zIndex === "100")) return;
+    if (document.querySelector(".dv-backdrop") || document.querySelector(".sp-pop") || document.querySelector(".ep-backdrop") || [...document.body.children].some((el) => el !== wrap && el.style?.zIndex === "100")) return;
     close();
   };
   window.addEventListener("opi:billing-changed", onBilling);
   document.addEventListener("keydown", onKey);
   wrap.addEventListener("click", (e) => {
     if (e.target === wrap || e.target.closest("[data-so-close]")) return close();
+    if (e.target.closest("[data-so-new]")) { setOldView(false); mounted.delete("new"); showNew(); return; }
     const t = e.target.closest("[data-so-tab]");
     if (t) return show(t.dataset.soTab);
     if (e.target.closest("[data-so-setup]")) close();   // the link navigates on its own
   });
   $("[data-so-close]").focus();
-  mount(cur);
+  if (useOldView()) mount(cur); else showNew();
   return { close };
 }
 

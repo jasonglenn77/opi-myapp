@@ -39,6 +39,18 @@ CACHE_SECONDS = 600
 # Display order. "Lifts" is split out of rentals: it's the biggest non-crew cost.
 CATEGORIES = ["Crew labor", "Lifts", "Other rentals", "Materials", "Lodging", "Propane", "Travel", "Other"]
 
+# 2026-12-08 (owner): discount lines on an estimate ("Partnership Appreciation")
+# lower the contract; they are not a negative cost. The estimate's header total
+# is already net of them, so the planned cost simply leaves them out (before this
+# they showed as about -$632K of "Other" cost across 52 jobs). Execs see every
+# discount on Financials > Margins & job cost (app/jobtrack discounts).
+DISCOUNT_WORDS = ("appreciation", "discount")
+
+
+def is_discount(item):
+    name = (item or "").lower()
+    return any(w in name for w in DISCOUNT_WORDS)
+
 
 def category_of(item):
     """Cost line (estimate item or bill item/account) -> category, or None for
@@ -82,7 +94,7 @@ def budget_by_category(conn, ids=None):
             return out
         q = q.bindparams(bindparam("ids", expanding=True))
     for r in conn.execute(q, {"ids": list(ids)} if ids is not None else {}).all():
-        cat = category_of(r[1])
+        cat = None if is_discount(r[1]) else category_of(r[1])
         if cat and r[2]:
             out[str(r[0])][cat] += float(r[2])
     return out
@@ -106,6 +118,11 @@ def budget_by_category(conn, ids=None):
 #   contract      = the accepted estimates' header totals.
 #   margin        = (revenue - cost) / revenue, only when something was billed;
 #                   planned margin = (contract - planned cost) / contract.
+#   contract margin (2026-12-08, job cost & margin tracking) = (contract - cost)
+#                   / contract: the actual margin measured the same way as the
+#                   planned one, so the two compare point for point. Shown only
+#                   once a job has ended (preliminary) and final at Closeout;
+#                   while a job is underway it isn't a margin yet. See track().
 COST_TYPES = ("Bill", "Purchase", "Check", "VendorCredit")
 COST_SIGNED_SQL = """CASE WHEN t.entity_type = 'VendorCredit' THEN -l.amount
          WHEN t.entity_type = 'Purchase' AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.Credit')) = 'true' THEN -l.amount
@@ -156,6 +173,8 @@ def job_money(contract, revenue, planned_cost, cost):
         "margin_pct": round(profit / revenue * 100, 1) if revenue > 0 and cost > 0 else None,
         "planned_cost": round(planned_cost, 2), "planned_profit": round(contract - planned_cost, 2),
         "planned_margin_pct": round((contract - planned_cost) / contract * 100, 1) if contract > 0 and planned_cost > 0 else None,
+        "contract_profit": round(contract - cost, 2),
+        "contract_margin_pct": round((contract - cost) / contract * 100, 1) if contract > 0 and cost > 0 else None,
         "flags": flags,
     }
 
@@ -225,7 +244,7 @@ def _load():
             WHERE t.entity_type = 'Estimate' AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) = 'Pending'
             GROUP BY t.customer_qbo_id, l.item_name
         """)).all():
-            cat = category_of(r[1])
+            cat = None if is_discount(r[1]) else category_of(r[1])
             if cat and r[2]:
                 pend[str(r[0])][cat] += float(r[2])
 
@@ -246,6 +265,7 @@ def _load():
                 pend_contract[str(r[0])] += float(r[2] or 0)
 
         billed = revenue_by_project(conn)    # revenue, still open
+        xt = _extras(conn)                    # 2026-12-08: estimator, customer, discounts, receipts, crew pay plan
 
         act = actual_by_category(conn)
         # 2026-11-30: finished / active / upcoming follow the job's derived status
@@ -278,7 +298,11 @@ def _load():
                      "open_ar": round(billed[pid][1], 2) if pid in billed else 0.0,
                      "est": {c: round(est[pid].get(c, 0.0), 2) for c in cats},
                      "pend": {c: round(pend[pid].get(c, 0.0), 2) for c in cats if pend[pid].get(c)},
-                     "act": {c: round(act[pid].get(c, 0.0), 2) for c in cats}})
+                     "act": {c: round(act[pid].get(c, 0.0), 2) for c in cats},
+                     "estimator": xt["estimator"].get(pid), "customer": xt["customer"].get(pid),
+                     "discount": round(xt["discount"].get(pid, 0.0), 2),
+                     "unbilled": {c: round(v, 2) for c, v in xt["unbilled"].get(pid, {}).items() if v},
+                     "crew_sched": xt["crew_sched"].get(pid), "closed_out": xt["closed_out"].get(pid)})
     return {"jobs": jobs, "built": time.time()}
 
 
@@ -291,6 +315,9 @@ def data_sig():
             "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM project_schedule_items",
             "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM project_pm_status",
             "SELECT COUNT(*) FROM project_closeout_steps WHERE step_key = 'margin' AND status = 'done'",
+            "SELECT CONCAT(COUNT(*), '/', COALESCE(SUM(amount), 0), '/', COALESCE(MAX(matched_at), '')) FROM receipts",
+            "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM project_payment_installments",
+            "SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM opportunities",
             "SELECT CURDATE()"))
 
 
@@ -451,15 +478,193 @@ def job_detail(entity_id, cat):
             WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id = :e
               AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) = 'Pending'
         """), {"e": entity_id}).mappings():
-            if category_of(r["item"]) == cat:
+            if category_of(r["item"]) == cat and not is_discount(r["item"]):
                 pend_cost[r["doc"]] = pend_cost.get(r["doc"], 0.0) + float(r["amount"] or 0)
     pending = [{**c, "category_cost": round(pend_cost[c["doc_number"]], 2) if c.get("doc_number") in pend_cost else None}
                for c in pcos]
     est_out = [{"doc": r["doc"], "item": r["item"], "description": r["description"],
                 "qty": float(r["qty"]) if r["qty"] is not None else None, "amount": float(r["amount"] or 0)}
-               for r in est_lines if category_of(r["item"]) == cat and float(r["amount"] or 0) != 0]
+               for r in est_lines if category_of(r["item"]) == cat and not is_discount(r["item"]) and float(r["amount"] or 0) != 0]
     act_out = [{"type": "Card" if r["type"] == "Purchase" else "Bill", "doc": r["doc"], "date": str(r["date"]),
                 "vendor": r["vendor"] or "Unknown", "item": r["item"], "description": r["description"],
                 "amount": float(r["amount"] or 0)}
                for r in bills if category_of(r["item"]) == cat]
     return {"estimate_lines": est_out, "actual_lines": act_out, "pending_change_orders": pending}
+
+
+# ── Job cost & margin tracking (2026-12-08, owner-approved mock-up) ──────────
+# What each job's money looks like at each stage, used by Financials > Margins &
+# job cost, the Projects Dashboard, Closeout and the cost alerts (app/jobtrack).
+#
+#   upcoming / underway  estimated margin only, never an actual one. Per category:
+#                        spent so far = QuickBooks cost + receipts logged by the
+#                        PM or crew that aren't in QuickBooks yet, against the
+#                        estimate. Heads-up at HEADSUP_PCT of a category before the
+#                        job ends (and ahead of the job's days), over past 100%.
+#                        Crew pay scheduled above the
+#                        estimate's crew labor flags as soon as the schedule exists.
+#   preliminary          from the job's last day: actual margin = (contract - cost)
+#                        / contract. Bills can arrive for FINISHED_AFTER_DAYS.
+#   final                Closeout signed the margin off. 5+ points off the estimate
+#                        needs a reason (closeout margin reasons).
+#   contract             accepted estimates incl. accepted change orders, already
+#                        net of discounts (is_discount).
+HEADSUP_PCT = 0.90
+LOW_PACE = 0.5            # "not recorded yet?": spent under half the job's pace
+LOW_MIN_ESTIMATE = 1000.0
+LOW_MIN_ELAPSED = 0.3
+CREW_TOL_ABS, CREW_TOL_PCT = 250.0, 0.05   # same tolerance as Contractor Payments
+REASON_PTS = 5.0          # Closeout needs a reason when the final margin is this far off
+RECEIPT_CATEGORY = {"travel": "Travel", "materials": "Materials", "propane_fuel": "Propane", "lodging": "Lodging",
+                    "lifts": "Lifts", "rentals": "Other rentals", "other": "Other"}
+ACCEPTED = ("Accepted", "Converted", "Closed")
+
+
+def discount_lines(conn, ids=None):
+    """Discount lines on the latest version of every estimate on a project, one
+    row per estimate: amount is positive (what the customer was given)."""
+    flt = "AND t.customer_qbo_id IN :ids" if ids is not None else ""
+    q = text(f"""
+        WITH latest AS (
+          SELECT t.id, t.qbo_id, t.doc_number, t.txn_date, t.txn_status, t.customer_qbo_id, t.total_amt,
+                 ROW_NUMBER() OVER (PARTITION BY t.customer_qbo_id, COALESCE(t.doc_number, CONCAT('__nd__', t.qbo_id))
+                                    ORDER BY t.id DESC) AS rn
+          FROM qbo_transactions t
+          JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id AND qc.is_project = 1
+          WHERE t.entity_type = 'Estimate' AND (t.total_amt IS NULL OR t.total_amt > 0) {flt})
+        SELECT latest.customer_qbo_id AS e, latest.qbo_id AS est_id, latest.doc_number AS doc, latest.txn_date AS date,
+               latest.txn_status AS status, latest.total_amt AS total, SUM(l.amount) AS amount,
+               GROUP_CONCAT(DISTINCT NULLIF(TRIM(l.description), '') SEPARATOR ' | ') AS note
+        FROM latest JOIN qbo_sales_transaction_lines l ON l.transaction_id = latest.id
+        WHERE latest.rn = 1 AND l.amount <> 0
+          AND (LOWER(l.item_name) LIKE '%appreciation%' OR LOWER(l.item_name) LIKE '%discount%')
+        GROUP BY latest.customer_qbo_id, latest.qbo_id, latest.doc_number, latest.txn_date, latest.txn_status, latest.total_amt""")
+    if ids is not None:
+        if not ids:
+            return []
+        q = q.bindparams(bindparam("ids", expanding=True))
+    return [{"entity_id": str(r["e"]), "estimate_qbo_id": str(r["est_id"]), "doc": r["doc"], "date": str(r["date"]) if r["date"] else None,
+             "status": r["status"], "total": float(r["total"] or 0), "amount": round(-float(r["amount"] or 0), 2), "note": r["note"]}
+            for r in conn.execute(q, {"ids": list(ids)} if ids is not None else {}).mappings().all()]
+
+
+def estimators(conn):
+    """{project qbo_id: quoted_by} from the pipeline: the won opportunity with the
+    biggest value (a project can carry several quotes)."""
+    out = {}
+    for r in conn.execute(text("""
+        SELECT project_qbo_id, quoted_by FROM opportunities
+        WHERE project_qbo_id IS NOT NULL AND quoted_by IS NOT NULL AND quoted_by NOT IN ('', '?')
+        ORDER BY project_qbo_id, (pipeline_status LIKE '100%') DESC,
+                 COALESCE(order_value, contract_value, 0) DESC, id DESC""")).all():
+        out.setdefault(str(r[0]), r[1])
+    return out
+
+
+def _extras(conn):
+    out = {"estimator": estimators(conn), "customer": {}, "discount": defaultdict(float),
+           "unbilled": defaultdict(lambda: defaultdict(float)), "crew_sched": {}, "closed_out": {}}
+    for q, name in conn.execute(text("""
+        SELECT qc.qbo_id, COALESCE(par.display_name, qc.display_name) FROM qbo_customers qc
+        LEFT JOIN qbo_customers par ON par.qbo_id = qc.parent_qbo_id WHERE qc.is_project = 1""")).all():
+        out["customer"][str(q)] = name
+    for d in discount_lines(conn):
+        if d["status"] in ACCEPTED:
+            out["discount"][d["entity_id"]] += d["amount"]
+    for e, cat, amt in conn.execute(text("""
+        SELECT project_qbo_id, category, SUM(amount) FROM receipts
+        WHERE qbo_line_id IS NULL AND project_qbo_id IS NOT NULL GROUP BY project_qbo_id, category""")).all():
+        out["unbilled"][str(e)][RECEIPT_CATEGORY.get(cat, "Other")] += float(amt or 0)
+    for e, total, lodging in conn.execute(text("""
+        SELECT s.entity_id, SUM(i.amount), MAX(s.lodging_included)
+        FROM project_payment_schedules s JOIN project_payment_installments i ON i.schedule_id = s.id
+        GROUP BY s.id, s.entity_id""")).all():
+        cur = out["crew_sched"].setdefault(str(e), {"total": 0.0, "lodging": 0.0})
+        cur["total"] = round(cur["total"] + float(total or 0), 2)
+        cur["lodging"] = round(cur["lodging"] + float(lodging or 0), 2)
+    for e, at in conn.execute(text("""
+        SELECT entity_id, at FROM project_closeout_steps WHERE step_key = 'margin' AND status = 'done'""")).all():
+        out["closed_out"][str(e)] = str(at)[:10] if at else True
+    return out
+
+
+def track(j, today=None):
+    """One job's place in the cost & margin model (see the rules above): phase,
+    estimated / actual margin, the per-category burndown and its flags."""
+    today = today or date.today()
+    contract = float(j.get("contract") or 0)
+    est, act = j.get("est") or {}, j.get("act") or {}
+    unb, pend = j.get("unbilled") or {}, j.get("pend") or {}
+    planned = sum(est.values())
+    cost = sum(act.values())
+    m = job_money(contract, j.get("invoiced"), planned, cost)
+    state = j.get("state")
+    phase = {"upcoming": "upcoming", "active": "underway", "canceled": "canceled"}.get(
+        state, "final" if j.get("closed_out") else "preliminary")
+    end = date.fromisoformat(j["end"])
+    elapsed = _elapsed(j) if phase == "underway" else (0.0 if phase == "upcoming" else 1.0)
+    bills_until = end + timedelta(days=FINISHED_AFTER_DAYS)
+    cats, flags = [], []
+    for c in CATEGORIES:
+        e, a, u, p = float(est.get(c, 0)), float(act.get(c, 0)), float(unb.get(c, 0)), float(pend.get(c, 0))
+        if not (e or a or u or p):
+            continue
+        so_far = a + u
+        used = round(so_far / e, 4) if e > 0 else None
+        if phase in ("underway", "upcoming"):
+            if e <= 0:
+                status = "unbudgeted" if so_far > 0 else "ok"
+            elif so_far > e:
+                status = "over"
+            elif so_far >= HEADSUP_PCT * e and (phase == "upcoming" or (elapsed < 1.0 and used > elapsed + 0.05)):
+                status = "headsup"    # 90%+ used before the job ends, and ahead of its days (a job at its
+                                      # last day with crew labor 100% paid is on plan, not a heads-up)
+            elif phase == "underway" and elapsed >= LOW_MIN_ELAPSED and e >= LOW_MIN_ESTIMATE and used < elapsed * LOW_PACE:
+                status = "low"
+            else:
+                status = "ok"
+        else:
+            if e <= 0:
+                status = "unbudgeted" if a > 0 else "ok"
+            elif a <= 0 and e >= LOW_MIN_ESTIMATE:
+                status = "none"       # nothing recorded: check bills are tagged before trusting the margin
+            elif a > e * (1 + OVER_PCT):
+                status = "over"
+            elif a < e * (1 - OVER_PCT):
+                status = "under"
+            else:
+                status = "ok"
+        row = {"category": c, "estimate": round(e, 2), "pending": round(p, 2), "qbo": round(a, 2), "receipts": round(u, 2),
+               "so_far": round(so_far, 2), "used": used, "status": status,
+               "difference": round(a - e, 2),
+               "margin_pts": round(-(a - e) / contract * 100, 1) if contract > 0 else None}
+        cats.append(row)
+        if status in ("over", "headsup", "low") and phase in ("underway", "upcoming"):
+            flags.append({"kind": status, "category": c, "estimate": row["estimate"], "so_far": row["so_far"], "used": used})
+    crew = None
+    cs = j.get("crew_sched")
+    if cs and cs.get("total"):
+        labor = cs["total"] - (cs.get("lodging") or 0)
+        crew_est = float(est.get("Crew labor", 0)) + float(pend.get("Crew labor", 0))
+        tol = max(CREW_TOL_ABS, CREW_TOL_PCT * crew_est)
+        crew = {"scheduled": round(labor, 2), "lodging_in_schedule": round(cs.get("lodging") or 0, 2),
+                "estimate": round(crew_est, 2), "gap": round(labor - crew_est, 2),
+                "over": crew_est > 0 and labor - crew_est > tol}
+        if crew["over"] and phase in ("upcoming", "underway"):
+            flags.append({"kind": "crewpay", "category": "Crew labor", "estimate": crew["estimate"], "so_far": crew["scheduled"],
+                          "used": round(labor / crew_est, 4) if crew_est else None})
+    est_m = m["planned_margin_pct"]
+    act_m = m["contract_margin_pct"] if phase in ("preliminary", "final") else None
+    gap = round(act_m - est_m, 1) if act_m is not None and est_m is not None else None
+    if phase == "preliminary" and today > bills_until and gap is not None:
+        flags.append({"kind": "signoff", "gap": gap})
+    return {
+        "phase": phase, "elapsed": elapsed, "contract": round(contract, 2), "discount": j.get("discount") or 0.0,
+        "planned_cost": m["planned_cost"], "est_margin_pct": est_m, "est_profit": m["planned_profit"],
+        "cost": m["cost"], "receipts": round(sum(float(v) for v in unb.values()), 2),
+        "so_far": round(cost + sum(float(v) for v in unb.values()), 2),
+        "actual_margin_pct": act_m, "actual_profit": m["contract_profit"] if act_m is not None else None,
+        "gap_pts": gap, "needs_reason": gap is not None and abs(gap) >= REASON_PTS,
+        "bills_until": str(bills_until), "late_bills": phase == "preliminary" and today <= bills_until,
+        "invoiced": m["revenue"], "categories": cats, "crew": crew, "flags": flags,
+    }

@@ -886,9 +886,11 @@ function render(container, entityId, d) {
   if (_wasOpen.size) container.querySelectorAll("details > summary").forEach((sm) => { if (_wasOpen.has(_sumKey(sm))) sm.parentElement.open = true; });
   const only = container.dataset.blOnly;
   if (only) {
+    // 12/8: a comma list shows several parts (the schedule panel's Money summary: "summary,cash,contrib")
+    const parts = new Set(String(only).split(","));
     container.querySelectorAll("[data-bl-sec]").forEach((el) => {
       const k = el.dataset.blSec;
-      el.style.display = k === only || (only === "invoice" && k === "summary") ? "" : "none";
+      el.style.display = parts.has(k) || (parts.has("invoice") && k === "summary") ? "" : "none";
     });
   }
 
@@ -1635,20 +1637,43 @@ function offerDraftEml(to, subject, html, text) {
   ].join("\r\n");
 }
 
-export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent }) {
+// modes (12/9, owner): the schedule panel's one "Send offer" button opens this, and
+// how the offer goes out is picked here: in the app (the crew portal), emailed from
+// Outlook, or already sent outside the app (recorded with its dates and proof).
+// Same endpoints as before: /offers/project/{id} and /offers/project/{id}/outside.
+export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent, modes = false }) {
   const cur = a;
-  let changed = false;
+  let changed = false, changedKind, mode = "app";
   const off = estimateOffer(cur, project, crewLabel);
   const n = (cur.crew_installments || []).length;
   const hzLeft = Math.round(((Number(cur.crew_housing) || 0) - (Number(cur.crew_housing_placed) || 0)) * 100) / 100;   // #39
+  const pick = !!(modes && canSend);
+  const HOW = {
+    app: `The crew boss reads the offer in the crew portal and accepts it there. Edit the wording below if you like, then press <b>Send offer</b>: it records the offer and saves it with the payment schedule in the job's 7 Notes folder.`,
+    email: `Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>Mark offer as sent</b> to record the offer and save the email and the payment schedule in the job's 7 Notes folder. The crew boss can also read it in the crew portal.`,
+    outside: `Already sent it another way (a call, a text, an email from your phone)? Say when it went out and, if the crew already accepted, when and how. Attach the signed offer or the email if you have it: it goes in the job's 7 Notes folder.`,
+  };
+  const today = (() => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; })();
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
   overlay.style.zIndex = "100";
   overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-3xl p-5 flex flex-col" style="max-height:94vh">
     <div class="text-base font-bold text-ink-900">${a.conditional ? "Conditional crew offer · pending change order" : a.offer && a.offer.status === "replaced" ? "Revised crew offer" : "Crew offer"} · ${a.conditional ? "" : "estimate "}#${escapeHtml(a.doc || "")} · ${escapeHtml(crewLabel)}</div>
-    <div class="text-[12px] text-black/50 mb-2">Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.</div>
-    <div class="bl-ofm-f"><label><span>To</span><input class="input text-sm" data-f="to" placeholder="crew boss email"></label>
+    ${pick ? `<div class="flex flex-wrap items-center gap-2 mt-2 mb-2"><span class="text-[12px] font-bold text-black/60">How does it go out?</span>
+      <style>.bl-ofm-seg{display:inline-flex;flex-wrap:wrap;gap:3px;background:#f1f5f9;border-radius:10px;padding:3px}.bl-ofm-seg button{font-size:12.5px;font-weight:700;border:0;border-radius:8px;padding:5px 11px;background:transparent;color:#334155;cursor:pointer}.bl-ofm-seg button[aria-selected="true"]{background:#111827;color:#fff}</style>
+      <div class="bl-ofm-seg" role="tablist" aria-label="How the offer goes out">
+        <button type="button" role="tab" data-mode="app" aria-selected="true">In the app (crew portal)</button>
+        <button type="button" role="tab" data-mode="email" aria-selected="false">Email it (Outlook)</button>
+        <button type="button" role="tab" data-mode="outside" aria-selected="false">Sent outside the app</button></div></div>` : ""}
+    <div class="text-[12px] text-black/50 mb-2" data-howto>${pick ? HOW.app : `Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>${canSend ? "Mark offer as sent" : "Mark as emailed"}</b> to ${canSend ? "record the offer and save" : "save"} the email${canSend ? " and the payment schedule" : ""} in the job's 7 Notes folder. The crew boss can also read it in the crew portal.`}</div>
+    <div class="bl-ofm-f" data-emailf${pick ? ' style="display:none"' : ""}><label><span>To</span><input class="input text-sm" data-f="to" placeholder="crew boss email"></label>
       <label><span>Subject</span><input class="input text-sm" data-f="subject" value="${escapeHtml(offerSubject(a, project))}"></label></div>
+    ${pick ? `<div class="bl-ofm-f" data-outf style="display:none;grid-template-columns:repeat(4,minmax(0,1fr))">
+      <label><span>Sent</span><input type="date" class="input text-sm" data-o="sent" value="${today}"></label>
+      <label><span>Accepted (if it was)</span><input type="date" class="input text-sm" data-o="accepted"></label>
+      <label><span>How</span><select class="input text-sm" data-o="via"><option value="phone">Phone call</option><option value="email">Email</option><option value="text">Text</option><option value="in_person">In person</option><option value="other">Other</option></select></label>
+      <label><span>Note</span><input class="input text-sm" data-o="note" placeholder="e.g. sent from Ashley's email"></label>
+      <label style="grid-column:1/-1"><span>Signed offer or email (optional)</span><input type="file" class="text-sm" data-o="file" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx,.xlsx,.eml,.msg"></label></div>` : ""}
     <div data-sched-note class="rounded-lg border border-black/10 bg-slate-50 px-3 py-2 mb-2 text-[12px] text-black/65">${cur.plan_id
       ? `The customer hasn't approved this change order yet, so the offer says it depends on that approval. The payment schedule in the email is the change order's tentative plan (${n} payment${n === 1 ? "" : "s"}). To change it, close this and edit the plan under <b>Pending: not approved yet</b>, then open the offer again. The crew goes on the job when the change order is approved.`
       : cur.crew_schedule_id
@@ -1657,14 +1682,51 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
     <div data-preview contenteditable="true" class="rounded-xl border border-black/15 p-4 overflow-auto bg-white text-ink-900" style="flex:1 1 auto;min-height:200px">${off.html}</div>
     <div class="mt-3 flex items-center justify-end gap-2 flex-wrap"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
-      <button data-copy class="rounded-lg border border-blue-600 text-blue-700 px-3 py-1.5 text-sm font-semibold hover:bg-blue-50">Copy for email</button>
-      <button data-mail class="rounded-lg border border-blue-600 bg-blue-600 text-white px-3 py-1.5 text-sm font-semibold hover:bg-blue-700" title="Downloads the email as an Outlook draft: open it and it starts in Outlook with the payment table">Open in Outlook</button>
-      ${canSend ? `<button data-send class="btn-primary text-sm px-4 py-1.5">Mark offer as sent</button>`
-        : (cur.offer && cur.offer.id && ["sent", "crew_accepted", "accepted"].includes(cur.offer.status) ? `<button data-emailed class="btn-primary text-sm px-4 py-1.5">Mark as emailed</button>` : "")}</div></div>`;
+      <button data-copy class="rounded-lg border border-blue-600 text-blue-700 px-3 py-1.5 text-sm font-semibold hover:bg-blue-50"${pick ? ' style="display:none"' : ""}>Copy for email</button>
+      <button data-mail class="rounded-lg border border-blue-600 bg-blue-600 text-white px-3 py-1.5 text-sm font-semibold hover:bg-blue-700" title="Downloads the email as an Outlook draft: open it and it starts in Outlook with the payment table"${pick ? ' style="display:none"' : ""}>Open in Outlook</button>
+      ${canSend ? `<button data-send class="btn-primary text-sm px-4 py-1.5">${pick ? "Send offer" : "Mark offer as sent"}</button>`
+        : (cur.offer && cur.offer.id && ["sent", "crew_accepted", "accepted"].includes(cur.offer.status) ? `<button data-emailed class="btn-primary text-sm px-4 py-1.5">Mark as emailed</button>` : "")}
+      ${pick ? `<button data-outside class="btn-primary text-sm px-4 py-1.5" style="display:none">Record it</button>` : ""}</div></div>`;
   document.body.appendChild(overlay);
   const pv = overlay.querySelector("[data-preview]");
   const msg = overlay.querySelector("[data-msg]");
-  const close = () => { overlay.remove(); if (changed && onSent) onSent(); };
+  const close = () => { overlay.remove(); if (changed && onSent) onSent(changedKind); };
+  if (pick) {
+    const q = (s) => overlay.querySelector(s);
+    overlay.querySelectorAll("[data-mode]").forEach((t) => t.addEventListener("click", () => {
+      const m = t.dataset.mode; mode = m;
+      overlay.querySelectorAll("[data-mode]").forEach((x) => x.setAttribute("aria-selected", String(x === t)));
+      q("[data-howto]").innerHTML = HOW[m];
+      const vis = (s2, on) => { const el = q(s2); if (el) el.style.display = on ? "" : "none"; };
+      vis("[data-emailf]", m === "email"); vis("[data-outf]", m === "outside");
+      vis("[data-copy]", m === "email"); vis("[data-mail]", m === "email");
+      vis("[data-send]", m !== "outside"); vis("[data-outside]", m === "outside");
+      q("[data-send]").textContent = m === "email" ? "Mark offer as sent" : "Send offer";
+      pv.style.display = m === "outside" ? "none" : "";
+      msg.textContent = "";
+    }));
+    q("[data-outside]").addEventListener("click", async (e) => {
+      const b = e.currentTarget, o = (k) => q(`[data-o="${k}"]`);
+      const sent = o("sent").value, acc = o("accepted").value || null;
+      if (!sent) { say("When was it sent?", true); return; }
+      b.disabled = true; say("Saving…");
+      try {
+        let proof = null;
+        const file = o("file").files && o("file").files[0];
+        if (file) {
+          const up = new FormData(); up.append("file", file);
+          const u = await api(`/documents/project/${encodeURIComponent(entityId)}?folder=7_notes`, { method: "POST", body: up });
+          proof = u && u.id ? u.id : null;
+        }
+        const r = await api(`/offers/project/${encodeURIComponent(entityId)}/outside`, { method: "POST", body: JSON.stringify({
+          crew_id: Number(cur.crew_id), labor_amount: Number(cur.labor) || null, sent_date: sent, accepted_date: acc,
+          estimate_qbo_id: cur.qbo_id, via: o("via").value, note: o("note").value.trim() || null, proof_document_id: proof }) });
+        panelNote(null, r && r.assigned === false && r.assign_error ? `Recorded. The crew wasn't put on the schedule: ${r.assign_error}` : "Recorded: sent outside the app.");
+        changed = true; changedKind = "assign";
+        close();
+      } catch (err) { b.disabled = false; say("Couldn't save: " + (err?.message || "error"), true); }
+    });
+  }
 
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("[data-close]").addEventListener("click", close);
@@ -1721,7 +1783,7 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
       const labor = ((Number(cur.labor) || 0) + (Number(cur.crew_housing) || 0)) || off.labor;   // #32: the offer's total
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
         crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
-        script_html: pv.innerHTML, script_text: pv.innerText, to: fld("to").value.trim() || null, subject: fld("subject").value,
+        script_html: pv.innerHTML, script_text: pv.innerText, to: pick && mode !== "email" ? null : (fld("to").value.trim() || null), subject: fld("subject").value,
         plan_id: cur.plan_id || null }) });
       const files = (r.docs || []).map((d) => d.filename);
       panelNote(null, files.length ? `Offer recorded. Saved in 7 Notes: ${files.join(", ")}` : (r.docs_error ? `Offer recorded. The files didn't save: ${r.docs_error}` : "Offer recorded."));

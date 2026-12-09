@@ -29,7 +29,7 @@ import { runningPage } from "./pages/running.js";
 import { moneyPage } from "./pages/money.js";
 import { overviewPage } from "./pages/overview.js";
 import { projectsDashboardPage } from "./pages/projects-dashboard.js";
-import { customersPage } from "./pages/customers.js";
+// Customers page retired 12/9 (owner): #/customers redirects to Contacts (pages/customers.js kept, unused)
 import { contactsPage } from "./pages/contacts.js";
 import { pipelinePage } from "./pages/opportunities.js";
 import { settingsPage, lookupValuesPage, rateTablesPage } from "./pages/settings.js";
@@ -61,7 +61,7 @@ const ROUTE_CAPS = {
   "#/revenue":    "page.cashflow",
   "#/crew-payments": "page.cashflow",
   "#/crew-payments/checks": "page.cashflow",
-  "#/customers":  "page.customers",
+  "#/customers":  "page.customers",   // retired 12/9: redirects to #/contacts (kept for landing order)
   "#/pipeline":   "page.estimate",
   "#/estimate":   "page.estimate",
   "#/estimating": "page.estimate",
@@ -285,7 +285,7 @@ async function routePage() {
   }
   if (hash === "#/cashflow") return cashflowPage(route);
   if (hash === "#/revenue") { location.replace("#/cashflow-plan?tab=pnl"); return; }
-  if (hash === "#/customers") return customersPage(route);
+  if (hash === "#/customers") { location.replace("#/contacts"); return; }   // Customers retired 12/9
   if (hash === "#/contacts") return contactsPage(route);
   if (hash.split("?")[0] === "#/pipeline") return pipelinePage(route);   // ?q= prefills the search (Customers links)
   if (hash.startsWith("#/entity/")) {
@@ -296,7 +296,7 @@ async function routePage() {
       if (m[3]) { try { sessionStorage.setItem("opi_entity_tab", m[3]); } catch (_) {} }
       return entityDetailPage(route, { entityType: m[1], entityId: decodeURIComponent(m[2]) });
     }
-    location.hash = "#/customers";
+    location.hash = "#/pm";
     return;
   }
   if (hash === "#/settings/lookups") return lookupValuesPage(route);
@@ -318,7 +318,7 @@ async function routePage() {
   if (hash === "#/schedule2") return schedule2Page(route);
   if (hash === "#/assignment") return assignmentRetiredPage(route);   // retired: points to Project Setup / All Projects
   if (hash.split("?")[0] === "#/setup") return setupPage(route);   // #/setup?job=<key> opens that job (bell alerts)
-  if (hash === "#/closeout") return closeoutPage(route);
+  if (hash.split("?")[0] === "#/closeout") return closeoutPage(route);   // ?job=<id> opens that job (12/8 cost alerts)
   if (hash === "#/issues") return issuesPage(route);
   if (hash === "#/change-orders") return changeOrdersRegisterPage(route);
   if (hash === "#/pay-dates") return payDatesPage(route);

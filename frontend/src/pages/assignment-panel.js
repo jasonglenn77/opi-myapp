@@ -84,18 +84,28 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   // Keep what's on screen while reloading (an empty "Loading…" box made the
   // page jump after every save).
   if (!container.querySelector(".ap-root")) container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading assignment…</div>`;
-  let bundle;
+  // 2026-11-18: assignments per estimate, in work packages (app/packages). The
+  // lines below are each package's date ranges; PM and crew are picked per
+  // estimate; overage is the project's. Falls back to the plain line list.
+  // 12/9 (speed): opts.preload = { bundle, pk } the caller already has (the schedule
+  // panel), used for the first draw only; opts.onLoad(promise) hands each later load
+  // to the caller, so its refresh after a save reuses it instead of fetching again.
+  const pre = opts.preload;
+  opts.preload = null;
+  const loadP = pre && pre.bundle ? Promise.resolve(pre) : (async () => {
+    const b = await api(`/assignment/bundle?qbo_customer_id=${encodeURIComponent(qboCustomerId)}`);
+    let p = null;
+    try { p = b.qbo && b.qbo.qbo_id ? await api(`/packages/${encodeURIComponent(b.qbo.qbo_id)}`) : null; } catch (_) { p = null; }
+    return { bundle: b, pk: p };
+  })();
+  if (!(pre && pre.bundle) && opts.onLoad) opts.onLoad(loadP);
+  let bundle, pk = null;
   try {
-    bundle = await api(`/assignment/bundle?qbo_customer_id=${encodeURIComponent(qboCustomerId)}`);
+    ({ bundle, pk } = await loadP);
   } catch (e) {
     container.innerHTML = `<div class="p-4 text-sm text-red-600">Failed to load assignment: ${escapeHtml(e?.message || String(e))}</div>`;
     return;
   }
-  // 2026-11-18: assignments per estimate, in work packages (app/packages). The
-  // lines below are each package's date ranges; PM and crew are picked per
-  // estimate; overage is the project's. Falls back to the plain line list.
-  let pk = null;
-  try { pk = bundle.qbo && bundle.qbo.qbo_id ? await api(`/packages/${encodeURIComponent(bundle.qbo.qbo_id)}`) : null; } catch (_) { pk = null; }
   const pkMode = !!(pk && (pk.packages || []).length);
   const pms = bundle.project_managers || [];
   const items = (bundle.schedule_items || []).map((it) => ({ ...it }));   // local, mutable
@@ -185,7 +195,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       <div class="ap-deck">
         ${has("details") ? field("Wire", `<label class="inline-flex items-center" style="height:30px;"><input data-f="wire_guidance" type="checkbox" class="h-4 w-4 cursor-pointer" ${it.wire_guidance ? "checked" : ""}/></label>`) : ""}
         ${has("details") ? field("Travel", `<select data-f="travel_days" class="input text-xs py-1.5 w-20">${travelOptions(it.travel_days)}</select>`) : ""}
-        ${has("dates") || has("crew") ? field("Days off", `<button type="button" data-nwd-edit="${it.id}" class="nwd-btn" title="Non-working days (weekends off / specific dates)">${nonWorkingButtonLabel(it.non_working)}</button>`) : ""}
+        ${has("dates") || has("crew") || has("details") ? field("Days off", `<button type="button" data-nwd-edit="${it.id}" class="nwd-btn" title="Non-working days (weekends off / specific dates)">${nonWorkingButtonLabel(it.non_working)}</button>`) : ""}
         ${has("details") ? field("Equipment", `<select data-f="equipment_type" class="input text-xs py-1.5 w-28">${equipOptions(it.equipment_type)}</select>`) : ""}
         ${has("notes") ? field("Notes", `<input data-f="notes" type="text" value="${escapeHtml(it.notes || "")}" placeholder="—" title="${escapeHtml(it.notes || "")}" class="input text-xs py-1.5 w-full"/>`, "ap-notes") : ""}
         <div class="ap-f ap-actions">
@@ -217,10 +227,11 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
     : `<div class="py-4 text-center text-sm text-black/40">No schedule items yet — add one below.</div>`;
 
   const allCanceled = items.length > 0 && items.every((x) => x.status === "canceled");
-  const cancelBtn = !has("dates") ? "" : allCanceled
+  // 12/8: the shared schedule panel leaves Hold and Cancel out (owner deciding on them)
+  const cancelBtn = !has("dates") || opts.noHoldCancel ? "" : allCanceled
     ? `<div class="hold-bar-wrap hold-on"><span class="hold-pill">Canceled</span><span class="hold-bar-txt">This project is canceled.</span><button type="button" class="hold-btn hold-btn-go" data-restore>Restore</button></div>`
     : `<div class="flex justify-end -mt-1 mb-2"><button type="button" class="text-[11px] text-black/45 hover:text-red-600 underline decoration-dotted" data-cancelproj>Cancel this project…</button></div>`;
-  const holdBar = !has("dates") || allCanceled ? "" : hold
+  const holdBar = !has("dates") || allCanceled || (opts.noHoldCancel && !hold) ? "" : hold
     ? `<div class="hold-bar-wrap hold-on" data-hold-bar title="${escapeHtml(holdTitle(hold))}">
         <span class="hold-pill${hold.overdue ? " hold-pill-late" : ""}">On hold until ${fmtHd(hold.expected_resume)}</span>
         <span class="hold-bar-txt">Since <b>${fmtHd(hold.hold_start)}</b>${hold.shift_days ? ` · remaining work moved <b>${hold.shift_days} days</b>` : ""}${hold.reason ? ` · ${escapeHtml(hold.reason)}` : ""}${hold.note ? ` <span class="text-black/45">— ${escapeHtml(hold.note)}</span>` : ""}${hold.overdue ? ` · <b style="color:#b91c1c">resume date has passed</b>` : ""}${hold.created_by_name ? ` <span class="text-black/40">(${escapeHtml(hold.created_by_name)})</span>` : ""}</span>
@@ -329,7 +340,8 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   }
   function packagesHtml() {
     const lineIdx = new Map(items.map((it, i) => [String(it.id), i]));
-    return pk.packages.map((p) => {
+    // 12/8 schedule panel: opts.packageId shows one package (its Dates expander)
+    return pk.packages.filter((p) => opts.packageId == null || String(p.id) === String(opts.packageId)).map((p) => {
       const all = (pk.estimates || []).filter((e) => e.package_id === p.id);
       const live = (e) => e.accepted || e.status === "Pending";
       const mine = all.filter(live), dropped = all.filter((e) => !live(e));

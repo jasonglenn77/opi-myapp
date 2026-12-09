@@ -28,6 +28,33 @@ _cache = {"at": 0.0, "data": None}
 _lock = threading.Lock()
 
 
+def _cached(cache, lock, fn, fresh):
+    """Built payload, rebuilt in the background once older than TTL so no
+    viewer waits on a rebuild (12/8: a cold build took ~18 s on dev and every
+    90 s one viewer waited it out, past nginx's 60 s limit under load -> 504).
+    Only a missing payload (startup, bust()) or ?fresh=1 builds while waiting."""
+    if fresh or not cache["data"]:
+        with lock:
+            if fresh or not cache["data"]:
+                cache["data"] = fn()
+                cache["at"] = time.time()
+            return cache["data"]
+    if time.time() - cache["at"] > TTL and not cache.get("busy"):
+        cache["busy"] = True
+
+        def run():
+            try:
+                with lock:
+                    cache["data"] = fn()
+                    cache["at"] = time.time()
+            except Exception:
+                pass
+            finally:
+                cache["busy"] = False
+        threading.Thread(target=run, daemon=True).start()
+    return cache["data"]
+
+
 def _x(sql, *names):
     t = text(sql)
     for n in names:
@@ -133,11 +160,7 @@ def build():
 
 @router.get("/dashboard")
 def dashboard(fresh: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
-    with _lock:
-        if fresh or not _cache["data"] or time.time() - _cache["at"] > TTL:
-            _cache["data"] = build()
-            _cache["at"] = time.time()
-        d = _cache["data"]
+    d = _cached(_cache, _lock, build, fresh)
     fin = has_capability(user, PAGE_FINANCIALS)
     me = None
     pm_id = user.get("project_manager_id")
@@ -193,11 +216,7 @@ def build_setup():
 
 @router.get("/dashboard/setup")
 def dashboard_setup(fresh: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
-    with _slock:
-        if fresh or not _scache["data"] or time.time() - _scache["at"] > TTL:
-            _scache["data"] = build_setup()
-            _scache["at"] = time.time()
-        d = _scache["data"]
+    d = _cached(_scache, _slock, build_setup, fresh)
     return {**d, "can_setup": has_capability(user, "page.assignment")}
 
 

@@ -124,6 +124,13 @@ def build():
                    (SELECT d.id FROM documents d WHERE d.source_drive_id = s.source_file_id
                      ORDER BY d.entity_id = s.entity_id DESC, d.id DESC LIMIT 1) AS doc_id
             FROM project_payment_schedules s WHERE s.entity_id IN :es ORDER BY s.id""", "es"), {"es": cand}).mappings()]
+        # each schedule's estimate: status (Rejected ones are hidden on the page) and total (12/9)
+        est_info = {}
+        for r in conn.execute(_x("""
+            SELECT customer_qbo_id AS e, doc_number AS doc, txn_status AS st, total_amt AS amt
+            FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :es ORDER BY id""", "es"),
+                {"es": cand}).mappings():
+            est_info[(str(r["e"]), str(r["doc"]))] = {"status": r["st"] or "", "total": float(r["amt"] or 0)}
         insts = defaultdict(list)
         if scheds:
             for r in conn.execute(_x("""
@@ -187,7 +194,9 @@ def build():
         sched_out.append({"id": s["id"], "e": e, "crew": crew, "est": s["estimate_doc_number"], "source": s["source"],
                           "file_id": s["source_file_id"], "file": s["source_file_name"], "modified": _iso(s["source_modified"]),
                           "lodging": float(s["lodging_included"] or 0), "lead": int(s["invoice_lead_days"] or 7),
-                          "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in rows), 2)})
+                          "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in rows), 2),
+                          "est_status": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status", ""),
+                          "est_total": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("total")})
     cyc = Cycle([l["d"] for l in lines])
     k_now = cyc.k(today)
     if cyc.friday(k_now) < today:

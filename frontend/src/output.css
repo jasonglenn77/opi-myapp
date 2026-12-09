@@ -21004,6 +21004,84 @@ html.cpx-noscroll{
   color:#be123c
 }
 
+/* customer sign-in (12/9) */
+
+.cpx-signin form{
+  margin-top:16px
+}
+
+.cpx-signin label{
+  display:block;
+  font-size:13px;
+  font-weight:700;
+  color:#111827;
+  margin-bottom:6px
+}
+
+.cpx-si-row{
+  display:flex;
+  gap:8px;
+  flex-wrap:wrap
+}
+
+.cpx-si-row input{
+  flex:1 1 220px;
+  min-width:0;
+  font-size:16px;
+  min-height:44px;
+  padding:8px 12px;
+  border:1px solid #cbd5e1;
+  border-radius:10px;
+  color:#111827;
+  background:#fff
+}
+
+.cpx-si-row input:focus{
+  outline:2px solid #2f6b4f;
+  outline-offset:1px;
+  border-color:#2f6b4f
+}
+
+.cpx-si-row input[aria-invalid=true]{
+  border-color:#be123c
+}
+
+.cpx-si-row button{
+  min-height:44px;
+  padding:0 16px;
+  border:0;
+  border-radius:10px;
+  background:#2f6b4f;
+  color:#fff;
+  font-weight:700;
+  font-size:14px;
+  cursor:pointer
+}
+
+.cpx-si-row button:disabled{
+  opacity:.6;
+  cursor:default
+}
+
+.cpx-si-row button:focus-visible{
+  outline:2px solid #111827;
+  outline-offset:2px
+}
+
+.cpx-msg p.cpx-si-help{
+  margin-top:14px;
+  font-size:13px
+}
+
+.cpx-msg p.cpx-si-note{
+  margin-top:10px
+}
+
+.cpx-msg a{
+  color:#2f6b4f;
+  font-weight:600
+}
+
 .cpx-c{
   padding:14px 16px;
   color:#111827
@@ -25365,7 +25443,7 @@ html.cpx-noscroll{
   max-width:none;
 }
 
-/* Schedule2 crew view (12/7): darker line between crew companies; a job on N crews is N rows tall */
+/* Schedule2 crew view: darker line between crew companies (12/7); one row per job (12/9) */
 
 .s2 .trow.cogrp{
   border-top:2px solid #64748b
@@ -25375,57 +25453,10 @@ html.cpx-noscroll{
   background:#eef2f7
 }
 
-.s2 .coblk{
-  border-bottom:0
-}
-
-.s2 .coblk .cl{
-  position:absolute;
-  left:0;
-  right:0;
-  height:0;
-  border-top:1px dashed rgba(15,23,42,.08)
-}
-
-.s2 .coblk .cl.capline{
-  border-top:2px dashed #e11d48
-}
-
-.s2 .coblk .overcap{
-  position:absolute;
-  left:0;
-  right:0;
-  background:rgba(225,29,72,.06)
-}
-
-.s2 .coblk .lab{
-  display:flex;
-  align-items:flex-end
-}
-
-.s2 .coblk .ovl{
-  font-size:11px;
-  font-weight:700;
-  color:#be123c;
-  background:#fff1f2;
-  border:1px solid #fecdd3;
-  border-radius:999px;
-  padding:1px 7px
-}
-
 .s2 .jb small{
   font-size:11px;
   font-weight:500;
   opacity:.9
-}
-
-.s2 .jb.tall{
-  line-height:16px;
-  padding-top:3px
-}
-
-.s2 .jb.tall .t{
-  white-space:nowrap
 }
 
 .s2 .sgn{
@@ -26586,6 +26617,20 @@ html.cpx-noscroll{
   .lg\:text-3xl {
     font-size: 1.875rem;
     line-height: 2.25rem;
+  }
+}
+
+@media (min-width: 1280px) {
+  .xl\:col-span-2 {
+    grid-column: span 2 / span 2;
+  }
+
+  .xl\:grid-cols-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .xl\:grid-cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

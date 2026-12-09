@@ -80,7 +80,7 @@ function resolveBackLink(entityType, entityId) {
       return { hash: b.hash, label: b.label };
     }
   } catch (_) {}
-  return entityType === "project" ? { hash: "#/projects", label: "All Projects" } : { hash: "#/customers", label: "Customers" };
+  return entityType === "project" ? { hash: "#/projects", label: "All Projects" } : { hash: "#/pm", label: "Projects Dashboard" };   // Customers retired 12/9
 }
 
 export async function entityDetailPage(routeFn, { entityType, entityId }) {

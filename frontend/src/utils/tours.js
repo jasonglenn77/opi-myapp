@@ -50,17 +50,7 @@ export const TOURS = {
       { el: "#pMetrics", title: "The totals", body: "How much is open, quoted, won and lost for what's shown below." },
       { el: "#pFilters", title: "Stages and filters", body: "Pick a stage (Open, Received, Quoting, Sent, Won, Lost, Declined) or All. \"No customer\" lists quotes not yet tied to a QuickBooks customer.\n+ New adds an RFQ; Refresh from B151 pulls in the sheet's latest rows." },
       { el: "#pList", title: "The opportunities", body: "One row per RFQ or quote: status, last contact, quote number, estimator and dates. Click a heading to sort or filter. Expand a row for its documents and quote revisions; a won quote links to the project it became.\nWorkbook ↗ opens the quote's Quoting Metrics sheet in Drive: the B151 row's link, or, when that's empty, the workbook named after the quote number." },
-      { title: "Next", body: "• A won job's setup → Project Setup\n• The customer's other quotes and jobs → Customers\n• Win rate and quote totals over time → Overview" },
-    ],
-  },
-  "#/customers": {
-    title: "Customers",
-    steps: [
-      { title: "Customers", body: "Every customer and dealer, built from QuickBooks: their quotes in the pipeline, their projects, and older QuickBooks jobs. Use it to see the whole relationship with one company." },
-      { el: "#custSearch", title: "Find a customer", body: "Type part of a name." },
-      { el: "#cardControls", title: "Show and sort", body: "Show customers with pipeline quotes, projects or older jobs, and sort the cards." },
-      { el: "#custCards", title: "Customer cards", body: "Each card shows the customer's quotes, projects and totals. Click it to open the full history." },
-      { title: "Next", body: "• People at a customer → Contacts\n• Give a customer a link to their projects → Customer Portal" },
+      { title: "Next", body: "• A won job's setup → Project Setup\n• The people at a customer → Contacts\n• Win rate and quote totals over time → Overview" },
     ],
   },
   "#/contacts": {
