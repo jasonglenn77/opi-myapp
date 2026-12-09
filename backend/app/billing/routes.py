@@ -402,12 +402,12 @@ def _estimates_for_billing(conn, entity_id):
         SELECT t.qbo_id, t.doc_number, t.txn_date, t.total_amt AS value,
                ROUND(SUM(CASE WHEN sl.item_name LIKE 'Contract Labor%'
                               THEN COALESCE(sl.cost_amount, sl.amount) ELSE 0 END), 2) AS labor,
-               JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) AS txn_status,
+               t.txn_status,
                JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.AcceptedDate')) AS accepted_date
         FROM qbo_transactions t
         LEFT JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = t.id
         WHERE t.entity_type='Estimate' AND t.customer_qbo_id = :e
-        GROUP BY t.qbo_id, t.doc_number, t.txn_date, t.total_amt, txn_status, accepted_date
+        GROUP BY t.qbo_id, t.doc_number, t.txn_date, t.total_amt, t.txn_status, accepted_date
         ORDER BY t.txn_date, t.doc_number
     """), {"e": entity_id}).mappings().all()
     hdrs = {str(r["estimate_qbo_id"]): r for r in conn.execute(text(
