@@ -23,8 +23,11 @@ _SYS = {"id": None, "email": "system", "role": "system", "capabilities": set()}
 
 
 def _cash():
+    # The forecast the Cash Flow page shows (forecast-v2: typed opening cash,
+    # expected-paid dates, the project schedules), next 13 weeks. Not the older
+    # /cashflow/forecast model, which starts from $0.
     from app.cashflow import service
-    d = service.generate_forecast(start_date=None, opening_balance=0.0, inc_active=True, inc_awarded=True, inc_jobcost=True)
+    d = service.generate_forecast_v2(start_date=None, weeks=13)
     end = (d.get("summary") or {}).get("ending") or []
     weeks = d.get("week_ends") or []
     if not end:
