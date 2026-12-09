@@ -14,7 +14,7 @@ const TILES = [
       const d = await api("/today/cash");
       const lo = d.low, at = d.at;
       if (!at) return { value: "—", caption: "No forecast yet", at: d.as_of };
-      return { value: money0(lo), caption: `Week ending ${new Date(at + "T00:00:00").toLocaleDateString([], { month: "short", day: "numeric" })} · Cash Flow forecast`, bad: lo < 0, at: d.as_of };
+      return { value: money0(lo), caption: `Week ending ${new Date(at + "T00:00:00").toLocaleDateString([], { month: "short", day: "numeric" })} · starts from Cash Flow's opening balance of ${money0(d.opening || 0)}`, bad: lo < 0, at: d.as_of };
     } },
   { key: "setup", cap: "page.assignment", href: "#/setup", label: "New jobs to set up", load: async () => {
       const d = await api("/today/setup");

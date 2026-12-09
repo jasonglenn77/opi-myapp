@@ -30,10 +30,13 @@ def _cash():
     d = service.generate_forecast_v2(start_date=None, weeks=13)
     end = (d.get("summary") or {}).get("ending") or []
     weeks = d.get("week_ends") or []
+    op = (d.get("summary") or {}).get("opening")
+    opening = float(op[0] if isinstance(op, list) and op else (op or 0))
     if not end:
-        return {"low": None, "at": None}
+        return {"low": None, "at": None, "opening": round(opening, 2)}
     i = min(range(len(end)), key=lambda k: end[k])
-    return {"low": round(float(end[i]), 2), "at": str(weeks[i]) if i < len(weeks) else None}
+    return {"low": round(float(end[i]), 2), "at": str(weeks[i]) if i < len(weeks) else None,
+            "opening": round(opening, 2)}   # 12/9: the tile says which opening it starts from
 
 
 def _setup():
