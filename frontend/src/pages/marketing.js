@@ -112,7 +112,7 @@ export async function marketingPage(routeFn) {
     listEl.innerHTML = rows.length ? rows.map(itemHtml).join("") : `<div class="mk-empty">Nothing here yet.</div>`;
   };
   const load = async () => {
-    try { items = (await api("/api/marketing")).items || []; render(); }
+    try { items = (await api("/marketing")).items || []; render(); }
     catch (e) { listEl.innerHTML = `<div class="mk-empty">Couldn't load: ${esc(e.message)}</div>`; }
   };
 
@@ -125,7 +125,7 @@ export async function marketingPage(routeFn) {
 
   listEl.addEventListener("change", async (e) => {
     const s = e.target.closest(".mk-status"); if (!s) return;
-    try { await api(`/api/marketing/${s.dataset.id}`, { method: "PATCH", body: JSON.stringify({ status: s.value }) });
+    try { await api(`/marketing/${s.dataset.id}`, { method: "PATCH", body: JSON.stringify({ status: s.value }) });
       const it = items.find((x) => String(x.id) === s.dataset.id); if (it) it.status = s.value; }
     catch (err) { alert("Couldn't save: " + err.message); }
   });
@@ -133,7 +133,7 @@ export async function marketingPage(routeFn) {
     const a = e.target.closest(".mk-file"); if (!a) return;
     e.preventDefault();
     const w = window.open("", "_blank");
-    try { const r = await api(`/api/marketing/file/${a.dataset.doc}`); if (w) w.location = r.url; else location.href = r.url; }
+    try { const r = await api(`/marketing/file/${a.dataset.doc}`); if (w) w.location = r.url; else location.href = r.url; }
     catch (err) { if (w) w.close(); alert("Couldn't open the file: " + err.message); }
   });
 
@@ -156,11 +156,11 @@ export async function marketingPage(routeFn) {
     const data = Object.fromEntries(new FormData(form).entries());
     btn.disabled = true; msg.textContent = "Sending…";
     try {
-      const r = await api("/api/marketing", { method: "POST", body: JSON.stringify(data) });
+      const r = await api("/marketing", { method: "POST", body: JSON.stringify(data) });
       for (let n = 0; n < chosen.length; n++) {
         msg.textContent = `Uploading ${n + 1} of ${chosen.length}…`;
         const fd = new FormData(); fd.append("file", chosen[n]);
-        await api(`/api/marketing/${r.id}/files`, { method: "POST", body: fd });
+        await api(`/marketing/${r.id}/files`, { method: "POST", body: fd });
       }
       form.reset(); chosen = []; showChosen();
       msg.textContent = "Sent. Thank you!";
