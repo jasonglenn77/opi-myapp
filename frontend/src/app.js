@@ -31,6 +31,7 @@ import { overviewPage } from "./pages/overview.js";
 import { projectsDashboardPage } from "./pages/projects-dashboard.js";
 // Customers page retired 12/9 (owner): #/customers redirects to Contacts (pages/customers.js kept, unused)
 import { contactsPage } from "./pages/contacts.js";
+import { marketingPage } from "./pages/marketing.js";
 import { pipelinePage } from "./pages/opportunities.js";
 import { settingsPage, lookupValuesPage, rateTablesPage } from "./pages/settings.js";
 import { estimateTrackingPage } from "./pages/estimate-tracking.js";
@@ -287,6 +288,7 @@ async function routePage() {
   if (hash === "#/revenue") { location.replace("#/cashflow-plan?tab=pnl"); return; }
   if (hash === "#/customers") { location.replace("#/contacts"); return; }   // Customers retired 12/9
   if (hash === "#/contacts") return contactsPage(route);
+  if (hash === "#/marketing") return marketingPage(route);
   if (hash.split("?")[0] === "#/pipeline") return pipelinePage(route);   // ?q= prefills the search (Customers links)
   if (hash.startsWith("#/entity/")) {
     const m = hash.match(/^#\/entity\/(estimate|job|project)\/([^?]+)(?:\?tab=([a-z]+))?$/);
