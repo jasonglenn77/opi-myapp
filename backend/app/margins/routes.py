@@ -25,7 +25,15 @@ router = APIRouter(prefix="/api/margins", tags=["margins"])
 
 @router.get("")
 def margins(months: int = 12, user=Depends(require_capability("page.financials"))):
+    # 12/8 perf: built in the background and kept up to 10 minutes (app/swr.py);
+    # finished jobs' numbers barely move within that.
+    from app import swr
     months = max(1, min(int(months), 36))
+    rows, at = swr.get(f"margins:{months}", 600, lambda: _rows(months))
+    return {**rows, "as_of": at}
+
+
+def _rows(months):
     today = date.today()
     y, m = today.year, today.month - (months - 1)
     while m <= 0:

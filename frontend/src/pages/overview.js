@@ -310,7 +310,7 @@ export async function overviewPage(routeFn) {
     const reviewTile = tile("#/review", "Data Review", openRv != null ? openRv.toLocaleString() : "…", openRv != null ? "open items where records disagree" : "checking…", openRv ? "text-amber-700" : "");
     if (!cash) {
       const pd0 = st.pd;
-      el.innerHTML = `<div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">${pd0 ? tile("#/financials?tab=bookings", "Customers past due", money0(pd0.total), `${pd0.rows.length} invoices`, pd0.total > 0 ? "text-rose-700" : "") : ""}${reviewTile}</div>`;
+      el.innerHTML = `<div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">${pd0 ? tile("#/financials?tab=bookings", "Customers past due", money0(pd0.total), `${pd0.n} invoices`, pd0.total > 0 ? "text-rose-700" : "") : ""}${reviewTile}</div>`;
       return;
     }
     if (!m) { el.innerHTML = `<div class="card p-4 text-sm text-black/45">Loading money schedule…</div>`; return; }
@@ -326,7 +326,7 @@ export async function overviewPage(routeFn) {
     // what customers owe past due (the Bookings & revenue tab's list); the late
     // planned rows stay on Project Money / Invoice & Pay Dates.
     const pd = st.pd;
-    const pdTile = pd ? tile("#/financials?tab=bookings", "Customers past due", money0(pd.total), `${pd.rows.length} invoices${pd.retainage ? ` · ${money0(pd.retainage)} retainage held` : ""}`, pd.total > 0 ? "text-rose-700" : "")
+    const pdTile = pd ? tile("#/financials?tab=bookings", "Customers past due", money0(pd.total), `${pd.n} invoices${pd.retainage ? ` · ${money0(pd.retainage)} retainage held` : ""}`, pd.total > 0 ? "text-rose-700" : "")
                       : tile("#/financials?tab=bookings", "Customers past due", "…", "checking…");
     el.innerHTML = `<div class="text-[11px] uppercase tracking-wide font-bold text-white/55 mb-2">Money coming in and going out</div>
       <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
@@ -342,5 +342,5 @@ export async function overviewPage(routeFn) {
   api("/margins?months=12").then((r) => { st.res = r; results(); }).catch(() => { st.res = { rows: [] }; results(); });
   if (cash) api("/money/schedule?weeks_back=0&weeks_ahead=5").then((m) => { st.money = m; money(); }).catch(() => {});
   api("/review/summary").then((r) => { st.review = r; money(); }).catch(() => {});
-  api("/bookings/past-due").then((r) => { st.pd = r; money(); }).catch(() => {});
+  api("/today/pastdue").then((r) => { st.pd = r; money(); }).catch(() => {});   // 12/8 perf: totals only, kept by the server
 }

@@ -378,9 +378,9 @@ def _newest_estimates(conn, eid, k):
     """The k most recently approved estimates on a project, as 'Estimate #7996
     ($7,640, Accepted)' — so the why-box names the change order."""
     rows = conn.execute(text("""
-        SELECT doc_number, total_amt, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st
+        SELECT doc_number, total_amt, txn_status AS st
         FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id = :e
-          AND JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+          AND txn_status IN ('Accepted', 'Converted', 'Closed')
         ORDER BY JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.MetaData.LastUpdatedTime')) DESC, id DESC LIMIT :k"""),
         {"e": str(eid), "k": int(max(1, min(k, 5)))}).mappings().all()
     return [f"Estimate #{r['doc_number'] or '?'} (${float(r['total_amt'] or 0):,.0f}, {r['st'] or 'status unknown'})" for r in rows]
@@ -396,7 +396,7 @@ def _from_estimates(conn, live_eids):
         return {}
     cur = {str(r[0]): (int(r[1]), float(r[2] or 0)) for r in conn.execute(_in("""
         WITH latest AS (
-          SELECT customer_qbo_id AS e, total_amt, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
+          SELECT customer_qbo_id AS e, total_amt, txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :e)
         SELECT e, COUNT(*), SUM(total_amt) FROM latest
@@ -452,7 +452,7 @@ def _labor_by_estimate(conn, eids):
     out = defaultdict(dict)
     for e, q, doc, amt in conn.execute(_in("""
         WITH latest AS (
-          SELECT id, customer_qbo_id AS e, qbo_id, doc_number, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
+          SELECT id, customer_qbo_id AS e, qbo_id, doc_number, txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :e)
         SELECT l.e, l.qbo_id, l.doc_number, ROUND(SUM(COALESCE(sl.cost_amount, sl.amount)), 2)

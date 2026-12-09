@@ -183,7 +183,7 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     # pending change orders counted apart, rejected ones left out.
     d["estimates"] = {r["e"]: dict(r) for r in conn.execute(_q("""
         WITH latest AS (
-          SELECT customer_qbo_id AS e, txn_date, total_amt, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
+          SELECT customer_qbo_id AS e, txn_date, total_amt, txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :eids)
         SELECT e, COUNT(*) AS n, MIN(txn_date) AS first_date,
@@ -213,7 +213,7 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     d["est_crews"] = {}
     for r in conn.execute(_q("""
         WITH latest AS (
-          SELECT customer_qbo_id AS e, qbo_id, doc_number, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st,
+          SELECT customer_qbo_id AS e, qbo_id, doc_number, txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :eids)
         SELECT l.e, l.qbo_id, l.doc_number, b.crew_id, COALESCE(pc.name, wc.name) AS crew,
@@ -244,7 +244,7 @@ def _gather(conn, opp_ids=None, extra_eids=None):
             for r in conn.execute(_q("""
                 SELECT ph.entity_id, ph.id, ph.seq, ph.name,
                        MAX(psi.start_date IS NOT NULL AND psi.end_date IS NOT NULL) AS dated,
-                       SUM(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+                       SUM(t.txn_status IN ('Accepted', 'Converted', 'Closed')
                            AND COALESCE(pb.pass_through, 0) = 0) AS acc
                 FROM project_phases ph
                 LEFT JOIN project_estimate_phase ep ON ep.phase_id = ph.id
@@ -260,7 +260,7 @@ def _gather(conn, opp_ids=None, extra_eids=None):
                 SELECT DISTINCT ep.entity_id, t.doc_number FROM project_estimate_phase ep
                 JOIN qbo_transactions t ON t.customer_qbo_id = ep.entity_id AND t.entity_type = 'Estimate' AND t.qbo_id = ep.estimate_qbo_id
                 WHERE ep.entity_id IN :e AND ep.confirmed = 0
-                  AND JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')
+                  AND t.txn_status IN ('Accepted', 'Converted', 'Closed')
                   AND NOT EXISTS (SELECT 1 FROM project_estimate_billing pb WHERE pb.entity_id = ep.entity_id
                                   AND pb.estimate_qbo_id = ep.estimate_qbo_id AND pb.pass_through = 1)""", "e"),
                     {"e": real_e}).all():

@@ -127,7 +127,7 @@ def _gather(conn, ids=None, finished_only=None):
     # Contract: latest version of each accepted estimate.
     for r in conn.execute(_q("""
         WITH latest AS (
-          SELECT t.customer_qbo_id AS e, t.total_amt, JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) AS st,
+          SELECT t.customer_qbo_id AS e, t.total_amt, t.txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY t.customer_qbo_id, COALESCE(t.doc_number, t.qbo_id) ORDER BY t.id DESC) AS rn
           FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id IN :ids)
         SELECT e, st, SUM(total_amt) AS v, COUNT(*) AS n FROM latest WHERE rn = 1 GROUP BY e, st""", "ids"), p).all():

@@ -33,7 +33,7 @@ def by_project(conn, eids, detail=False):
     ests = conn.execute(_x("""
         WITH latest AS (
           SELECT t.customer_qbo_id AS e, t.qbo_id, t.doc_number, t.txn_date, t.total_amt, t.id,
-                 JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) AS st,
+                 t.txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY t.customer_qbo_id, COALESCE(t.doc_number, t.qbo_id) ORDER BY t.id DESC) AS rn
           FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id IN :e)
         SELECT e, qbo_id, doc_number, txn_date, total_amt, st FROM latest WHERE rn = 1 ORDER BY e, txn_date, doc_number""", "e"),

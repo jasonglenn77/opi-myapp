@@ -112,7 +112,7 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
         # Only schedules of accepted estimates (as Ashley's Tracker): a pending
         # estimate's schedule is a plan, not something to send yet.
         accepted = {str(r[0]) for r in conn.execute(text("""
-            SELECT qbo_id FROM (SELECT qbo_id, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) st,
+            SELECT qbo_id FROM (SELECT qbo_id, txn_status st,
                    ROW_NUMBER() OVER (PARTITION BY qbo_id ORDER BY id DESC) rn
               FROM qbo_transactions WHERE entity_type = 'Estimate') x
             WHERE rn = 1 AND st IN ('Accepted', 'Converted', 'Closed')""")).all()}

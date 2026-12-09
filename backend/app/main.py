@@ -86,6 +86,7 @@ from app.cashplan.routes import router as cashplan_router
 from app.custportal.routes import router as custportal_router
 from app.margins.routes import router as margins_router
 from app.bookings.routes import router as bookings_router  # 12/8 Bookings & Revenue (Financials tab)
+from app.today.routes import router as today_router  # 12/8 perf: Today tiles from a background cache
 from app.coregister.routes import router as coregister_router
 from app.sandbox.routes import router as sandbox_router
 from app.website.routes import router as website_router
@@ -159,6 +160,7 @@ app.include_router(cashplan_router)
 app.include_router(custportal_router)
 app.include_router(margins_router)
 app.include_router(bookings_router)
+app.include_router(today_router)
 app.include_router(coregister_router)
 app.include_router(sandbox_router)
 app.include_router(website_router)
@@ -1644,3 +1646,8 @@ def _warm_page_snapshots():
         except Exception:
             pass
     threading.Thread(target=run, daemon=True).start()
+    try:       # 12/8: Financials Today tiles + Margins, built in the background
+        from app.today.routes import warm
+        warm()
+    except Exception:
+        pass

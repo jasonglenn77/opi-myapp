@@ -82,7 +82,7 @@ def permit_only(conn, eids):
     rows = conn.execute(_x("""
         WITH latest AS (
           SELECT t.id, t.customer_qbo_id AS e, t.qbo_id,
-                 JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) AS st,
+                 t.txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY t.customer_qbo_id, COALESCE(t.doc_number, t.qbo_id) ORDER BY t.id DESC) AS rn
           FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id IN :e)
         SELECT l.e, l.qbo_id,

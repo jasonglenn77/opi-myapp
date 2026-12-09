@@ -524,11 +524,11 @@ def crew_days(conn, eids, meta, today, cals=None):
     out = {e: {"quoted": 0.0, "used": 0, "planned": 0, "source": None, "estimated": False} for e in eids}
     ests = conn.execute(_q("""
         WITH latest AS (
-          SELECT t.id, t.qbo_id, t.doc_number, t.customer_qbo_id, t.txn_date, t.raw_json,
+          SELECT t.id, t.qbo_id, t.doc_number, t.customer_qbo_id, t.txn_date, t.txn_status,
                  ROW_NUMBER() OVER (PARTITION BY t.customer_qbo_id, COALESCE(t.doc_number, t.qbo_id) ORDER BY t.id DESC) rn
           FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id IN :ids)
         SELECT id, doc_number, customer_qbo_id AS e, txn_date FROM latest
-        WHERE rn = 1 AND JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) IN ('Accepted', 'Converted', 'Closed')""", "ids"),
+        WHERE rn = 1 AND txn_status IN ('Accepted', 'Converted', 'Closed')""", "ids"),
         {"ids": eids}).mappings().all()
     opp_days = {}
     for r in conn.execute(_q("""SELECT project_qbo_id, quote_number, labor_days FROM opportunities
@@ -824,7 +824,7 @@ def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
             WITH latest AS (
               SELECT t.*, ROW_NUMBER() OVER (PARTITION BY COALESCE(t.doc_number, t.qbo_id) ORDER BY t.id DESC) rn
               FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id = :e)
-            SELECT qbo_id, doc_number, total_amt, txn_date, JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) AS st
+            SELECT qbo_id, doc_number, total_amt, txn_date, txn_status AS st
             FROM latest WHERE rn = 1 ORDER BY txn_date, id"""), {"e": eid}).mappings().all()
         # change orders for the PM (phase 2): Setup's rule for which estimate is the
         # original, Billing's rule for invoiced (an invoice line links to it), and the
