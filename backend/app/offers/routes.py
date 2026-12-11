@@ -434,9 +434,13 @@ def send_offer(entity_id: str, body: OfferCreate, user=Depends(get_current_user)
         if not n_pay:
             raise HTTPException(status_code=400, detail="Build the crew payment schedule first (Project Setup → Schedules → "
                                                          "Crew payments): the offer is sent with it.")
-        # A new offer for the same estimate replaces one still waiting.
-        conn.execute(text("""UPDATE work_offers SET status = 'withdrawn' WHERE entity_id = :e AND status = 'sent'
-                             AND (estimate_qbo_id <=> :q)"""), {"e": entity_id, "q": body.estimate_qbo_id})
+        # A new offer for the same estimate replaces one still waiting. 12/11: when
+        # the estimate pays several crews (crew pay lines), only this crew's.
+        per_crew = bool(body.estimate_qbo_id) and _multi_crew(conn, entity_id, body.estimate_qbo_id)
+        conn.execute(text(f"""UPDATE work_offers o LEFT JOIN work_crews wc ON wc.id = o.crew_id SET o.status = 'withdrawn'
+                             WHERE o.entity_id = :e AND o.status = 'sent' AND (o.estimate_qbo_id <=> :q)
+                             {"AND COALESCE(wc.parent_id, wc.id) = :c" if per_crew else ""}"""),
+                     {"e": entity_id, "q": body.estimate_qbo_id, "c": company_id})
         # 12/8: after "Change offer", the next offer for the estimate is the revised one
         revises = None if plan else _set_aside_offer(conn, entity_id, body.estimate_qbo_id)
         res = conn.execute(text("""
@@ -770,13 +774,27 @@ def respond(offer_id: int, body: OfferResponse, user=Depends(get_current_user)):
     return out
 
 
+def _multi_crew(conn, entity_id, estimate_key):
+    try:
+        from app.crewlines.service import multi_crew
+        return multi_crew(conn, entity_id, estimate_key)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _withdraw_others(conn, o, offer_id):
     """One accepted crew per estimate (per project for offers made before
-    2026-11-19, which name no estimate): withdraw the others still open."""
-    conn.execute(text("""UPDATE work_offers SET status='withdrawn'
-                         WHERE entity_id=:e AND id<>:id AND status IN ('sent', 'crew_accepted')
-                           AND (:q IS NULL OR estimate_qbo_id <=> :q)"""),
-                 {"e": o["entity_id"], "id": offer_id, "q": o["estimate_qbo_id"]})
+    2026-11-19, which name no estimate): withdraw the others still open.
+    12/11 (crew pay lines): an estimate that pays several crews has one offer
+    per crew, so only THIS crew's other open offers on it are withdrawn."""
+    me = conn.execute(text("""SELECT o.pay_basis, COALESCE(wc.parent_id, wc.id) AS company_id FROM work_offers o
+                              LEFT JOIN work_crews wc ON wc.id = o.crew_id WHERE o.id = :i"""), {"i": offer_id}).mappings().first() or {}
+    per_crew = bool(o["estimate_qbo_id"]) and (me.get("pay_basis") is not None or _multi_crew(conn, o["entity_id"], o["estimate_qbo_id"]))
+    conn.execute(text(f"""UPDATE work_offers w LEFT JOIN work_crews wc ON wc.id = w.crew_id SET w.status='withdrawn'
+                         WHERE w.entity_id=:e AND w.id<>:id AND w.status IN ('sent', 'crew_accepted')
+                           AND (:q IS NULL OR w.estimate_qbo_id <=> :q)
+                           {"AND COALESCE(wc.parent_id, wc.id) = :c" if per_crew else ""}"""),
+                 {"e": o["entity_id"], "id": offer_id, "q": o["estimate_qbo_id"], "c": me.get("company_id")})
 
 
 class ApproveIn(BaseModel):

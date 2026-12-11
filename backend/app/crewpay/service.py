@@ -21,6 +21,7 @@ import time
 from collections import defaultdict
 from datetime import date, timedelta
 
+from fastapi import Request
 from sqlalchemy import text
 
 from app.db import engine
@@ -139,7 +140,8 @@ def _schedules(conn):
     """)).mappings().all()
     insts = defaultdict(list)
     for r in conn.execute(text("""
-        SELECT id, schedule_id, seq, pay_date, amount, send_invoice_date, status, note, sheet_paid, paid_source, qbo_txn_id, edited
+        SELECT id, schedule_id, seq, pay_date, amount, send_invoice_date, status, note, sheet_paid, paid_source, qbo_txn_id, edited,
+               crew_id AS own_crew, housing
         FROM project_payment_installments ORDER BY schedule_id, seq, id
     """)).mappings():
         insts[r["schedule_id"]].append(r)
@@ -184,26 +186,33 @@ def build():
 
     live = []                    # schedules with money on them
     for s in scheds:
-        items = [i for i in insts.get(s["id"], []) if float(i["amount"] or 0) != 0]
+        all_items = [i for i in insts.get(s["id"], []) if float(i["amount"] or 0) != 0]
         e = str(s["entity_id"])
-        if not items:
+        if not all_items:
             continue
-        c = co.get(s["crew_id"]) if s["crew_id"] else None
-        key, name = (f"c{c['id']}", c["name"]) if c else ("none", "No crew set")
-        r = row(e, key, name, c["vendor"] if c else None)
-        total = sum(float(i["amount"]) for i in items)
-        r["schedule"] += total
-        r["lodging"] += float(s["lodging_included"] or 0)
-        r["schedules"].append({"id": s["id"], "file": s["source_file_name"], "label": s["source_label"], "doc_id": s["doc_id"],
-                               "source": s["source"], "total": round(total, 2), "lodging": float(s["lodging_included"] or 0),
-                               "lodging_note": s["lodging_note"], "estimate": s["estimate_doc_number"], "rows": len(items)})
-        for i in items:
-            amt, d = float(i["amount"]), i["pay_date"]
-            if d and d <= today:
-                r["to_date"] += amt
-                if i["sheet_paid"] and not i["qbo_txn_id"]:
-                    r["sheet_marked"] += amt
-        live.append((s, items, e, key))
+        # 12/11 (crew pay lines): a line naming its own crew counts for that crew
+        parts = {}
+        for i in all_items:
+            c = co.get(i["own_crew"]) if i.get("own_crew") else (co.get(s["crew_id"]) if s["crew_id"] else None)
+            parts.setdefault(c["id"] if c else None, (c, []))[1].append(i)
+        multi = len(parts) > 1
+        for c, items in parts.values():
+            key, name = (f"c{c['id']}", c["name"]) if c else ("none", "No crew set")
+            r = row(e, key, name, c["vendor"] if c else None)
+            total = sum(float(i["amount"]) for i in items)
+            lodg = round(sum(float(i["housing"] or 0) for i in items), 2) if multi else float(s["lodging_included"] or 0)
+            r["schedule"] += total
+            r["lodging"] += lodg
+            r["schedules"].append({"id": s["id"], "file": s["source_file_name"], "label": s["source_label"], "doc_id": s["doc_id"],
+                                   "source": s["source"], "total": round(total, 2), "lodging": lodg,
+                                   "lodging_note": s["lodging_note"], "estimate": s["estimate_doc_number"], "rows": len(items)})
+            for i in items:
+                amt, d = float(i["amount"]), i["pay_date"]
+                if d and d <= today:
+                    r["to_date"] += amt
+                    if i["sheet_paid"] and not i["qbo_txn_id"]:
+                        r["sheet_marked"] += amt
+            live.append((s, items, e, key))
 
     no_job = []
     for l in lines:
@@ -458,6 +467,40 @@ def refresh_snapshot():
     return snapshots.rebuild(SNAP_KEY, build, data_sig)
 
 
+def after_write():
+    """12/11: a crew pay schedule changed (Project Setup, billing): rebuild the
+    job-cost snapshot, then the crew pay one, in the background, so Contractor
+    Payments shows the new figures on its next ask instead of the old ones."""
+    from app import snapshots
+    JC._cache["at"] = 0.0
+    with snapshots._lock:
+        if SNAP_KEY in snapshots._inflight:
+            return                      # one is running: the page re-asks while the signature differs
+        snapshots._inflight.add(SNAP_KEY)
+
+    def run():
+        try:
+            JC.refresh_snapshot()
+            snapshots.rebuild(SNAP_KEY, build, data_sig)
+        except Exception:
+            pass
+        finally:
+            with snapshots._lock:
+                snapshots._inflight.discard(SNAP_KEY)
+    import threading
+    threading.Thread(target=run, daemon=True).start()
+
+
+def refresh_after_write(request: Request):
+    """Router dependency: after any write on the router, kick after_write()."""
+    yield
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        try:
+            after_write()
+        except Exception:
+            pass
+
+
 def _decisions(conn):
     return {r["ikey"]: dict(r) for r in conn.execute(text("""
         SELECT ikey, status, amount, note, fingerprint, decided_by, decided_at FROM review_decisions WHERE area = 'crew_pay'
@@ -525,20 +568,25 @@ def job_detail(entity_id):
         """), {"e": entity_id}).mappings().all()
         out = []
         for s in scheds:
-            rows = conn.execute(text("""
-                SELECT id, seq, pay_date, amount, send_invoice_date, status, note, sheet_paid, paid_source, edited
+            rows0 = conn.execute(text("""
+                SELECT id, seq, pay_date, amount, send_invoice_date, status, note, sheet_paid, paid_source, edited, crew_id AS own_crew
                 FROM project_payment_installments WHERE schedule_id = :s AND amount <> 0 ORDER BY seq, id
             """), {"s": s["id"]}).mappings().all()
-            if not rows:
+            if not rows0:
                 continue
-            c = co.get(s["crew_id"]) or {}
-            out.append({"id": s["id"], "crew": c.get("name"), "estimate": s["estimate_doc_number"], "source": s["source"],
-                        "file": s["source_file_name"], "label": s["source_label"], "modified": str(s["source_modified"] or "")[:10] or None,
-                        "lodging": float(s["lodging_included"] or 0), "lodging_note": s["lodging_note"], "doc_id": s["doc_id"],
-                        "total": round(sum(float(r["amount"]) for r in rows), 2),
-                        "rows": [{"id": r["id"], "date": str(r["pay_date"]) if r["pay_date"] else None, "amount": float(r["amount"]),
-                                  "invoice": str(r["send_invoice_date"]) if r["send_invoice_date"] else None, "status": r["status"],
-                                  "note": r["note"], "sheet_paid": bool(r["sheet_paid"]), "paid_source": r["paid_source"]} for r in rows]})
+            # 12/11 (crew pay lines): one entry per crew the estimate's lines pay
+            split = {}
+            for r in rows0:
+                cc = co.get(r["own_crew"]) if r["own_crew"] else co.get(s["crew_id"])
+                split.setdefault((cc or {}).get("id"), (cc or {}, []))[1].append(r)
+            for c, rows in split.values():
+                out.append({"id": s["id"], "crew": c.get("name"), "estimate": s["estimate_doc_number"], "source": s["source"],
+                          "file": s["source_file_name"], "label": s["source_label"], "modified": str(s["source_modified"] or "")[:10] or None,
+                          "lodging": float(s["lodging_included"] or 0), "lodging_note": s["lodging_note"], "doc_id": s["doc_id"],
+                          "total": round(sum(float(r["amount"]) for r in rows), 2),
+                          "rows": [{"id": r["id"], "date": str(r["pay_date"]) if r["pay_date"] else None, "amount": float(r["amount"]),
+                                    "invoice": str(r["send_invoice_date"]) if r["send_invoice_date"] else None, "status": r["status"],
+                                    "note": r["note"], "sheet_paid": bool(r["sheet_paid"]), "paid_source": r["paid_source"]} for r in rows]})
         bills = [{"date": str(l["d"]), "type": "Card/check" if l["type"] == "Purchase" else "Bill", "doc": l["doc"],
                   "crew": (by_vendor.get(str(l["vendor"] or "")) or {}).get("name") or l["vendor_name"],
                   "description": l["descr"], "amount": float(l["a"] or 0)}

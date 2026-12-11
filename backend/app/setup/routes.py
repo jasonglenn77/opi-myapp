@@ -77,18 +77,26 @@ def _project_rows(conn, eids):
     row (older jobs, add-on projects), so All active can show every live project."""
     if not eids:
         return []
+    # 12/11 (Ashley): the value is the accepted estimates only (latest version of
+    # each), like the contract everywhere else in Setup: pending and rejected
+    # estimates (and old versions) used to be added in
+    val = {str(e): float(v or 0) for e, v in conn.execute(_q("""
+        WITH latest AS (
+          SELECT customer_qbo_id AS e, total_amt, txn_status AS st,
+                 ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
+          FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :e)
+        SELECT e, SUM(total_amt) FROM latest WHERE rn = 1 AND st IN ('Accepted', 'Converted', 'Closed') GROUP BY e""", "e"),
+        {"e": [str(x) for x in eids]}).all()}
     out = []
     for r in conn.execute(_q("""
         SELECT qc.id AS project_internal_id, qc.qbo_id AS project_qbo_id, qc.display_name AS project_name,
-               pc.display_name AS customer,
-               (SELECT SUM(t.total_amt) FROM qbo_transactions t WHERE t.entity_type = 'Estimate'
-                  AND t.customer_qbo_id = qc.qbo_id) AS order_value
+               pc.display_name AS customer
         FROM qbo_customers qc LEFT JOIN qbo_customers pc ON pc.qbo_id = qc.parent_qbo_id
         WHERE qc.qbo_id IN :e""", "e"), {"e": list(eids)}).mappings():
         name = r["project_name"] or ""
         out.append({"id": None, "title": name, "quote_number": name.split(" ")[0] if name[:1].isdigit() else None,
                     "project_qbo_id": str(r["project_qbo_id"]), "pipeline_status": None, "order_date": None,
-                    "decided_at": None, "order_value": r["order_value"], "contract_value": None, "labor_days": None,
+                    "decided_at": None, "order_value": val.get(str(r["project_qbo_id"])), "contract_value": None, "labor_days": None,
                     "travel_days": None, "workbook_url": None, "city": None, "state": None, "target_start_date": None,
                     "target_end_date": None, "customer_name_raw": None, "quoted_by": None,
                     "project_internal_id": r["project_internal_id"], "project_name": name, "customer": r["customer"],
@@ -663,6 +671,52 @@ def queue(include_all: bool = False, scope: str = "todo", user=Depends(require_c
 class ParkIn(BaseModel):
     note: str
     revisit_on: Optional[str] = None
+
+
+@router.get("/find")
+def find(q: str = "", user=Depends(require_capability(CAP))):
+    """12/11 (Ashley): find ANY project to open in Setup, ended, closed out and on
+    hold included (the lists only carry live ones), by project name or number or
+    quote number. Opening one uses /job/{key} as usual; nothing about its status changes."""
+    q = (q or "").strip()
+    if len(q) < 2:
+        return {"q": q, "projects": []}
+    like = f"%{q}%"
+    with engine.connect() as conn:
+        found = {}
+        for r in conn.execute(text("""
+            SELECT qbo_id, display_name FROM qbo_customers
+            WHERE is_project = 1 AND (display_name LIKE :l OR qbo_id = :q)
+            ORDER BY display_name LIKE :p DESC, CAST(qbo_id AS UNSIGNED) DESC LIMIT 25"""),
+                {"l": like, "q": q, "p": f"{q}%"}).mappings():
+            found[str(r["qbo_id"])] = {"key": str(r["qbo_id"]), "name": r["display_name"]}
+        # quote numbers: the project a won quote became, or the quote itself before it has one
+        for r in conn.execute(text("""
+            SELECT o.id, o.quote_number, o.title, o.project_qbo_id, qc.display_name
+            FROM opportunities o LEFT JOIN qbo_customers qc ON qc.qbo_id = o.project_qbo_id
+            WHERE o.quote_number LIKE :p AND (o.project_qbo_id IS NOT NULL OR o.status = 'won')
+            ORDER BY o.id DESC LIMIT 25"""), {"p": f"{q}%"}).mappings():
+            if len(found) >= 25:
+                break
+            if r["project_qbo_id"]:
+                found.setdefault(str(r["project_qbo_id"]), {"key": str(r["project_qbo_id"]), "name": r["display_name"] or r["title"]})
+            else:
+                found.setdefault(f"opp:{r['id']}", {"key": f"opp:{r['id']}", "name": r["title"] or f"Quote {r['quote_number']}"})
+        rows = list(found.values())[:25]
+        from app.projects import lifecycle as LC
+        eids = [r["key"] for r in rows if not r["key"].startswith("opp:")]
+        life = LC.statuses(conn, eids) if eids else {}
+    out = []
+    for r in rows:
+        name = r["name"] or ""
+        lf = life.get(r["key"]) or {}
+        out.append({"key": r["key"], "name": name,
+                    "number": name.split(" ")[0] if name[:1].isdigit() else None,
+                    "life_status": lf.get("status") or ("setup" if not r["key"].startswith("opp:") else None),
+                    "life_label": lf.get("label") or ("Setup" if not r["key"].startswith("opp:") else "Won quote"),
+                    "start_date": str(lf["start"]) if lf.get("start") else None,
+                    "end_date": str(lf["last_day"]) if lf.get("last_day") else None})
+    return {"q": q, "projects": out}
 
 
 @router.post("/job/{key}/park")

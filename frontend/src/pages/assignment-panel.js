@@ -13,7 +13,6 @@
 // automatically, exactly as before.
 import { api } from "../api.js";
 import "../utils/estimate-pane.js";
-import { openCrewSplitEditor } from "./billing.js";
 import { escapeHtml } from "../utils/html.js";
 import {
   historyBadgeHtml, historyPanelHtml, loadHistory, invalidateHistory, cachedHistory,
@@ -25,7 +24,7 @@ import {
 } from "../utils/crew-editor.js";
 import { mountConsistencyChip } from "../utils/crew-consistency.js";
 // 0062: shared "Days off" (non-working days) control.
-import { nonWorkingButtonLabel, openNonWorkingEditor } from "../utils/nonworking.js";
+import { nonWorkingButtonLabel, openNonWorkingEditor, isNonWorkingYmd } from "../utils/nonworking.js";
 // 0078: project holds (Put on hold / Edit hold / Resume now).
 import { openHoldDialog, resumeHold, holdTitle } from "../utils/hold.js";
 
@@ -40,6 +39,44 @@ const _justAdded = new Set();   // lines added in this session: never hidden
 // 2026-11-19 (owner): no pop-up prompts while editing. Messages show inline at
 // the top of the panel and survive the remount that follows a save.
 const _pendingNote = new WeakMap();
+
+// 12/11 compact mode (Project Setup rebuild, the approved mock): one small table
+// per package instead of the tall per-range cards. Styles injected once (prod
+// serves output.css as committed, so new classes live here, not in Tailwind).
+const APC_CSS = `
+.apc-job{font-size:12.5px;color:rgba(0,0,0,.62);margin:2px 0 4px}
+.apc-job b{color:#111827}
+.apc-pk{border:1px solid rgba(0,0,0,.1);border-radius:12px;padding:9px 12px 10px;margin-top:10px;background:#fff}
+.apc-pkh{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-bottom:4px;font-size:12.5px;color:rgba(0,0,0,.6)}
+.apc-pkh .ap-pk-name,.apc-t .ap-pk-name{font-weight:800;color:#111827;font-size:13.5px}
+.apc-t{width:100%;border-collapse:collapse;font-size:12.5px;color:#111827}
+.apc-t th{text-align:left;font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:rgba(0,0,0,.48);padding:5px 6px;border-bottom:1px solid rgba(0,0,0,.14);white-space:nowrap}
+.apc-t td{padding:4px 6px;border-bottom:1px solid rgba(0,0,0,.06);vertical-align:middle}
+.apc-t .n{text-align:right;font-variant-numeric:tabular-nums}
+.apc-t input.input,.apc-t select.input,.apc-foot input.input{width:auto;max-width:100%;padding:3px 6px;font-size:12.5px;min-height:0;height:auto}
+.apc-t input.apc-date{width:9.2rem;height:30px}
+.apc-t select.input{height:30px}
+.apc-t input.apc-in{width:100%;min-width:140px}
+.apc-foot input.apc-num{width:4.2rem}
+.apc-t tr.apc-grp td{background:#f8fafc;border-bottom:1px solid rgba(0,0,0,.1);padding-top:7px}
+.apc-t tr.apc-hintrow td,.apc-t tr.apc-hist td{border-bottom:0;padding-top:0}
+.apc-foot{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-top:6px;font-size:12px}
+.apc-crew{display:inline-flex;align-items:center;gap:2px;border:1px solid rgba(0,0,0,.14);border-radius:999px;padding:1px 2px 1px 9px;font-size:12px;margin:2px 4px 2px 0;background:#fff;white-space:nowrap}
+.apc-crew.p{border-color:#86b29a;background:#f3f8f5}
+.apc-crew button{border:0;background:none;cursor:pointer;color:rgba(0,0,0,.4);font-size:14px;line-height:1;padding:0 5px}
+.apc-crew button:hover{color:#be123c}
+.apc-hint{display:grid;gap:3px;margin:2px 0 6px}
+.apc-hint details{background:#f1f5f9;border-radius:8px;padding:4px 8px;font-size:11.5px;color:rgba(0,0,0,.62)}
+.apc-hint summary{cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.apc-hint summary::-webkit-details-marker{display:none}
+.apc-hint summary b{color:#111827}
+.apc-hint details[open] summary{white-space:normal}
+.apc-hint .apc-full{margin-top:3px;display:grid;gap:2px}
+`;
+function injectApc() {
+  if (document.getElementById("apc-css")) return;
+  const el = document.createElement("style"); el.id = "apc-css"; el.textContent = APC_CSS; document.head.appendChild(el);
+}
 
 const STATUS_OPTIONS = [
   { value: "needs_attention", label: "Needs attention" },
@@ -331,8 +368,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
         <div class="text-[11px] text-black/50 tabular-nums">${money0(e.total)}${has("crew") && e.contract_labor ? ` · <b class="text-black/70">${money0(e.contract_labor)} labor</b>` : ""}${e.accepted_date ? ` · accepted ${fmtHd(e.accepted_date)}` : ""}</div></td>
       ${has("pm") ? `<td><select class="input text-xs py-1.5" data-pk-pm="${e.qbo_id}"><option value="">— PM</option>${pms.map((x) => `<option value="${x.id}" ${String(e.pm_id) === String(x.id) ? "selected" : ""}>${escapeHtml(pmName(x))}</option>`).join("")}</select></td>` : ""}
       ${has("crew") ? `<td><select class="input text-xs py-1.5" data-pk-crew="${e.qbo_id}" ${e.accepted && (p.has_dates || e.crew_id) ? "" : "disabled"} title="${p.has_dates ? "Crews sorted by how many are free on these dates (weekdays)" : "A crew is picked for dates: set this package's dates first. Until then you can only take the crew off."}">${p.has_dates ? crewOptions(p, e.crew_company_id || e.crew_id) : noDatesCrewOptions(e)}</select>
-        ${e.crew_split ? `<div class="mt-0.5">${chipH("Split: " + e.crew_split.map((a) => `${a.name} ${Math.round(a.pct * 100) / 100}%`).join(" · "), "ap-chip-info", "Each crew payment is divided across these companies. Picking one crew above replaces the split.")} <button type="button" class="su-linkbtn" data-pk-split="${e.qbo_id}">Edit split</button></div>`
-          : e.accepted && p.has_dates && e.crew_id ? `<div class="mt-0.5"><button type="button" class="su-linkbtn" data-pk-split="${e.qbo_id}" title="Rare: two crew companies share this estimate's pay (one schedule, each payment divided by percentage)">Split across crews…</button></div>` : ""}
+        ${e.crew_split ? `<div class="mt-0.5">${chipH("Old split: " + e.crew_split.map((a) => `${a.name} ${Math.round(a.pct * 100) / 100}%`).join(" · "), "ap-chip-quiet", "Set before crew pay lines (12/11). Read-only: Crew pay now names a crew on each pay line, so the percentage is not used for new lines. Use Fill from crew dates in the Crew pay step.")}</div>` : ""}
         ${oc ? `<div class="mt-0.5">${chipH(oc[0], oc[1], e.offer.sent_at ? `Sent ${e.offer.sent_at}` : "")}</div>` : e.crew_id ? `<div class="mt-0.5">${chipH("Offer not sent", "ap-chip-warn", "Send it from the crew roll-up under Schedules, once the pay schedule is confirmed")}</div>` : ""}
         ${notOnSite ? `<div class="mt-0.5">${chipH("Not on site in this package", "ap-chip-warn", `On site on this package's dates: ${[...onsite].map(coName).join(", ")}. If they did this estimate's work, pick them here; if this crew helped, add them on a date range below.`)}</div>` : ""}</td>` : ""}
       ${has("dates") ? `<td>${moveSel}${!e.placed && e.accepted ? ` <button type="button" class="su-linkbtn" data-pk-keep="${e.qbo_id}" data-pkid="${e.package_id}">Keep here</button>` : ""}</td>` : ""}
@@ -352,15 +388,147 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       const head = `${p.start ? `${fmtHd(p.start)} to ${fmtHd(p.end)}` : "No dates yet"}${p.breaks.length ? ` · ${p.breaks.length} break${p.breaks.length === 1 ? "" : "s"}` : ""} · ${mine.filter((e) => e.accepted).length} accepted · ${money0(p.accepted_total)}`;
       return `<section class="ap-pk" data-pk="${p.id}">
         <div class="ap-pk-head"><button type="button" class="ap-pk-name" data-pk-rename="${p.id}" title="Rename this package">${escapeHtml(p.name)}</button><span class="ap-pk-sum">${head}</span></div>
-        ${mine.length && (has("pm") || has("crew") || has("dates")) ? `<div class="overflow-x-auto"><table class="ap-pk-est"><thead><tr><th>Estimate</th>${has("pm") ? "<th>PM</th>" : ""}${has("crew") ? `<th title="The crew company paid for this estimate: its crew payment schedule and offer follow it">Crew company (paid)</th>` : ""}${has("dates") ? "<th>Package</th>" : ""}</tr></thead>
+        ${opts.noEstTable ? "" : mine.length && (has("pm") || has("crew") || has("dates")) ? `<div class="overflow-x-auto"><table class="ap-pk-est"><thead><tr><th>Estimate</th>${has("pm") ? "<th>PM</th>" : ""}${has("crew") ? `<th title="The crew company paid for this estimate: its crew payment schedule and offer follow it">Crew company (paid)</th>` : ""}${has("dates") ? "<th>Package</th>" : ""}</tr></thead>
           <tbody>${mine.map((e) => estRow(e, p)).join("")}</tbody></table></div>` : mine.length ? "" : `<div class="text-xs text-black/45 py-1">No estimates in this package.</div>`}
-        ${dropped.length ? `<div class="text-[11px] text-black/45 pb-1">Not counted: ${dropped.map((e) => `#${escapeHtml(e.doc_number || "")} (${escapeHtml((e.status || "").toLowerCase() || "not accepted")})`).join(", ")}</div>` : ""}
+        ${dropped.length && !opts.noEstTable ? `<div class="text-[11px] text-black/45 pb-1">Not counted: ${dropped.map((e) => `#${escapeHtml(e.doc_number || "")} (${escapeHtml((e.status || "").toLowerCase() || "not accepted")})`).join(", ")}</div>` : ""}
         ${has("dates") || has("details") || has("crew") ? `<div class="ap-pk-lines">${lines.map((it) => lineHtml(it, lineIdx.get(String(it.id)))).join("") || `<div class="text-xs text-black/45 py-2">No date range yet.</div>`}
           ${hidden.length && !_showUndated.has(pkey) ? `<div class="text-[11px] text-black/45 pt-1">${hidden.length} line${hidden.length === 1 ? "" : "s"} with no dates hidden · <button type="button" class="underline decoration-dotted" data-undated="show">show</button></div>` : ""}</div>` : ""}
         ${has("dates") ? `<button type="button" class="text-xs font-semibold text-emerald-700 hover:underline mt-1" data-pk-addline="${p.id}">+ Add a date range to ${escapeHtml(p.name)} (a break in the work)</button>` : ""}
       </section>`;
     }).join("");
   }
+
+  // ── 12/11 compact mode (opts.compact; Project Setup's Assignment steps) ────
+  // dates:   one block per package: estimates, scheduled vs quoted, History, and a
+  //          table of its date ranges (start, end, days off, days, status, remove)
+  // crew:    one table: package · estimates · dates · crews on site · days off
+  // details: one table of date ranges per package, the PO / estimate hints under each
+  const ymd = (v) => (v ? String(v).slice(0, 10) : "");
+  const nwOf = (it) => { let v = it.non_working; if (typeof v === "string") { try { v = JSON.parse(v); } catch (_) { v = null; } } return v; };
+  const addD = (iso, n) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+  const fmtN = (v) => String(Math.round(Number(v) * 10) / 10);
+  function rangeDays(it) {
+    const s = ymd(it.start_date), e = ymd(it.end_date);
+    if (!s || !e || e < s) return null;
+    const nw = nwOf(it);
+    let n = 0, g = 0;
+    for (let d = s; d <= e && g++ < 3000; d = addD(d, 1)) if (!isNonWorkingYmd(nw, d)) n++;
+    return n;
+  }
+  const ST_CHIP = { completed: "ap-chip-good", in_progress: "ap-chip-info", on_hold: "ap-chip-warn" };
+  const statusChip = (it) => chipH(statusLabelOf(it), !isUndated(it) && ST_CHIP[it.status] ? ST_CHIP[it.status] : "ap-chip-quiet");
+  const pkEsts = (p) => (pk.estimates || []).filter((e) => e.package_id === p.id && (e.accepted || e.status === "Pending"));
+  const estLinks = (list) => list.map((e) => `<button type="button" class="ap-est-link" data-est-pane="${escapeHtml(String(e.qbo_id))}" title="See this estimate line by line"><b>#${escapeHtml(e.doc_number || "")}</b></button>${e.accepted ? "" : ` <span class="text-black/45">(pending)</span>`}`).join(", ");
+  const rangeTxt = (it) => (isUndated(it) ? `<span class="text-black/45">No dates yet</span>` : `${fmtHd(it.start_date)} – ${fmtHd(it.end_date)}`);
+  function pkLines(p) {
+    const all = items.filter((it) => it.package_id === p.id);
+    const dated = all.some((it) => !isUndated(it));
+    const hidden = dated ? all.filter((it) => isUndated(it) && it.status !== "canceled" && !_justAdded.has(String(it.id))) : [];
+    return { all, hidden, lines: _showUndated.has(pkey) ? all : all.filter((it) => !hidden.includes(it)) };
+  }
+  // one "show" link for the whole panel (the handler binds the first [data-undated])
+  const hiddenNoteC = (n) => (!n ? "" : `<div class="text-[11px] text-black/45 pt-1">${_showUndated.has(pkey)
+    ? `Showing ${n} line${n === 1 ? "" : "s"} with no dates · <button type="button" class="underline decoration-dotted" data-undated="hide">hide</button>`
+    : `${n} line${n === 1 ? "" : "s"} with no dates hidden · <button type="button" class="underline decoration-dotted" data-undated="show">show</button>`}</div>`);
+  const histTr = (sid, cols) => `<tr class="apc-hist" data-histtr="${sid}"><td colspan="${cols}"><div data-hist-row="${sid}">${historyPanelHtml(sid)}</div></td></tr>`;
+  function compactJobLine() {
+    const t = pk.timeline || {};
+    if (!t.start) return `<div class="apc-job">No dates yet: give each package a date range below.</div>`;
+    const brk = (t.breaks || []).map((b) => `${fmtHd(b.from)}–${fmtHd(b.to)}`);
+    return `<div class="apc-job"><b>Whole job</b> ${fmtHd(t.start)} – ${fmtHd(t.end)}${t.overage_days ? ` · expected finish <b>${fmtHd(t.finish)}</b> (+${t.overage_days} overage day${t.overage_days === 1 ? "" : "s"})` : ""}${brk.length ? ` · no work ${brk.join(", ")}` : ""}</div>
+      ${t.overage_elsewhere ? `<div class="ap-warn">Earlier date ranges also carry ${t.overage_elsewhere} overage day${t.overage_elsewhere === 1 ? "" : "s"} (from before packages). If those days were a change order's, give the change order its own dates instead.</div>` : ""}`;
+  }
+  function compactDatesHtml() {
+    const tl = pk.timeline || {};
+    const lastPk = tl.last_line_id != null ? (items.find((x) => String(x.id) === String(tl.last_line_id)) || {}).package_id : null;
+    let hiddenN = 0;
+    const blocks = pk.packages.map((p) => {
+      const { all, hidden, lines } = pkLines(p);
+      hiddenN += _showUndated.has(pkey) ? 0 : hidden.length;
+      const ests = pkEsts(p);
+      const ov = p.id === lastPk ? (Number(tl.overage_days) || 0) : 0;
+      const pl = p.planned_days, q = p.quoted_days, tot = (Number(pl) || 0) + ov;
+      const ok = q == null || Math.abs(tot - Number(q)) < 0.51;
+      const sched = pl == null ? chipH("No dates yet", "ap-chip-quiet")
+        : chipH(`${pl} scheduled${ov ? ` + ${ov} overage = ${tot}` : ""}${q != null && !ok ? ` vs ${fmtN(q)} quoted` : ""}`, q == null ? "ap-chip-quiet" : ok ? "ap-chip-good" : "ap-chip-warn",
+          "Scheduled: every day inside the date ranges, weekends included, less days off. Quoted: the accepted estimates' labor days.");
+      const hc = all.reduce((s, it) => { const c = cachedHistory(it.id); return s + (Number(c ? historyCountOf(c) : it.history_count) || 0); }, 0);
+      const anyOpen = lines.some((it) => _openHist.has(String(it.id)));
+      const rows = lines.map((it) => {
+        const nd = rangeDays(it);
+        const js = jsNote((pk.job_schedule || []).find((x) => String(x.schedule_item_id) === String(it.id)));
+        return `<tr data-sid="${it.id}">
+          <td><input data-f="start_date" type="date" value="${escapeHtml(ymd(it.start_date))}" class="input apc-date" aria-label="Start"/></td>
+          <td><input data-f="end_date" type="date" value="${escapeHtml(ymd(it.end_date))}" class="input apc-date" aria-label="End" title="The end the price was built on (the green cell on the Job Schedule)"/></td>
+          <td><button type="button" data-nwd-edit="${it.id}" class="nwd-btn" title="Days off: weekends count unless you mark them off">${nonWorkingButtonLabel(nwOf(it))}</button></td>
+          <td class="n">${nd == null ? "—" : nd}</td>
+          <td>${statusChip(it)}</td>
+          <td class="text-right whitespace-nowrap"><span data-savestate class="text-[11px] text-black/30"></span> <button type="button" data-del class="text-black/30 hover:text-red-600 text-sm px-1" title="Remove this date range" aria-label="Remove this date range">✕</button></td>
+        </tr>${js ? `<tr class="apc-hist"><td colspan="6">${js}</td></tr>` : ""}${_openHist.has(String(it.id)) ? histTr(it.id, 6) : ""}`;
+      }).join("");
+      return `<section class="apc-pk" data-pk="${p.id}">
+        <div class="apc-pkh"><button type="button" class="ap-pk-name" data-pk-rename="${p.id}" title="Rename this package">${escapeHtml(p.name)}</button>
+          <span>${ests.length ? estLinks(ests) : "no estimates"}${q != null ? ` · ${fmtN(q)} quoted` : ""}</span>${sched}
+          <span style="margin-left:auto"><button type="button" class="su-linkbtn" data-pk-hist="${p.id}" aria-expanded="${anyOpen}" title="Every change to these date ranges: who and when">History (${hc})</button></span></div>
+        <div class="overflow-x-auto"><table class="apc-t"><thead><tr><th>Start</th><th>End</th><th>Days off</th><th class="n">Days</th><th>Status</th><th></th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" class="text-black/45">No date range yet: add one below.</td></tr>`}</tbody></table></div>
+        <div class="apc-foot"><button type="button" class="su-linkbtn" data-pk-addline="${p.id}">+ Add a date range${lines.length ? " (a break in the work)" : ""}</button>
+          ${p.id === lastPk ? `<span style="margin-left:auto" class="text-black/55" title="Only for running past the scheduled end without a change order. A change order with its own dates gets its own package.">Overage days</span><input data-pk-overage type="number" min="0" step="1" value="${ov}" class="input apc-num" aria-label="Overage days"/>` : ""}</div>
+        <div data-pk-dchg="${p.id}" data-sids="${all.map((x) => x.id).join(",")}"></div>
+      </section>`;
+    }).join("");
+    return `${compactJobLine()}${blocks}${hiddenNoteC(hiddenN)}`;
+  }
+  function crewChips(it) {
+    const list = it.active_work_crews || [];
+    const chips = list.map((x, i) => {
+      const e = toDraftEntry(ctx, x);
+      return `<span class="apc-crew${Number(e.is_primary) ? " p" : ""}">${escapeHtml(entryLabel(ctx, e))}${e.slot_code ? ` · ${escapeHtml(e.slot_code)}` : ""}<button type="button" data-crew-rm="${i}" aria-label="Take this crew off these dates" title="Take this crew off these dates">×</button></span>`;
+    }).join("");
+    return `${chips}<button type="button" class="su-linkbtn" data-crew-edit="${it.id}">${list.length ? "+ crew" : "+ add a crew"}</button>`;
+  }
+  function compactCrewHtml() {
+    let hiddenN = 0;
+    const rows = pk.packages.map((p) => {
+      const { hidden, lines } = pkLines(p);
+      hiddenN += _showUndated.has(pkey) ? 0 : hidden.length;
+      const ests = pkEsts(p);
+      const noCrew = ests.filter((e) => e.accepted && e.contract_labor != null && Number(e.contract_labor) <= 0.5);
+      const crewEsts = ests.filter((e) => !noCrew.includes(e));
+      const estCell = `${crewEsts.length ? estLinks(crewEsts) : `<span class="text-black/45">no estimates</span>`}${noCrew.length ? `<div class="text-[11px] text-black/45">${noCrew.map((e) => `#${escapeHtml(e.doc_number || "")}`).join(", ")} needs no crew ($0 labor)</div>` : ""}`;
+      const n = Math.max(1, lines.length);
+      const head = `<td rowspan="${n}" class="whitespace-nowrap"><button type="button" class="ap-pk-name" data-pk-rename="${p.id}" title="Rename this package">${escapeHtml(p.name)}</button></td><td rowspan="${n}" style="min-width:170px;max-width:280px">${estCell}</td>`;
+      if (!lines.length) return `<tr>${head}<td colspan="3" class="text-black/45">No date range yet: set this package's dates first.</td></tr>`;
+      return lines.map((it, i) => `<tr data-sid="${it.id}">${i === 0 ? head : ""}
+        <td class="whitespace-nowrap">${rangeTxt(it)}</td>
+        <td>${crewChips(it)}</td>
+        <td class="whitespace-nowrap"><button type="button" data-nwd-edit="${it.id}" class="nwd-btn" title="Days off for these dates (seldom used)">${nonWorkingButtonLabel(nwOf(it))}</button> <span data-savestate class="text-[11px] text-black/30"></span></td></tr>`).join("");
+    }).join("");
+    return `<div class="overflow-x-auto"><table class="apc-t"><thead><tr><th>Package</th><th>Estimates</th><th>Dates</th><th>Crews on site (company · lead · slot)</th><th>Days off</th></tr></thead><tbody>${rows}</tbody></table></div>${hiddenNoteC(hiddenN)}`;
+  }
+  function compactDetailsHtml() {
+    let hiddenN = 0;
+    const groups = pk.packages.map((p, pi) => {
+      const { hidden, lines } = pkLines(p);
+      hiddenN += _showUndated.has(pkey) ? 0 : hidden.length;
+      const ests = pkEsts(p);
+      const head = `<tr class="apc-grp"><td colspan="6"><button type="button" class="ap-pk-name" data-pk-rename="${p.id}" title="Rename this package">${escapeHtml(p.name)}</button>
+        <span class="text-black/55"> ${ests.length ? estLinks(ests) : "no estimates"}${p.start ? ` · ${fmtHd(p.start)} – ${fmtHd(p.end)}` : " · no dates yet"}</span></td></tr>`;
+      const rows = lines.map((it) => `<tr data-sid="${it.id}">
+        <td class="whitespace-nowrap">${rangeTxt(it)}</td>
+        <td><label class="inline-flex items-center gap-1 cursor-pointer"><input data-f="wire_guidance" type="checkbox" class="h-4 w-4" ${it.wire_guidance ? "checked" : ""}/><span class="text-black/55">${it.wire_guidance ? "Yes" : "No"}</span></label></td>
+        <td><select data-f="travel_days" class="input" aria-label="Travel days">${travelOptions(it.travel_days)}</select></td>
+        <td><select data-f="equipment_type" class="input" aria-label="Equipment">${equipOptions(it.equipment_type)}</select></td>
+        <td>${has("notes") ? `<input data-f="notes" type="text" value="${escapeHtml(it.notes || "")}" placeholder="—" title="${escapeHtml(it.notes || "")}" class="input apc-in" aria-label="Notes"/>` : ""}</td>
+        <td class="text-right"><span data-savestate class="text-[11px] text-black/30"></span></td></tr>`).join("") || `<tr><td colspan="6" class="text-black/45">No date range yet.</td></tr>`;
+      const docs = ests.map((e) => e.doc_number).filter(Boolean).join(",");
+      return `${head}${rows}<tr class="apc-hintrow"><td colspan="6"><div data-pk-hints="${p.id}" data-docs="${escapeHtml(docs)}" data-first="${pi === 0 ? 1 : 0}"></div></td></tr>`;
+    }).join("");
+    return `<div class="overflow-x-auto"><table class="apc-t"><thead><tr><th>Dates</th><th>Wire guidance</th><th>Travel</th><th>Equipment</th><th>Notes</th><th></th></tr></thead><tbody>${groups}</tbody></table></div>${hiddenNoteC(hiddenN)}`;
+  }
+  const compactHtml = () => (has("dates") ? compactDatesHtml() : has("crew") ? compactCrewHtml() : compactDetailsHtml());
+  const compact = !!(opts.compact && pkMode);
+  if (compact) injectApc();
 
   let avail = {};
   if (pkMode && has("crew")) {
@@ -371,19 +539,19 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   const keepH = container.offsetHeight;
   if (keepH) container.style.minHeight = `${keepH}px`;
   container.innerHTML = `
-    <div class="p-4 sm:p-5 text-ink-900 ap-root">
+    <div class="${compact ? "" : "p-4 sm:p-5 "}text-ink-900 ap-root">
       <div data-apnote class="ap-note" hidden></div>
       ${holdBar}
       ${cancelBtn}
-      <div class="flex items-start gap-3 flex-wrap mb-3">
-        <div class="text-xs text-black/50 flex-1" style="min-width:220px;">${escapeHtml(opts.intro || (pkMode
+      ${compact && !opts.intro && !has("crew") ? "" : `<div class="flex items-start gap-3 flex-wrap ${compact ? "mb-1" : "mb-3"}">
+        <div class="text-xs text-black/50 flex-1" style="min-width:220px;">${escapeHtml(opts.intro || (compact ? "" : pkMode
           ? "Each package is one or more estimates that share dates. Pick the PM and crew per estimate; set each package's dates and details. Changes save automatically."
           : "Assign the PM(s), crew(s), dates, and schedule detail for each set of dates. A project can have more than one (extra crews / phases). Changes save automatically."))}</div>
         ${has("crew") ? `<span data-ccx-slot></span>` : ""}
-      </div>
-      ${pkMode && (has("dates") || has("pm") || has("crew")) ? projectStrip() : ""}
+      </div>`}
+      ${pkMode && !compact && !opts.noStrip && (has("dates") || has("pm") || has("crew")) ? projectStrip() : ""}
       ${pkMode && has("dates") ? jsNewVisits() : ""}
-      <div data-rows>${pkMode ? packagesHtml() : bodyLines}</div>
+      <div data-rows>${compact ? compactHtml() : pkMode ? packagesHtml() : bodyLines}</div>
       ${pkMode ? "" : hiddenNote}
       ${has("dates") && !pkMode ? `<div class="pt-3">
         <button data-add class="text-xs font-semibold text-emerald-700 hover:underline">+ Add another set of dates</button>
@@ -465,6 +633,9 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       invalidateHistory(sid);
       loadHistory(String(sid)).then(() => refreshHistRow(sid)).catch(() => {});
       if (onChange) onChange();
+      // compact dates: the day count, the package's scheduled vs quoted chip and
+      // the status follow a date just saved (redraw from fresh data)
+      if (compact && has("dates")) remount();
     } catch (e) {
       if (state) { state.textContent = "Failed"; state.className = "text-[11px] text-red-600"; }
       showNote("Save failed: " + (e?.message || e));
@@ -596,6 +767,35 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
     if (sid && sid !== "null") saveRow(line, Number(sid));
   });
   rowsHost?.addEventListener("click", async (e) => {
+    // 12/11 compact: a package's "History (n)" opens every range's history under it
+    const ph = e.target.closest("[data-pk-hist]");
+    if (ph) {
+      const sec = ph.closest("[data-pk]");
+      const sids = [...sec.querySelectorAll("tr[data-sid]")].map((r) => r.getAttribute("data-sid"));
+      const isOpen = sids.some((s) => _openHist.has(s));
+      for (const s of sids) {
+        if (isOpen) { _openHist.delete(s); sec.querySelector(`[data-histtr="${s}"]`)?.remove(); continue; }
+        _openHist.add(s);
+        sec.querySelector(`tr[data-sid="${s}"]`)?.insertAdjacentHTML("afterend", histTr(s, 6));
+        if (!cachedHistory(s)) loadHistory(s).then(() => refreshHistRow(s)).catch(() => {});
+      }
+      ph.setAttribute("aria-expanded", String(!isOpen));
+      return;
+    }
+    // 12/11 compact crew: × on a crew chip takes that crew off these dates
+    const rm = e.target.closest("[data-crew-rm]");
+    if (rm) {
+      const line = rm.closest("[data-sid]");
+      const it = line ? itemById(line.getAttribute("data-sid")) : null;
+      if (!it) return;
+      const arr = (it.active_work_crews || []).slice();
+      arr.splice(Number(rm.getAttribute("data-crew-rm")), 1);
+      if (arr.length && !arr.some((x) => Number(x.is_primary))) arr[0] = { ...arr[0], is_primary: 1 };
+      it.active_work_crews = arr;
+      await saveRow(line, Number(it.id));
+      remount();
+      return;
+    }
     // CR4: history badge — toggle the sub-lines block under this line.
     const histBtn = e.target.closest("[data-hist-toggle]");
     if (histBtn) {
@@ -693,15 +893,6 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       else if (t.matches("[data-pk-overage]")) post("/overage", { days: Number(t.value) || 0 });
     }, { signal: apAc.signal });
     container.addEventListener("click", async (e) => {
-      const sp = e.target.closest("[data-pk-split]");
-      if (sp) {
-        const est = (pk.estimates || []).find((x) => String(x.qbo_id) === sp.dataset.pkSplit);
-        const crews = (bundle.companies || []).map((c) => ({ id: c.id, name: c.name, label: c.name, is_company: true }));
-        openCrewSplitEditor(bundle.qbo.qbo_id, sp.dataset.pkSplit, crews,
-          est?.crew_split || (est?.crew_company_id ? [{ company_crew_id: est.crew_company_id, pct: 100 }] : null),
-          () => { if (onChange) onChange(); remount(); });
-        return;
-      }
       const js = e.target.closest("[data-js-use]");
       if (js) { post(`/job-schedule/${js.dataset.jsUse}/apply`, {}); return; }
       const jk = e.target.closest("[data-js-keep]");
@@ -779,4 +970,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       remount();
     } catch (e) { showNote("Could not add schedule item: " + (e?.message || e)); }
   });
+  // 12/11: the host fills what it owns into this mount (Setup: each package's
+  // "why did it move?" forms and the PO / estimate hints)
+  if (opts.afterMount) { try { opts.afterMount(container); } catch (_) { /* host's own job */ } }
 }

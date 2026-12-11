@@ -48,7 +48,10 @@ from app.offers.routes import _offer_rows, _estimate_suggestions
 from app.billing.align import align_project, record_alignment
 from app.billing.retainage import is_retainage, held as retainage_held, release_dates as retainage_release
 
-router = APIRouter(prefix="/api/billing", tags=["billing"])
+from app.crewpay.service import refresh_after_write
+
+# 12/11: every write here refreshes the crew pay snapshot (Contractor Payments)
+router = APIRouter(prefix="/api/billing", tags=["billing"], dependencies=[Depends(refresh_after_write)])
 
 EPS = 0.5  # dollars of slop when tiering against QBO totals
 
@@ -1199,7 +1202,30 @@ def _actual_expenses(conn, entity_id):
             "vendor": r["vendor"] or "Unknown vendor", "amount": float(r["amt"] or 0),
             "type": r["entity_type"], "doc": r["doc_number"],
             "category": cat, "source_item": r["item_or_account"],
+            "_vid": str(r["vendor_qbo_id"] or ""),
         })
+    # 12/11 (housing): a crew's own Lodging line paid on its bill is crew pay up
+    # to the housing planned on its crew pay lines (the Lodging plan was lowered
+    # by that housing), so it doesn't count again here. Earliest first.
+    try:
+        from app.crewlines.service import housing_paid_counted
+        left = housing_paid_counted(conn, entity_id)
+    except Exception:  # noqa: BLE001
+        left = 0.0
+    if left > EPS:
+        crew_v = {str(v) for (v,) in conn.execute(text(
+            "SELECT vendor_qbo_id FROM work_crews WHERE parent_id IS NULL AND vendor_qbo_id IS NOT NULL")).all()}
+        for x in out:
+            if left <= EPS:
+                break
+            if x["category"] == "Lodging" and x["_vid"] in crew_v and x["type"] == "Bill" and x["amount"] > 0:
+                take = round(min(x["amount"], left), 2)
+                x["amount"] = round(x["amount"] - take, 2)
+                x["crew_housing"] = take
+                left = round(left - take, 2)
+        out = [x for x in out if x["amount"] > EPS or not x.get("crew_housing")]
+    for x in out:
+        x.pop("_vid", None)
     return out
 
 
@@ -1472,10 +1498,39 @@ def _compose_invoices(conn, entity_id, books_closed):
     }
 
 
+NOT_COUNTED = ("Pending", "Rejected")
+
+
+def _estimate_statuses(conn, entity_id):
+    """estimate qbo_id -> its QuickBooks status (latest copy)."""
+    out = {}
+    for q, st in conn.execute(text("""
+        SELECT qbo_id, txn_status FROM qbo_transactions
+        WHERE entity_type = 'Estimate' AND customer_qbo_id = :e ORDER BY id"""), {"e": str(entity_id)}).all():
+        out[str(q)] = st or ""
+    return out
+
+
 def _compose_crew(conn, entity_id, meta, crew_vendor_ids, books_closed):
-    sched_map = _load_schedules(conn, entity_id)
+    full_map = _load_schedules(conn, entity_id)
+    # 12/11 (Ashley): a schedule on a Pending or Rejected estimate isn't crew pay
+    # yet (or ever): it stays listed, marked, but out of the totals, "crew left to
+    # pay" and the Cash Flow forecast. Accepted / Converted / Closed and schedules
+    # with no QuickBooks estimate (sheet scope files) count as before.
+    est_st = _estimate_statuses(conn, entity_id)
+    not_counted = {eq: est_st.get(str(eq)) for eq in full_map if est_st.get(str(eq)) in NOT_COUNTED}
+    sched_map = {eq: v for eq, v in full_map.items() if eq not in not_counted}
     labor_bills = _crew_labor_bills(conn, entity_id)   # all crews, item-based
     paid = round(sum(b["amount"] for b in labor_bills), 2)
+    # 12/11 (housing): housing a crew is paid on its own bill is a Lodging line
+    # (not Contract Labor). Up to the housing planned on the crew's lines it is
+    # crew pay, so it burns the lines down too (and leaves the Lodging expense).
+    try:
+        from app.crewlines.service import housing_paid_counted
+        housing_paid = housing_paid_counted(conn, entity_id)
+    except Exception:  # noqa: BLE001
+        housing_paid = 0.0
+    paid = round(paid + housing_paid, 2)
 
     # Multi-crew split (item #3): per-company shares + a COMPANY-LEVEL burn
     # for split estimates. Installment rows stay one-per-date at the full
@@ -1533,6 +1588,8 @@ def _compose_crew(conn, entity_id, meta, crew_vendor_ids, books_closed):
             "amount": float(i["amount"] or 0), "note": i.get("note"),
             "tier": t, "status_label": "Paid" if t == "realized" else "Scheduled",
             "edited": bool(i.get("edited")),
+            # 12/11: the line's own crew when it names one (crew pay lines)
+            "crew_id": i.get("crew_id"), "line_crew_name": i.get("crew_name"),
         }
         if i["id"] in split_by_inst:
             out["split"] = split_by_inst[i["id"]]
@@ -1540,8 +1597,21 @@ def _compose_crew(conn, entity_id, meta, crew_vendor_ids, books_closed):
 
     crew_name = None
     schedules, flat_lines = [], []
-    for est_qbo, (s, insts) in sorted(sched_map.items(), key=lambda kv: (kv[1][0] or {}).get("estimate_doc_number") or ""):
+    for est_qbo, (s, insts) in sorted(full_map.items(), key=lambda kv: (kv[1][0] or {}).get("estimate_doc_number") or ""):
         if not s:
+            continue
+        if est_qbo in not_counted:
+            why = "pending" if not_counted[est_qbo] == "Pending" else "rejected"
+            out_insts = [{"id": i["id"], "seq": i["seq"], "pay_date": i.get("pay_date"), "amount": float(i["amount"] or 0),
+                          "note": i.get("note"), "tier": "not_counted",
+                          "status_label": f"Not counted ({why} estimate)", "edited": bool(i.get("edited"))} for i in insts]
+            schedules.append({
+                "schedule_id": s["id"], "estimate_qbo_id": s.get("estimate_qbo_id"),
+                "estimate_doc_number": s.get("estimate_doc_number"),
+                "crew_id": s.get("crew_id"), "crew_name": s.get("crew_name"),
+                "start_date": s.get("start_date"), "end_date": s.get("end_date"),
+                "contract_labor": s.get("contract_labor"), "installments": out_insts,
+                "subtotal": round(sum(x["amount"] for x in out_insts), 2), "not_counted": why})
             continue
         if s.get("crew_name"):
             crew_name = crew_name or s["crew_name"]
@@ -1589,6 +1659,7 @@ def _compose_crew(conn, entity_id, meta, crew_vendor_ids, books_closed):
         "contract_labor": total,
         "estimate_total": estimate_total,
         "paid_qbo": round(paid, 2),
+        "housing_paid": housing_paid,
         "variance": round(paid - estimate_total, 2),
         "crew_name": crew_name,
         "schedules": schedules,       # grouped by estimate, each editable
@@ -1719,10 +1790,40 @@ def _compose_crew_rollups(conn, entity_id, books_closed):
             return round(sum(float(i["amount"] or 0) for i in insts), 2)
         return round(float(s.get("contract_labor") or 0), 2)
 
+    co_of = {int(r["id"]): (int(r["parent_id"]) if r["parent_id"] is not None else int(r["id"]))
+             for r in conn.execute(text("SELECT id, parent_id FROM work_crews")).mappings().all()}
+    cname = {int(r["id"]): r["name"] for r in conn.execute(text("SELECT id, name FROM work_crews")).mappings().all()}
     for eq, (s, insts) in sched_map.items():
         if not s:
             continue
         allocs = splits.get(str(eq))
+        if any(i.get("own_crew") for i in insts) and not (allocs and len(allocs) >= 2):
+            # 12/11 (crew pay lines): lines naming their own crew go to that crew's
+            # roll-up; the rest follow the estimate's crew, as before
+            sc = s.get("crew_id")
+            parts = {}
+            for i in insts:
+                own = i.get("crew_id") if i.get("own_crew") else None
+                if own and sc and co_of.get(int(own)) == co_of.get(int(sc)):
+                    own = None
+                k = int(own) if own else sc
+                parts.setdefault(k, []).append(i)
+            for k, mine in parts.items():
+                g = _group_for(k, s.get("crew_name") if k == sc else cname.get(int(k)) if k else None)
+                lab = round(sum(float(i["amount"] or 0) for i in mine), 2)
+                g["estimates"].append({"doc": s.get("estimate_doc_number"), "qbo_id": eq, "labor": lab,
+                                       "orphan": str(eq) in orphans, "covered_by": covered_by.get(str(eq))})
+                g["labor"] = round(g["labor"] + lab, 2)
+                g["housing"] = round(g.get("housing", 0.0) + sum(float(i.get("housing") or 0) for i in mine), 2)
+                if str(eq) in orphans:
+                    g["orphan_labor"] = round(g["orphan_labor"] + lab, 2)
+                for i in mine:
+                    d = i.get("pay_date")
+                    if d:
+                        g["by_date"][d] = round(g["by_date"].get(d, 0.0) + float(i["amount"] or 0), 2)
+                    else:
+                        g["undated"] = round(g["undated"] + float(i["amount"] or 0), 2)
+            continue
         if allocs and len(allocs) >= 2:
             labor_shares = _split_shares(_sched_labor(s, insts), allocs)
             inst_shares = {i["id"]: _split_shares(i.get("amount"), allocs) for i in insts}
@@ -1747,6 +1848,7 @@ def _compose_crew_rollups(conn, entity_id, books_closed):
                                "labor": _sched_labor(s, insts),
                                "orphan": str(eq) in orphans, "covered_by": covered_by.get(str(eq))})
         g["labor"] = round(g["labor"] + _sched_labor(s, insts), 2)
+        g["housing"] = round(g.get("housing", 0.0) + sum(float(i.get("housing") or 0) for i in insts), 2)
         if str(eq) in orphans:
             g["orphan_labor"] = round(g["orphan_labor"] + _sched_labor(s, insts), 2)
         for i in insts:
@@ -1780,12 +1882,23 @@ def _compose_crew_rollups(conn, entity_id, books_closed):
             shared_paid[mcid] = round(take, 2)
             pool = round(pool - take, 2)
 
+    # 12/11 (housing): the crew's own Lodging lines pay its housing, up to the
+    # housing on its lines (same rule as _compose_crew)
+    lodg_by_vid = {}
+    try:
+        from app.crewlines.service import crew_lodging_paid
+        for x in crew_lodging_paid(conn, entity_id):
+            lodg_by_vid[x["vendor_qbo_id"]] = round(lodg_by_vid.get(x["vendor_qbo_id"], 0.0) + x["amount"], 2)
+    except Exception:  # noqa: BLE001
+        pass
     out = []
     for cid, g in groups.items():
         if cid in shared_paid:
             paid = shared_paid[cid]
         else:
             paid = paid_by_vid.get(g["vid"], 0.0) if g["vid"] else 0.0
+        if g["vid"] and g.get("housing", 0.0) > EPS and lodg_by_vid.get(g["vid"]):
+            paid = round(paid + min(g["housing"], lodg_by_vid[g["vid"]]), 2)
         if cid is None:               # unassigned rollup absorbs the unmatched cash
             paid = round(paid + unmatched_total, 2)
         g_company = parent_of.get(int(cid)) if cid else None

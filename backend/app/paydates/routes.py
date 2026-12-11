@@ -151,7 +151,8 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
         # Crew pay
         covered, _ = _crew_covered(conn)
         for r in conn.execute(text("""
-            SELECT i.id, i.pay_date, i.amount, i.note, i.send_invoice_date, s.entity_id, s.crew_id
+            SELECT i.id, i.pay_date, i.amount, i.note, i.send_invoice_date, s.entity_id,
+                   COALESCE(i.crew_id, s.crew_id) AS crew_id   -- 12/11: a line can name its own crew
             FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
             WHERE i.status <> 'paid' AND i.amount > 0
         """)).mappings():

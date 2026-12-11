@@ -252,9 +252,10 @@ def timeline(lines):
 
 def spans_and_days(lines):
     """12/9 (owner): a package's date ranges merged into spans (the timeline bar
-    with its breaks) and its planned work days: Monday-Friday inside the ranges,
-    less each range's days off. Overage days are not counted (they're shown
-    separately as the expected finish)."""
+    with its breaks) and its planned work days. 12/11 (owner + Ashley): every
+    calendar day inside the ranges counts, weekends included, unless the range
+    marks weekends off or lists the day as a day off. Overage days are not
+    counted (they're shown separately as the expected finish)."""
     from app.projects.service import _parse_non_working
     days, spans = set(), []
     dated = sorted([l for l in lines if l["start_date"] and l["end_date"] and l["status"] != "canceled"],
@@ -263,10 +264,11 @@ def spans_and_days(lines):
         s0, e0 = l["start_date"], l["end_date"]
         s0 = s0 if isinstance(s0, date) else date.fromisoformat(str(s0)[:10])
         e0 = e0 if isinstance(e0, date) else date.fromisoformat(str(e0)[:10])
-        off = set((_parse_non_working(l.get("non_working")) or {}).get("dates") or [])
+        nw = _parse_non_working(l.get("non_working")) or {}
+        off, wk_off = set(nw.get("dates") or []), bool(nw.get("weekends_off"))
         d = s0
         while d <= e0:
-            if d.weekday() < 5 and d.isoformat() not in off:
+            if not (wk_off and d.weekday() >= 5) and d.isoformat() not in off:
                 days.add(d)
             d += timedelta(days=1)
         if spans and s0 <= spans[-1][1] + timedelta(days=1):
@@ -291,6 +293,16 @@ def quoted_days(conn, docs):
     return out
 
 
+def _out_of_town(conn, eid):
+    """Estimate qbo_ids whose lines say the work is out of town: lodging or
+    non-local daily-rate labor priced on the estimate."""
+    return {str(q) for (q,) in conn.execute(text("""
+        SELECT DISTINCT t.qbo_id FROM qbo_sales_transaction_lines sl JOIN qbo_transactions t ON t.id = sl.transaction_id
+        WHERE t.entity_type = 'Estimate' AND sl.project_customer_qbo_id = :e
+          AND (sl.item_name LIKE 'Lodging%' OR sl.item_name LIKE '%Non-Local%' OR sl.item_name LIKE '%Non Local%')
+          AND COALESCE(sl.amount, 0) > 0"""), {"e": eid}).all()}
+
+
 def bundle(conn, eid):
     """Packages with their estimates and line ids, plus the project timeline."""
     ensure_all(conn, [eid])
@@ -302,8 +314,28 @@ def bundle(conn, eid):
     for l in lines:
         by_pk[l["package_id"]].append(l)
     qd = quoted_days(conn, [e["doc_number"] for e in ests])
+    out_of_town = _out_of_town(conn, eid)
+    pk_travel = defaultdict(int)
+    for l in lines:
+        pk_travel[l["package_id"]] = max(pk_travel[l["package_id"]], int(l["travel_days"] or 0))
     for e in ests:
         e["labor_days"] = (qd.get(str(e["doc_number"] or "").strip()) or {}).get("labor_days")
+        # 12/11 (owner + Ashley): quoted days per estimate. The estimator's labor
+        # days when the quote has them; otherwise contract labor at the day rate:
+        # $1,600 out of town (travel set in Job details, or lodging / non-local
+        # labor on the estimate), $1,400 local.
+        lab = e.get("contract_labor")
+        if e["labor_days"]:
+            e["quoted_days"], e["quoted_how"] = round(float(e["labor_days"]), 1), "estimate"
+        elif lab is not None and lab <= 0.5:
+            e["quoted_days"], e["quoted_how"] = 0.0, "no_labor"
+        elif lab:
+            away = str(e["qbo_id"]) in out_of_town or pk_travel.get(e["package_id"], 0) > 0
+            rate = 1600 if away else 1400
+            e["quoted_days"], e["quoted_how"] = round(lab / rate, 1), ("rate_away" if away else "rate_local")
+            e["day_rate"] = rate
+        else:
+            e["quoted_days"], e["quoted_how"] = None, None
     pkgs = []
     for i, p in enumerate(pk):
         ls = by_pk.get(p["id"], [])
@@ -317,8 +349,9 @@ def bundle(conn, eid):
                      "estimates": [e["qbo_id"] for e in mine],
                      "accepted_total": round(sum(e["total"] for e in mine if e["accepted"]), 2),
                      "spans": spans, "planned_days": planned if spans else None,
-                     "quoted_days": round(sum(e["labor_days"] or 0 for e in acc), 1) if any(e["labor_days"] for e in acc) else None,
-                     "quoted_missing": [e["doc_number"] for e in acc if not e["labor_days"]]})
+                     "quoted_days": round(sum(e["quoted_days"] or 0 for e in acc), 1) if any(e["quoted_days"] is not None for e in acc) else None,
+                     "quoted_missing": [e["doc_number"] for e in acc if e["quoted_days"] is None],
+                     "counted": bool(acc)})
     props = []
     try:     # the Job Schedule sheet's would-be changes (reference only, 0110)
         import json

@@ -29,7 +29,7 @@ WEEK_END_WEEKDAY = 4  # Friday
 # schedule-row timestamps, so a logic change alone wouldn't invalidate it. A
 # mismatch wipes project_cash_cache + marks the singleton cache stale (no
 # manual clear needed on deploy).
-LOGIC_VERSION = "2026-12-04.pass-through-estimates"
+LOGIC_VERSION = "2026-12-11.crew-lines-housing"   # per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
 _PAID_STATUSES = ("paid", "realized", "complete", "completed")
 
 
@@ -136,14 +136,14 @@ def _project_events(conn, entity_id, force_open=False):
     # time (service._match_overdue_crew) and listed with its dates.
     inst_meta = {}
     for r in conn.execute(text("""
-        SELECT i.id, i.send_invoice_date, i.status, s.crew_id
+        SELECT i.id, i.send_invoice_date, i.status, COALESCE(i.crew_id, s.crew_id) AS crew_id   -- 12/11: the line's crew
         FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
         WHERE s.entity_id = :e"""), {"e": entity_id}).mappings().all():
         inst_meta[r["id"]] = r
     crew_name_by_inst = {}
     for sc in crew.get("schedules") or []:
         for x in sc.get("installments") or []:
-            crew_name_by_inst[x.get("id")] = sc.get("crew_name")
+            crew_name_by_inst[x.get("id")] = x.get("line_crew_name") or sc.get("crew_name")
     vendor_cache = {}
 
     def _vendor(crew_id):
@@ -389,7 +389,8 @@ def refresh_stale():
         stored = {r["entity_id"]: r["source_version"] for r in
                   conn.execute(text("SELECT entity_id, source_version FROM project_cash_cache")).mappings().all()}
     stale = [e for e in cands
-             if not (e in stored and stored[e] is not None and cur.get(e) is not None and stored[e] >= cur[e])]
+             # != (not >=): deleting a project's newest row moves its version BACK, and that must recompute too
+             if not (e in stored and stored[e] is not None and cur.get(e) is not None and stored[e] == cur[e])]
     for eid in stale:
         with engine.begin() as conn:  # ensure-pass may write; own txn per project
             ev = _project_events(conn, eid)

@@ -17,15 +17,15 @@ import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
 import { openDocViewer, DOC_ICON } from "../utils/doc-viewer.js";
-import { openProjectDrawer } from "../utils/project-drawer.js";
 import { mountAssignmentPanel } from "./assignment-panel.js";
 import { mountBillingPanel, openEstimateOfferModal } from "./billing.js";
 import { mountPendingPlans } from "../utils/pending-plans.js";
 // 12/8 (owner review): the shared Assignment & schedule panel on the Dates, Crew and Schedules cards
-import { mountSchedulePanel, fmtD } from "../utils/schedule-panel.js";
+import { mountSchedulePanel, fmtD, pkgTimelineHtml, pkgDaysHtml, laborDaysOf } from "../utils/schedule-panel.js";
+import { toDraftEntry, crewFieldsFor } from "../utils/crew-editor.js";
 import { useOldView, setOldView } from "../utils/setup-overlay.js";
 import { mountHistory } from "./setup-history.js";
-import { stepCardHtml, bindStepCards } from "../utils/stepcards.js";
+import { stepCardHtml, bindStepCards, STATE_ICON } from "../utils/stepcards.js";
 import { projectLink } from "../utils/ui.js";
 import { toast } from "../utils/help.js";
 import { openDocsOverlay } from "../utils/docs-overlay.js";
@@ -64,8 +64,10 @@ const ICON = {
 // start or running); the job stays here until its work is done, then Closeout.
 // 12/8 (owner + Ashley): Parked = reviewed, can't be scheduled yet (revisit later);
 // Canceled = projects someone canceled, with who/when/why and Restore.
+// 12/11 (Ashley): Ended = any project, ended or closed out included, found by
+// search (/setup/find) and opened here as usual.
 const VIEWS = [["todo", "To do"], ["review", "Back for re-review"], ["action", "Urgent"], ["setup", "Set up"], ["all", "All active"],
-  ["parked", "Parked"], ["canceled", "Canceled"]];
+  ["ended", "Ended"], ["parked", "Parked"], ["canceled", "Canceled"]];
 // "Fri 12/18/26"
 const dow = (s) => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "2-digit", day: "2-digit", year: "2-digit" }).replace(",", "") : "—";
 const MENU_I = "display:block;width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:7px 10px;font-size:13px;font-weight:600;color:#111827;cursor:pointer";
@@ -151,12 +153,14 @@ export async function setupPage(routeFn) {
       st.canceled = cx.projects || [];
       // 12/7 (owner test): a link to a job that isn't on Setup's lists (ended, in
       // Closeout) still opens it, with a note, instead of the list's first job.
-      const off = st.jobs.find((j) => j.off_list);
+      // every job opened from a link or the Ended search stays on the list
+      const offs = st.jobs.filter((j) => j.off_list);
       st.jobs = d.jobs; st.scope = "all"; st.meta = d;
-      if (want && !off && !st.jobs.some((j) => j.key === want)) {
+      if (want && !offs.some((j) => j.key === want) && !st.jobs.some((j) => j.key === want)) {
         try { st.jobs.unshift({ ...(await api(`/setup/job/${encodeURIComponent(want)}`)), off_list: true }); }
         catch (_) { /* not a won job at all: the list's first job opens */ }
-      } else if (off && !st.jobs.some((j) => j !== off && j.key === off.key)) st.jobs.unshift(off);
+      }
+      for (const o of offs.reverse()) if (!st.jobs.some((j) => j.key === o.key)) st.jobs.unshift(o);
       if (want && st.view === "todo" && !st.jobs.some((j) => j.key === want && j.in_todo)) st.view = "all";
       const before = st.sel;
       fitSel();
@@ -174,6 +178,7 @@ export async function setupPage(routeFn) {
   // every row. Tab counts use the tab, PM and search filters, not the tile.
   function visible(view = st.view, useKpi = true) {
     const q = st.q.trim().toLowerCase();
+    if (view === "ended") return st.jobs.filter((j) => j.off_list && (!q || `${j.project_name || ""} ${j.title || ""} ${j.quote_number || ""}`.toLowerCase().includes(q)));
     if (view === "canceled") {
       return st.canceled.filter((c) => !q || `${c.project_name || ""} ${c.customer || ""} ${c.reason || ""}`.toLowerCase().includes(q));
     }
@@ -220,8 +225,47 @@ export async function setupPage(routeFn) {
     </div>`;
   }
 
+  // the Ended search's results (projects not on the lists), under any tab
+  function findHtml() {
+    const q = st.q.trim();
+    if (q.length < 2) return st.view === "ended" ? `<div class="p-4 text-sm text-black/50">Search above for an ended or closed-out project by name, project # or quote #, then open it here.</div>` : "";
+    if (!st.find || st.find.q !== q) return `<div class="su-findh">Ended / closed projects <span class="text-black/40">searching…</span></div>`;
+    const have = new Set(st.jobs.map((j) => j.key));
+    const rows = st.find.rows.filter((p) => !have.has(p.key));
+    if (!rows.length) return st.view === "ended" && !visible().length ? `<div class="p-4 text-sm text-black/50">No project matches “${escapeHtml(q)}”.</div>` : "";
+    return `<div class="su-findh">Ended / closed projects</div>${rows.map((p) => `<button type="button" class="su-job su-found" data-find="${escapeHtml(p.key)}">
+        <div class="font-bold text-sm truncate">${escapeHtml(p.name || p.key)}</div>
+        <div class="text-[11.5px] text-black/50 truncate">${escapeHtml([p.start_date ? `${day(p.start_date)} – ${day(p.end_date)}` : "no dates"].join(" · "))}</div>
+        <div class="flex flex-wrap gap-1 mt-1.5">${chip(p.life_label || "Project", LIFE[p.life_status] || C.quiet)}</div></button>`).join("")}`;
+  }
+  async function runFind() {
+    const q = st.q.trim();
+    if (q.length < 2) { st.find = null; refreshList(); return; }
+    try {
+      const r = await api(`/setup/find?q=${encodeURIComponent(q)}`);
+      if (st.q.trim() === q) { st.find = { q, rows: r.projects || [] }; refreshList(); }
+    } catch (_) { if (st.q.trim() === q) { st.find = { q, rows: [] }; refreshList(); } }
+  }
+  async function openFound(key, btn) {
+    btn.disabled = true;
+    try {
+      const row = await api(`/setup/job/${encodeURIComponent(key)}`);
+      st.jobs = [{ ...row, off_list: true }, ...st.jobs.filter((x) => x.key !== key)];
+      st.sel = key; remember();
+      st.open = true; root.classList.add("su-open");
+      refreshList(); renderDetail();
+      if (isPhone()) window.scrollTo(0, 0);
+    } catch (err) {
+      btn.disabled = false;
+      toast(/404|not found/i.test(String(err?.status || "") + String(err?.message || err)) ? "That one can't open in Setup: there's no won job behind it." : `Couldn't open it: ${err?.message || err}`);
+    }
+  }
   function listHtml() {
+    return listRows() + findHtml();
+  }
+  function listRows() {
     const rows = visible();
+    if (!rows.length && st.view === "ended") return "";
     if (!rows.length) return `<div class="p-4 text-sm text-black/50">${st.view === "canceled" ? "No canceled projects." : st.view === "parked" ? "Nothing parked. Park a job from its More ▾ menu when you can't schedule it yet." : "No jobs here."}</div>`;
     if (st.view === "canceled") return rows.map((c) => `<button type="button" class="su-job${c.key === st.sel ? " on" : ""}" data-key="${escapeHtml(c.key)}" aria-current="${c.key === st.sel}">
         <div class="font-bold text-sm truncate">${escapeHtml(c.project_name)}</div>
@@ -327,7 +371,7 @@ export async function setupPage(routeFn) {
     if (st.view === "canceled") { D = null; renderCanceled(box); return; }
     if (!j) {
       const label = st.kpi && KPI[st.kpi] ? KPI[st.kpi][0] : (VIEWS.find(([k]) => k === st.view) || [])[1];
-      box.innerHTML = `<div class="card p-6 text-sm text-black/50">${visible().length ? "Pick a job on the left." : `No jobs ${label ? `in ${escapeHtml(label)}` : "here"} right now.`}</div>`;
+      box.innerHTML = `<div class="card p-6 text-sm text-black/50">${st.view === "ended" ? "Search on the left for an ended or closed-out project, then open it here." : visible().length ? "Pick a job on the left." : `No jobs ${label ? `in ${escapeHtml(label)}` : "here"} right now.`}</div>`;
       D = null; return;
     }
     if (newViewFor(j)) { renderDetailNew(j, box); return; }
@@ -435,17 +479,15 @@ export async function setupPage(routeFn) {
   //   header   name, actions, flags, park strip + the panel's money tiles
   //            (Contract, Collected, Crew left to pay, Est. profit and margin)
   //   steps    the 11 steps in three short columns with their buttons (Reviewed,
-  //            Mark reviewed, Mark checked…); a step's name opens ONE drawer under
-  //            them with that step's tools (PO, estimates, first invoice, PM and
-  //            crew availability, the date-change answers, job-detail hints)
+  //            Mark reviewed, Mark checked…); a step's name opens its section below
   //   why      what reopened which step
-  //   panel    Needs a look, Who and when, the money schedule (utils/schedule-panel.js):
-  //            the one place the PM, crew, dates and schedules are edited.
+  //   sections 12/10 (Ashley): one card per step, in order: QuickBooks (folded when
+  //            done), Dates & packages, pending change orders, Project manager, Crew,
+  //            Job details, Schedules; each opens in place (sectionsHtml)
+  //   panel    Needs a look (above the sections), crew pay & offers (in Crew) and
+  //            the money schedule (utils/schedule-panel.js).
   // Same endpoints, same derived steps: only the layout changed.
   const newViewFor = (j) => !useOldView() && !!j.project_qbo_id && !!j.project_internal_id;
-  const STEP_GO = { pm: ["who", "Pick PMs in Who and when"], crew: ["who", "Pick crews in Who and when"], dates: ["dates:first", "Edit the dates"],
-    details: ["dates:first", "Dates & ranges"], invoice_schedule: ["tab:inv", "Open the invoices"],
-    crew_schedule: ["tab:crew", "Open crew pay"], expense_schedule: ["tab:exp", "Open the expenses"] };
   const SU2_CSS = `
 .su2-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
 @media (max-width:1100px){.su2-steps{grid-template-columns:1fr}}
@@ -466,11 +508,6 @@ export async function setupPage(routeFn) {
 .su2-act{display:flex;gap:4px;flex:none;align-items:center}
 .su2-act .pd-btn{font-size:11.5px;padding:3px 8px}
 .su2-c{font-size:11px;font-weight:700;color:#475569;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:1px 7px;cursor:pointer}
-.su2-drawer{margin-top:10px;border:1px solid rgba(0,0,0,.18);border-radius:12px;background:#fbfcfd;overflow:hidden}
-.su2-drawer > .sc-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;background:#f1f5f9;border-bottom:1px solid rgba(0,0,0,.14);cursor:default}
-.su2-drawer > .sc-head b{font-size:13.5px}
-.su2-drawer > .sc-body{padding:10px 12px}
-.su2-drawer .su-cthread{padding:8px 12px;border-bottom:1px solid rgba(0,0,0,.1)}
 .su2-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .su2-why{padding:12px 14px}
 .su2-why .su-why-item{padding:6px 10px}
@@ -485,6 +522,72 @@ export async function setupPage(routeFn) {
 #suDetail .su2-why-s{font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid #fecdd3;background:#fff1f2;color:#9f1239;cursor:pointer}
 #suDetail .su2-why-s:hover{background:#ffe4e6}
 #suDetail .su2-why-more summary{cursor:pointer;font-size:12px;color:#1d4ed8;padding:4px 0}
+#suDetail .su3-sec{border-radius:16px;padding:0}
+#suDetail .su3-sec > .sc-head{padding:12px 14px;border-radius:16px}
+#suDetail .su3-sec > .sc-head .text-sm{font-size:15px;font-weight:800}
+#suDetail .su3-sec > .sc-body{padding:0 14px 14px}
+#suDetail .su3-sec.open{border-color:rgba(31,58,95,.25)}
+#suDetail .su3-grp{padding:0;overflow:hidden}
+#suDetail .su3-grph{display:flex;align-items:center;gap:8px;width:100%;padding:12px 14px;background:none;border:0;cursor:pointer;text-align:left;color:#111827}
+#suDetail .su3-grph:hover{background:#f8fafc}
+#suDetail .su3-grp.open .sc-chev{transform:rotate(90deg);color:#1f3a5f}
+#suDetail .su3-gt{font-size:15px;font-weight:800}
+#suDetail .su3-gn{font-size:11px;font-weight:700;color:rgba(0,0,0,.5);font-variant-numeric:tabular-nums}
+#suDetail .su3-gs{font-size:12px;color:rgba(0,0,0,.55)}
+#suDetail .su3-grpb{display:grid;gap:8px;padding:0 14px 14px}
+#suDetail .su3-pend{padding:4px 14px 12px}
+#suDetail .su3-pkgs{display:grid;gap:6px}
+#suDetail .su3-pkg{border:1px solid rgba(0,0,0,.1);border-radius:10px;padding:7px 10px;font-size:13px;background:#f8fafc}
+#suDetail .su3-pkg-s{font-size:12px;color:rgba(0,0,0,.6);margin-top:2px}
+#suDetail .su3-more{border:1px solid rgba(0,0,0,.1);border-radius:10px;padding:7px 10px}
+#suDetail .su3-more > summary{cursor:pointer;font-size:13px;font-weight:700}
+.su-findh{padding:10px 12px 4px;font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:rgba(0,0,0,.5);border-top:1px solid rgba(0,0,0,.1)}
+#suDetail .su3-h{display:flex;align-items:center;gap:8px;margin:14px 0 6px;font-size:13.5px;font-weight:800;color:#111827}
+#suDetail .su3-n{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:999px;background:#1f3a5f;color:#fff;font-size:11px;font-weight:800}
+#suDetail .su3-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+#suDetail .su3-tbl th{text-align:left;font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:rgba(0,0,0,.5);padding:6px 8px;border-bottom:1px solid rgba(0,0,0,.14);white-space:nowrap}
+#suDetail .su3-tbl td{padding:6px 8px;border-bottom:1px solid rgba(0,0,0,.08);vertical-align:middle}
+#suDetail .su3-tbl .n{text-align:right;font-variant-numeric:tabular-nums}
+#suDetail .su3-tbl .su3-pend-row td{color:rgba(0,0,0,.45);background:#fafafa}
+#suDetail .su3-tbl .su3-tot td{font-weight:800;border-bottom:0;background:#f8fafc}
+#suDetail .su3-kv{font-size:13px;border-collapse:collapse}
+#suDetail .su3-kv th{text-align:left;font-weight:600;color:rgba(0,0,0,.55);padding:3px 16px 3px 0;white-space:nowrap;vertical-align:top}
+#suDetail .su3-kv td{padding:3px 0}
+#suDetail .su3-mrow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:5px;font-size:12px;color:rgba(0,0,0,.6)}
+#suDetail .su3-mrow b{color:#111827}
+#suDetail .su3-mtr{display:inline-flex;width:160px;height:8px;border-radius:999px;overflow:hidden;background:#eef2f6;flex:none}
+#suDetail .su3-mtr i{display:block;height:100%}
+#suDetail .su3-mtr .g{background:#059669}
+#suDetail .su3-mtr .b{background:#3b82f6}
+#suDetail .su3-mtr .lb{background:#bfdbfe}
+#suDetail .su3-mtr .l{background:#cbd5e1}
+#suDetail .su3-mtr .n{background:#e5e7eb}
+#suDetail .su3-mtr .r{background:#dc2626}
+#suDetail .su3-tl{display:grid;gap:4px;margin-top:4px}
+#suDetail .su3-tlrow{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center;min-height:24px}
+#suDetail .su3-tln{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;flex-direction:column;line-height:1.15}
+#suDetail .su3-tln span{font-size:10.5px;font-weight:500;color:rgba(0,0,0,.5)}
+#suDetail .su3-trk{position:relative;height:20px;background:#f1f5f9;border-radius:5px}
+#suDetail .su3-bar{position:absolute;top:0;height:20px;border-radius:4px;color:#fff;font-size:10.5px;line-height:20px;padding:0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:3px}
+#suDetail .su3-ov{background:repeating-linear-gradient(45deg,#f59e0b 0 4px,#fbbf24 4px 8px);color:#422006;font-weight:700}
+#suDetail .su3-whole{background:#e2e8f0;color:#111827}
+#suDetail .su3-off{position:absolute;top:-2px;width:3px;height:24px;background:#be123c;border-radius:2px}
+#suDetail .su3-today{position:absolute;top:-3px;bottom:-3px;width:2px;background:#1f3a5f}
+#suDetail .su3-axis{min-height:14px}
+#suDetail .su3-axtrk{background:none;height:14px}
+#suDetail .su3-axtrk span{position:absolute;top:0;font-size:10.5px;color:rgba(0,0,0,.5);white-space:nowrap;transform:translateX(-50%)}
+#suDetail .su3-axtrk span:first-child{transform:none}
+#suDetail .su3-axtrk span:last-child{transform:none}
+@media(max-width:600px){#suDetail .su3-tlrow{grid-template-columns:80px minmax(0,1fr)}}
+#suDetail .su3-fold > summary{cursor:pointer;font-size:13px;list-style:none;display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline}
+#suDetail .su3-fold > summary::-webkit-details-marker{display:none}
+#suDetail .su3-fold > summary::before{content:"▸";color:rgba(0,0,0,.4);font-size:11px}
+#suDetail .su3-fold[open] > summary::before{content:"▾"}
+#suDetail .su3-fsum{font-size:12px;color:rgba(0,0,0,.55)}
+#suDetail .su3-dq{margin-top:8px;background:#fef3c7;border:1px solid #fde68a;color:#78350f;border-radius:8px;padding:7px 10px;font-size:12.5px}
+#suDetail .su3-dq .input{width:auto;padding:4px 8px}
+#suDetail select.input{width:auto;max-width:min(100%,360px)}
+#suDetail [data-crewall] select.input,#suDetail [data-pmtbl] select.input{padding:4px 8px;font-size:13px;height:32px}
 #suDetail .su2-why-ask{margin-top:6px;font-size:12.5px;padding:6px 10px;border:1px dashed #fda4af;border-radius:8px;background:#fff7f8}
 `;
   (function injectSu2() {
@@ -524,14 +627,12 @@ export async function setupPage(routeFn) {
           ${j.project_qbo_id ? `<button type="button" class="pd-btn" data-act="docs" title="The job's Documents folders (POs, drawings, offers, notes), over this page">📁 Documents<span data-docsn></span></button>` : ""}
           <button class="pd-btn" data-act="history" title="Estimates, POs, Job Schedule, crew pay and invoices on one page (read-only)">Job history</button>
           ${moreMenuHtml(j)}
-          <button class="pd-btn" data-act="spview" title="Go back to the step cards with the old editors">Use the old view</button>
           ${j.flags.map((f) => flagChip(f, C)).join(" ")}
         </div>
         <div data-parkbox>${parkStripHtml(j)}</div>
         <div data-cancelbox style="display:none"></div>
         <div data-sphead><div class="text-xs text-black/45 mt-3">Loading the money…</div></div>
         <div class="su2-steps" data-steps>${stripCols(j)}</div>
-        <div data-drawer></div>
         <details class="su-hcmt mt-3" data-pcomments>
           <summary><span class="su-hcmt-t">Comments <span data-pcount>${j.comments ? `(${j.comments})` : ""}</span></span><span class="su-hcmt-add">Add comment</span></summary>
           <div class="mt-2">${projectCommentsShell(j)}</div>
@@ -543,6 +644,8 @@ export async function setupPage(routeFn) {
         <div class="mt-2" data-histbody></div>
       </section>
       <div data-why>${whyCompact(j)}</div>
+      <div data-needs></div>
+      ${sectionsHtml(j)}
       <div data-spmain></div>
     </div>`;
 
@@ -574,30 +677,42 @@ export async function setupPage(routeFn) {
     // the panel: tiles in the header, the rest below
     const panel = box.querySelector("[data-spmain]");
     let moneyTimer = null;
-    mountSchedulePanel(panel, j.project_qbo_id, { parts: ["head", "needs", "who", "money"], headSlot: box.querySelector("[data-sphead]"),
+    // 12/11: each Schedules step holds its part of the money schedule; the
+    // elements outlive a folded step (the panel redraws into them)
+    const mkSlot = () => { const el = document.createElement("div"); el.innerHTML = `<div class="text-xs text-black/45 py-2">Loading…</div>`; return el; };
+    D.extra = {};
+    D.slotEls = { inv: mkSlot(), crew: mkSlot(), exp: mkSlot() };
+    D.pendEl = document.createElement("div");
+    D.pendEl.className = "su-sub mt-3";
+    D.pendEl.hidden = true;
+    D.pendEl.innerHTML = `<h4 class="font-bold text-sm">Pending change orders</h4><div class="text-xs text-black/55 mt-0.5">Not in crew labor, days or totals until accepted. Plan one, or make an early offer anyway.</div><div data-pcp class="mt-2"></div>`;
+    panel.hidden = true;
+    mountSchedulePanel(panel, j.project_qbo_id, { parts: ["head", "needs", "money"], headSlot: box.querySelector("[data-sphead]"),
+      slots: { needs: box.querySelector("[data-needs]"), ...D.slotEls },
       internalId: j.project_internal_id, oldView: () => switchView(true),
+      onJump: (go) => jumpSection(go),
+      onRender: (d) => paintMeters(d),
       onChange: (kind) => {
-        // not "details": the Job details drawer's editor redraws from the fresh data
-        if (kind === "assign") { onAssignChange(D?.j || j, ["pm", "crew", "dates"]); return; }
+        // an offer or "Set crew for all" in the panel: the editors and steps follow
+        if (kind === "assign") { onAssignChange(D?.j || j, ["panel"]); return; }
         clearTimeout(moneyTimer); moneyTimer = setTimeout(() => reloadJob(j.key), 500);   // schedules: steps and flags follow
       } });
 
-    D.cards = {
-      isOpen: (key) => D.open === key,
-      open: (key, { scroll = true } = {}) => openStep(key, scroll),
-      setHead: () => {},
-    };
+    // 12/10 (Ashley): each step is its own section, opened in place (stepcards)
+    D.cards = bindStepCards(box, { onOpen: (key, body) => (SEC_BODY[key] || BODY[key] || (async (_j, b) => { b.innerHTML = ""; }))((D && D.j && D.j.key === j.key) ? D.j : j, body) });
+    mountPendingCard(j);
     box.addEventListener("click", (e) => {
+      const gt = e.target.closest("[data-grptoggle]");
+      if (gt) { e.preventDefault(); setGroup(gt.closest("[data-grp]"), gt.getAttribute("aria-expanded") !== "true"); return; }
       const o = e.target.closest("[data-open2]");
-      if (o) { e.preventDefault(); D.open === o.dataset.open2 ? closeStep() : openStep(o.dataset.open2, false); return; }
+      if (o) { e.preventDefault(); openStep(o.dataset.open2, true); return; }
       const c2 = e.target.closest("[data-cmt2]");
       if (c2) {
         e.preventDefault();
-        if (D.open !== c2.dataset.cmt2) openStep(c2.dataset.cmt2, false);
-        box.querySelector(`[data-drawer] [data-cmt="${c2.dataset.cmt2}"]`)?.click();
+        openStep(c2.dataset.cmt2, true);
+        box.querySelector(`.sc[data-sc="${c2.dataset.cmt2}"] > .sc-head [data-cmt]`)?.click();
         return;
       }
-      if (e.target.closest("[data-close2]")) { closeStep(); return; }
       const g = e.target.closest("[data-go2]");
       if (g) { panel._spJump?.(g.dataset.go2); return; }
       const a = e.target.closest("[data-jump]");     // "Why it came back" step buttons
@@ -610,45 +725,410 @@ export async function setupPage(routeFn) {
     const linked = wantStep && j.key === want && j.steps.some((x) => x.key === wantStep) ? wantStep : null;
     wantStep = null;
     if (linked) openStep(linked, true);
-    else if (j.offers_to_approve) setTimeout(() => panel._spJump?.("tab:crew"), 900);
+    else if (j.offers_to_approve) setTimeout(() => jumpSection("tab:crew"), 900);
+    // the first section with something to do is open; jump nowhere
   }
 
-  function openStep(key, scroll) {
-    const box = document.getElementById("suDetail");
-    const j = D.j;
-    const sx = j.steps.find((x) => x.key === key);
-    if (!box || !sx) return;
-    D.open = key;
-    box.querySelectorAll("[data-step2]").forEach((r) => {
-      r.classList.toggle("on", r.dataset.step2 === key);
-      r.querySelector("[data-open2]")?.setAttribute("aria-expanded", String(r.dataset.step2 === key));
-    });
-    const dr = box.querySelector("[data-drawer]");
-    const sc = STATE[sx.state];
-    const go = STEP_GO[key];
-    dr.innerHTML = `<div class="sc open su2-drawer" data-sc="${key}">
-      <div class="sc-head"><b>${escapeHtml(sx.label)}</b>${sc ? chip(sc[0], sc[1]) : ""}
-        ${sx.detail ? `<span class="text-xs text-black/55">${escapeHtml(isoTxt(sx.detail))}</span>` : ""}
-        <span class="flex-1"></span>
-        ${go ? `<button type="button" class="pd-btn" data-go2="${go[0]}">${go[1]} ↓</button>` : ""}
-        ${cmtBtn(sx)}
-        <button type="button" class="su-linkbtn" data-close2>Close</button></div>
-      <div class="sc-body"></div></div>`;
-    const body = dr.querySelector(".sc-body");
-    (BODY2[key] || BODY[key] || (async (_j, b) => { b.innerHTML = ""; }))(j, body);
-    if (scroll) dr.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  // ── 12/11 (owner + Ashley, approved mock): three sections under the header ──
+  //   QuickBooks   PO, project, estimates, first invoice
+  //   Assignment   dates & packages, job details, PM, crew (who is on which dates)
+  //   Schedules    invoices, crew pay (offers, crew bills, pending change orders),
+  //                expenses: each step holds its part of the money schedule
+  // A section is folded once every step in it is done; a step is open while it
+  // needs something. The steps in the header's three cards jump to their step.
+  const QB_KEYS = ["po", "qbo_project", "qbo_estimate", "first_invoice"];
+  const AS_ORDER = ["dates", "details", "pm", "crew"];
+  const GRP_T = { qb: "QuickBooks", as: "Assignment", sched: "Schedules" };
+  const grpOf = (key) => (QB_KEYS.includes(key) ? "qb" : SCHED_STEPS.includes(key) ? "sched" : "as");
+  const grpSteps = (j, kind) => {
+    const ss = j.steps.filter((x) => grpOf(x.key) === kind);
+    return kind === "as" ? ss.sort((a, b) => AS_ORDER.indexOf(a.key) - AS_ORDER.indexOf(b.key)) : ss;
+  };
+  const SLOT_OF = { invoice_schedule: "inv", crew_schedule: "crew", expense_schedule: "exp" };
+  const STEP_OF_SLOT = { inv: "invoice_schedule", crew: "crew_schedule", exp: "expense_schedule" };
+  const needsWork = (s) => s && (s.state === "todo" || s.state === "waiting" || s.state === "review");
+  const doneish = (s) => s && (s.state === "done" || s.state === "not_needed" || s.state === "confirmed");
+  function secParts(j, s) {
+    const p = headParts(j, s);
+    return { ...p, detail: isoTxt(s.detail), extra: (D && D.extra && D.extra[s.key]) || "" };
   }
-  function closeStep() {
+  function grpHead(j, kind) {
+    const ss = grpSteps(j, kind);
+    const n = ss.filter(doneish).length, rev = ss.filter((x) => x.state === "review").length;
+    const icon = rev ? STATE_ICON.review : n === ss.length ? STATE_ICON.done : STATE_ICON.todo;
+    const sum = n === ss.length ? "All done · folded until you need it" : rev ? `${rev} to re-review` : `${ss.length - n} to do`;
+    const what = { qb: "", as: "dates, job details, PM and crew", sched: "the money side: invoices, crew pay and offers, expenses" }[kind];
+    return `<svg class="sc-chev" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M7 5l5 5-5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>${icon}
+      <span class="su3-gt">${GRP_T[kind]}</span><span class="su3-gn">${n}/${ss.length}</span><span class="su3-gs">${sum}${what && n !== ss.length ? ` · ${what}` : ""}</span>`;
+  }
+  function grpHtml(j, kind) {
+    const ss = grpSteps(j, kind);
+    const open = ss.some((x) => !doneish(x));
+    return `<section class="card su3-grp${open ? " open" : ""}" data-grp="${kind}">
+      <button type="button" class="su3-grph" data-grptoggle aria-expanded="${open}">${grpHead(j, kind)}</button>
+      <div class="su3-grpb" data-grpbody${open ? "" : " hidden"}>${ss.map((x) => stepCardHtml({ ...secParts(j, x), open: needsWork(x) })).join("")}</div>
+    </section>`;
+  }
+  function setGroup(el, on) {
+    if (!el) return;
+    el.classList.toggle("open", on);
+    el.querySelector("[data-grptoggle]")?.setAttribute("aria-expanded", String(on));
+    const b = el.querySelector("[data-grpbody]"); if (b) b.hidden = !on;
+  }
+  function sectionsHtml(j) {
+    return `${grpHtml(j, "qb")}${grpHtml(j, "as")}${grpHtml(j, "sched")}`;
+  }
+  // pending change orders (plans, early offers) live in the Crew pay step
+  function mountPendingCard(j) {
+    return;   // 12/11: the Crew pay module shows pending change orders (crew pay, early offers)
+    // eslint-disable-next-line no-unreachable
+    if (!D || !D.pendEl || !j.project_qbo_id) return;
+    const el = D.pendEl.querySelector("[data-pcp]");
+    const show = () => { D.pendEl.hidden = !el.innerHTML.trim(); };
+    Promise.resolve(mountPendingPlans(el, j.project_qbo_id, { mode: "estimate", openOffer: openEstimateOfferModal,
+      onChange: () => onAssignChange(D?.j || j, ["pending"]) })).then(show).catch(() => {});
+    new MutationObserver(show).observe(el, { childList: true });
+  }
+  function openStep(key, scroll = true) {
     const box = document.getElementById("suDetail");
-    D.open = null;
-    box.querySelector("[data-drawer]").innerHTML = "";
-    box.querySelectorAll("[data-step2]").forEach((r) => { r.classList.remove("on"); r.querySelector("[data-open2]")?.setAttribute("aria-expanded", "false"); });
+    if (!box || !D || !D.cards) return;
+    setGroup(box.querySelector(`[data-grp="${grpOf(key)}"]`), true);
+    D.cards.open(key, { scroll });
+    // the steps above may still be drawing (and growing): land on the step again
+    if (scroll) {
+      clearTimeout(D.scrollT);
+      D.scrollT = setTimeout(() => {
+        const c = box.querySelector(`.sc[data-sc="${CSS.escape(key)}"]`);
+        if (!c) return;
+        const r = c.getBoundingClientRect();
+        if (r.top < 0 || r.top > innerHeight * 0.4) c.scrollIntoView({ block: "start" });
+      }, 900);
+    }
+  }
+  // "Needs a look" chips and the panel's jumps
+  function jumpSection(go) {
+    const box = document.getElementById("suDetail");
+    if (!box || !D || !D.cards) return;
+    const [k, id] = go.split(/:(.*)/s);
+    if (k === "tab") { openStep(STEP_OF_SLOT[id] || "invoice_schedule", true); return; }
+    if (STEP_OF_SLOT[k]) { openStep(STEP_OF_SLOT[k], false); return; }     // the panel flashes the row
+    if (k === "est") { openStep("crew_schedule", false); box.querySelector("[data-spmain]")?._spJump?.(`crew:${id}`); return; }
+    if (k === "pending") { openStep("crew_schedule", false); box.querySelector("[data-spmain]")?._spJump?.("crew:pending"); return; }
+    openStep("dates", true);
+  }
+  // the step heads' meters, from the panel's data (it calls this after each draw)
+  function paintMeters(d) {
+    if (!D || !D.cards || !d) return;
+    const box = document.getElementById("suDetail");
+    const b = d.b || {}, est = b.estimates || {}, acc = est.accepted || [];
+    const bar = (segs, tot) => `<span class="su3-mtr">${segs.filter((s) => s[0] > 0.5).map(([v, c, t]) => `<i class="${c}" style="width:${Math.min(100, (v / (tot || 1)) * 100)}%" title="${escapeHtml(t)}"></i>`).join("")}</span>`;
+    const row = (h, txt) => `<div class="su3-mrow">${h}<span>${txt}</span></div>`;
+    const LD = laborDaysOf(d.pk);
+    D.extra.dates = row(LD.quoted ? bar([[Math.min(LD.planned, LD.quoted), "g", "scheduled"], [Math.max(0, LD.quoted - LD.planned), "l", "quoted, not scheduled"], [Math.max(0, LD.planned - LD.quoted), "r", "scheduled over the quote"]], Math.max(LD.planned, LD.quoted)) : "",
+      `<b>${LD.anyPlan ? LD.planned : "—"} / ${LD.quoted || "—"} days</b> scheduled / quoted${LD.overage ? ` · +${LD.overage} overage` : ""}`);
+    const tot = Number(est.contract_total) || 0, col = Number(est.collected) || 0, ar = Number(est.open_ar) || 0, left = Math.max(0, tot - col - ar);
+    D.extra.invoice_schedule = acc.length ? row(bar([[col, "g", "collected"], [ar, "b", "sent, not paid"], [left, "l", "left to bill"]], tot),
+      `${acc.length} estimate${acc.length === 1 ? "" : "s"} · <b>${money0(tot)}</b> · collected ${money0(col)} · sent A/R ${money0(ar)} · left ${money0(left)}`) : "";
+    let lab = 0, hz = 0, accd = 0, sent = 0, none = 0;
+    const cs = d.cpsSum;   // 12/11: the Crew pay module's own numbers (per-crew lines and offers)
+    if (!cs) for (const a of acc) {
+      const s = a.offer && a.offer.status;
+      for (const i of (a.crew_installments || [])) {
+        const amt = Number(i.amount) || 0;
+        hz += Number(i.housing) || 0; lab += amt - (Number(i.housing) || 0);
+        if (s === "accepted") accd += amt; else if (s === "sent" || s === "crew_accepted") sent += amt; else none += amt;
+      }
+    }
+    let sched = lab + hz, paid = Number(b.crew && b.crew.paid_qbo) || 0;
+    let pl = Math.min(paid, sched);
+    const take = (v) => { const t = Math.min(v, pl); pl -= t; return v - t; };
+    let a2 = take(accd), s2 = take(sent), n2 = take(none);
+    if (cs) { lab = cs.labor; hz = cs.housing; sched = cs.total; paid = cs.paid + cs.over; a2 = cs.accepted; s2 = cs.waiting; n2 = cs.notOffered; }
+    D.extra.crew_schedule = sched > 0.5 || paid > 0.5 ? row(bar([[Math.min(paid, sched), "g", "paid in QuickBooks"], [a2, "b", "accepted, not paid"], [s2, "lb", "offered, no answer"], [n2, "n", "not offered yet"], [Math.max(0, paid - sched), "r", "paid over the schedule"]], Math.max(sched, paid)),
+      `${money0(lab)} labor${hz ? ` + ${money0(hz)} housing` : ""} · paid ${money0(paid)}${a2 > 0.5 ? ` · accepted ${money0(a2)}` : ""}${s2 > 0.5 ? ` · waiting ${money0(s2)}` : ""}${n2 > 0.5 ? ` · not offered ${money0(n2)}` : ""}${cs && cs.offersWaiting ? ` · <b style="color:#92400e">${cs.offersWaiting} offer${cs.offersWaiting === 1 ? "" : "s"} waiting for an answer</b>` : ""}${cs && cs.crewAccepted ? ` · <b style="color:#be123c">${cs.crewAccepted} to approve</b>` : ""}`) : "";
+    const cats = (b.expenses && b.expenses.by_category) || [];
+    const planned = cats.reduce((s, c) => s + (c.weekly || []).reduce((x, w) => x + (Number(w.amount) || 0), 0), 0);
+    const actual = cats.reduce((s, c) => s + (Number(c.actual) || 0), 0);
+    D.extra.expense_schedule = planned > 0.5 || actual > 0.5 ? row(bar([[Math.min(actual, planned), "g", "spent"], [Math.max(0, planned - actual), "l", "planned, not spent"], [Math.max(0, actual - planned), "r", "over the plan"]], Math.max(planned, actual)),
+      `planned <b>${money0(planned)}</b> · actual ${money0(actual)}`) : "";
+    for (const k of ["dates", ...SCHED_STEPS]) { const s = D.j.steps.find((x) => x.key === k); if (s) D.cards.setHead(k, secParts(D.j, s)); }
+    if (box) wireMarks(D.j, box);
+  }
+  // 12/11 (mock): the timeline. One lane per package with a bar per date range
+  // (labels inside), days-off ticks, the overage hatched after the job's last day,
+  // a "Whole job" lane and a date axis (weekly ticks, monthly on long jobs).
+  async function loadPkgSum(j, el) {
+    if (!el || !j.project_qbo_id) return;
+    let pk, bn;
+    try { [pk, bn] = await Promise.all([api(`/packages/${encodeURIComponent(j.project_qbo_id)}`), getBundle(j, true)]); }
+    catch (_) { el.innerHTML = ""; return; }
+    const pkgs = (pk && pk.packages) || [];
+    const tl = pk.timeline || {};
+    const lines = ((bn && bn.schedule_items) || []).filter((x) => x.start_date && x.end_date && x.status !== "canceled");
+    if (!tl.start || !lines.length) { el.innerHTML = `<div class="text-xs text-black/50">No dates yet: the timeline draws once a package has a date range.</div>`; return; }
+    const iso = (v) => String(v).slice(0, 10);
+    const T = (v) => { const [y, m, d] = iso(v).split("-").map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+    const D2 = (n) => new Date(n * 864e5).toISOString().slice(0, 10);
+    const ov = Number(tl.overage_days) || 0;
+    const t0 = Math.min(...lines.map((x) => T(x.start_date)));
+    const t1 = Math.max(T(tl.end) + ov, ...lines.map((x) => T(x.end_date)));
+    const N = t1 - t0 + 1;
+    const pct = (n) => `${(n / N) * 100}%`;
+    const md = (n) => { const x = new Date(n * 864e5); return `${x.getUTCMonth() + 1}/${x.getUTCDate()}`; };
+    const nwOf = (v) => { if (typeof v === "string") { try { return JSON.parse(v); } catch (_) { return null; } } return v; };
+    const lastLine = lines.find((x) => String(x.id) === String(tl.last_line_id));
+    const COLORS = ["#4f7f61", "#0e7490", "#7c5e10", "#6b21a8", "#9a3412"];
+    const lane = (name, inner, sub) => `<div class="su3-tlrow"><div class="su3-tln" title="${escapeHtml(name)}">${escapeHtml(name)}${sub ? `<span>${sub}</span>` : ""}</div><div class="su3-trk">${inner}</div></div>`;
+    let offTotal = 0;
+    const lanes = pkgs.filter((p) => lines.some((x) => x.package_id === p.id)).map((p, i) => {
+      const mine = lines.filter((x) => x.package_id === p.id).sort((a, b) => T(a.start_date) - T(b.start_date));
+      const col = COLORS[i % COLORS.length];
+      const bars = mine.map((x) => {
+        const a = T(x.start_date), b = T(x.end_date), w = b - a + 1;
+        const nw = nwOf(x.non_working) || {};
+        let days = 0;
+        const ticks = [];
+        for (let n = a; n <= b; n++) {
+          const ds = D2(n), dow = new Date(n * 864e5).getUTCDay();
+          const off = (nw.dates || []).includes(ds) || (nw.weekends_off && (dow === 0 || dow === 6));
+          if (off) { if ((nw.dates || []).includes(ds)) ticks.push(n); } else days++;
+        }
+        offTotal += (w - days);
+        const lab = w / N > 0.22 ? `${md(a)} – ${md(b)} · ${days} day${days === 1 ? "" : "s"}` : w / N > 0.09 ? `${md(a)}–${md(b)}` : "";
+        return `<span class="su3-bar" style="left:${pct(a - t0)};width:${pct(w)};background:${col}" title="${escapeHtml(`${p.name}: ${fmtD(iso(x.start_date))} – ${fmtD(iso(x.end_date))}, ${days} day${days === 1 ? "" : "s"}${nw.weekends_off ? " (weekends off)" : ""}`)}">${lab}</span>`
+          + ticks.map((n) => `<span class="su3-off" style="left:calc(${pct(n - t0 + 0.5)} - 1px)" title="Day off ${md(n)}"></span>`).join("");
+      }).join("");
+      const ovBar = ov && lastLine && lastLine.package_id === p.id
+        ? `<span class="su3-bar su3-ov" style="left:${pct(T(tl.end) + 1 - t0)};width:${pct(ov)}" title="${ov} overage day${ov === 1 ? "" : "s"} past the scheduled end">+${ov}</span>` : "";
+      return lane(p.name, bars + ovBar, p.counted === false ? "pending" : `${p.planned_days ?? "—"}${p.quoted_days != null ? ` / ${p.quoted_days}` : ""} days`);
+    }).join("");
+    const LD = laborDaysOf(pk);
+    const brk = (tl.breaks || []).map((b) => `${md(T(b.from))}–${md(T(b.to))}`);
+    const whole = `<span class="su3-bar su3-whole" style="left:0;width:100%">${escapeHtml(`${fmtD(tl.start)} – ${fmtD(tl.finish || tl.end)} · ${LD.planned} days scheduled${ov ? ` + ${ov} overage` : ""}${LD.quoted ? ` · ${LD.quoted} quoted` : ""}${brk.length ? ` · no work ${brk.join(", ")}` : ""}${offTotal ? ` · ${offTotal} day${offTotal === 1 ? "" : "s"} off` : ""}`)}</span>`;
+    // axis: a tick every week (Mondays), or the 1st of each month on long jobs
+    const ticks = [];
+    if (N <= 75) { for (let n = t0; n <= t1; n++) if (new Date(n * 864e5).getUTCDay() === 1) ticks.push([n, md(n)]); }
+    else {
+      const step = N > 400 ? 3 : 1;
+      for (let n = t0; n <= t1; n++) { const x = new Date(n * 864e5); if (x.getUTCDate() === 1 && x.getUTCMonth() % step === 0) ticks.push([n, x.toLocaleDateString([], { month: "short", year: x.getUTCMonth() === 0 ? "2-digit" : undefined, timeZone: "UTC" })]); }
+    }
+    const today = T(new Date().toLocaleDateString("en-CA"));
+    const todayMk = today >= t0 && today <= t1 ? `<span class="su3-today" style="left:${pct(today - t0 + 0.5)}" title="Today"></span>` : "";
+    el.innerHTML = `<div class="su3-tl">
+      ${lanes}
+      ${lane("Whole job", whole + todayMk)}
+      <div class="su3-tlrow su3-axis"><div></div><div class="su3-trk su3-axtrk"><span style="left:0">${md(t0)}</span>${ticks.filter(([n]) => (n - t0) / N > 0.06 && (t1 - n) / N > 0.06).map(([n, l]) => `<span style="left:${pct(n - t0)}">${escapeHtml(l)}</span>`).join("")}<span style="right:0;left:auto">${md(t1)}</span></div></div>
+    </div>`;
+  }
+  // [1] estimates into packages: contract, contract labor, quoted days and how
+  const HOW = {
+    estimate: () => "on the estimate",
+    rate_away: (e) => `${money0(e.contract_labor)} ÷ $1,600 out of town`,
+    rate_local: (e) => `${money0(e.contract_labor)} ÷ $1,400 local`,
+    no_labor: () => "materials only: no crew needed",
+  };
+  async function paintEstPk(j, el) {
+    if (!el || !j.project_qbo_id) return;
+    let pk;
+    try { pk = await api(`/packages/${encodeURIComponent(j.project_qbo_id)}`); } catch (e) { el.innerHTML = `<div class="text-xs text-rose-700">Couldn't load the estimates: ${escapeHtml(e?.message || e)}</div>`; return; }
+    const ests = (pk.estimates || []).filter((e) => e.accepted || e.status === "Pending")
+      .sort((a, b) => (b.accepted - a.accepted) || (a.change_order - b.change_order) || String(a.doc_number).localeCompare(String(b.doc_number), undefined, { numeric: true }));
+    if (!ests.length) { el.innerHTML = `<div class="text-xs text-black/50">No accepted or pending estimates yet.</div>`; return; }
+    const pkgs = pk.packages || [];
+    const acc = ests.filter((e) => e.accepted);
+    const qd = (e) => (e.quoted_days != null ? Number(e.quoted_days) : null);
+    const n1 = (v) => (v == null ? "—" : String(Math.round(v * 10) / 10));
+    el.innerHTML = `<div class="overflow-x-auto"><table class="su3-tbl"><thead><tr><th>Estimate</th><th>Status</th><th class="n">Contract</th><th class="n">Contract labor</th><th class="n">Quoted days</th><th>How</th><th>Package</th></tr></thead><tbody>
+      ${ests.map((e) => `<tr class="${e.accepted ? "" : "su3-pend-row"}">
+        <td><button type="button" class="su-linkbtn font-bold" data-est-pane="${escapeHtml(e.qbo_id)}">#${escapeHtml(e.doc_number)}</button> <span class="text-black/55">${e.change_order ? "Change order" : "Original"}</span></td>
+        <td>${chip(e.status || "", e.accepted ? C.good : C.warn)}</td>
+        <td class="n">${money0(e.total)}</td><td class="n">${e.contract_labor != null ? money0(e.contract_labor) : "—"}</td>
+        <td class="n">${e.accepted ? n1(qd(e)) : qd(e) != null ? `(${n1(qd(e))})` : "—"}</td>
+        <td class="text-black/60">${e.quoted_how && HOW[e.quoted_how] ? HOW[e.quoted_how](e) : "no labor on the estimate"}${e.accepted ? "" : " · not counted until accepted"}</td>
+        <td><select class="input text-xs" style="width:auto;padding:3px 6px;min-width:130px" data-estpkg="${escapeHtml(e.qbo_id)}">
+          ${pkgs.map((p) => `<option value="${p.id}"${p.id === e.package_id ? " selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
+          ${e.package_id == null ? `<option value="" selected>Not packaged</option>` : ""}<option value="new">+ New package</option></select></td></tr>`).join("")}
+      <tr class="su3-tot"><td colspan="2">Quoted (accepted)</td><td class="n">${money0(acc.reduce((s, e) => s + (Number(e.total) || 0), 0))}</td>
+        <td class="n">${money0(acc.reduce((s, e) => s + (Number(e.contract_labor) || 0), 0))}</td><td class="n">${n1(acc.reduce((s, e) => s + (qd(e) || 0), 0))}</td><td colspan="2"></td></tr>
+      </tbody></table></div>`;
+    el.querySelectorAll("[data-estpkg]").forEach((s) => s.addEventListener("change", async () => {
+      if (!s.value) return;
+      s.disabled = true;
+      try {
+        await api(`/packages/${encodeURIComponent(j.project_qbo_id)}/estimate/${encodeURIComponent(s.dataset.estpkg)}/package`, { method: "POST", body: JSON.stringify({ package_id: s.value }) });
+        paintEstPk(D?.j || j, el);
+        onAssignChange(D?.j || j, ["estpk"]);
+      } catch (e) { s.disabled = false; toast(`Couldn't move it: ${e?.message || e}`); }
+    }));
+  }
+  // the assignment bundle (PMs, crew companies, schedule lines), once per open job
+  const getBundle = (j, fresh) => {
+    if (!D) return Promise.resolve(null);
+    if (fresh || !D.bundleP) D.bundleP = api(`/assignment/bundle?qbo_customer_id=${encodeURIComponent(j.project_internal_id)}`).catch(() => null);
+    return D.bundleP;
+  };
+  const pmLabel = (pm) => (pm ? (`${pm.first_name || ""} ${pm.last_name || ""}`.trim() || pm.email || `PM ${pm.id}`) : "");
+  const spanTxt = (p) => ((p.spans || []).length ? p.spans.map((x) => `${fmtD(x.start)} – ${fmtD(x.end)}`).join("<br>") : p.start ? `${fmtD(p.start)} – ${fmtD(p.end)}` : "no dates yet");
+  async function paintPmTable(j, el) {
+    if (!el || !j.project_qbo_id) return;
+    const [pk, bn] = await Promise.all([api(`/packages/${encodeURIComponent(j.project_qbo_id)}`).catch(() => null), getBundle(j)]);
+    if (!pk) { el.innerHTML = `<div class="text-xs text-rose-700">Couldn't load the estimates.</div>`; return; }
+    const pms = (bn && bn.project_managers) || [];
+    const ests = (pk.estimates || []).filter((e) => e.accepted || e.status === "Pending");
+    const ids = [...new Set(ests.filter((e) => e.accepted).map((e) => String(e.pm_id || "")))];
+    const allOne = ids.length === 1 && ids[0] ? ids[0] : "";
+    const opt = (cur) => `<option value="">${cur ? "No PM" : "Pick a PM…"}</option>${pms.map((p) => `<option value="${p.id}"${String(p.id) === String(cur || "") ? " selected" : ""}>${escapeHtml(pmLabel(p))}</option>`).join("")}`;
+    const rows = [];
+    for (const p of pk.packages || []) {
+      const mine = ests.filter((e) => e.package_id === p.id);
+      mine.forEach((e, i) => rows.push(`<tr class="${e.accepted ? "" : "su3-pend-row"}">
+        ${i === 0 ? `<td rowspan="${mine.length}" class="font-bold">${escapeHtml(p.name)}</td>` : ""}
+        <td><button type="button" class="su-linkbtn font-bold" data-est-pane="${escapeHtml(e.qbo_id)}">#${escapeHtml(e.doc_number)}</button>${e.accepted ? "" : ` <span class="text-black/50">pending</span>`}</td>
+        <td class="n">${money0(e.total)}</td>
+        ${i === 0 ? `<td rowspan="${mine.length}" class="text-black/65" style="white-space:nowrap">${spanTxt(p)}</td>` : ""}
+        <td><select class="input text-xs" style="width:auto;padding:3px 6px;min-width:150px" data-pmest="${escapeHtml(e.qbo_id)}">${opt(e.pm_id)}</select></td></tr>`));
+    }
+    el.innerHTML = `<div class="flex flex-wrap items-center gap-2"><b class="text-sm">PM for every estimate</b>
+        <select class="input text-sm" style="width:auto;min-width:170px" data-pmall>${opt(allOne)}</select>
+        <button type="button" class="pd-btn" data-pmallgo>Set for all</button>
+        <span class="text-xs text-black/50">A new change order joins its package and takes that package's PM.</span></div>
+      <div class="overflow-x-auto mt-2"><table class="su3-tbl"><thead><tr><th>Package</th><th>Estimate</th><th class="n">Value</th><th>Dates</th><th>PM</th></tr></thead><tbody>${rows.join("") || `<tr><td colspan="5" class="text-black/50">No estimates yet.</td></tr>`}</tbody></table></div>`;
+    const save = async (pmId, estimates, ctl) => {
+      ctl.disabled = true;
+      try {
+        await api(`/packages/${encodeURIComponent(j.project_qbo_id)}/pm`, { method: "POST", body: JSON.stringify({ pm_id: pmId ? Number(pmId) : null, estimates }) });
+        paintPmTable(D?.j || j, el);
+        onAssignChange(D?.j || j, ["pmtbl"]);
+      } catch (e) { ctl.disabled = false; toast(`Couldn't save the PM: ${e?.message || e}`); }
+    };
+    el.querySelector("[data-pmallgo]").addEventListener("click", (ev) => {
+      const v = el.querySelector("[data-pmall]").value;
+      if (!v) { toast("Pick a PM first."); return; }
+      save(v, null, ev.currentTarget);
+    });
+    el.querySelectorAll("[data-pmest]").forEach((s) => s.addEventListener("change", () => save(s.value, [s.dataset.pmest], s)));
+  }
+  // "Crew for every estimate": company + lead + slot on every dated range
+  async function paintCrewAll(j, el) {
+    if (!el || !j.project_internal_id) return;
+    const bn = await getBundle(j);
+    const cos = (bn && bn.companies) || [];
+    if (!cos.length) { el.innerHTML = ""; return; }
+    el.innerHTML = `<div class="flex flex-wrap items-center gap-2"><b class="text-sm">Crew for every estimate</b>
+        <select class="input text-sm" style="width:auto;min-width:180px" data-caco><option value="">Pick a crew…</option>${cos.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}</select>
+        <select class="input text-sm" style="width:auto;min-width:140px" data-calead disabled><option value="">Lead TBD</option></select>
+        <select class="input text-sm" style="width:auto;min-width:100px" data-caslot disabled><option value="">Slot…</option></select>
+        <button type="button" class="pd-btn" data-cago>Set for all</button></div>
+      <div class="text-xs text-black/50 mt-1">Puts this crew on every date range and makes it the crew paid for every accepted estimate with dates. A package without dates is skipped.</div>`;
+    const co = el.querySelector("[data-caco]"), ld = el.querySelector("[data-calead]"), sl = el.querySelector("[data-caslot]");
+    co.addEventListener("change", () => {
+      const c = cos.find((x) => String(x.id) === co.value);
+      ld.disabled = sl.disabled = !c;
+      ld.innerHTML = `<option value="">Lead TBD</option>${((c && c.leads) || []).map((l) => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join("")}`;
+      sl.innerHTML = `<option value="">Slot…</option>${c && c.code ? [1, 2, 3].map((n) => `<option>${escapeHtml(c.code)}${n}</option>`).join("") : ""}`;
+    });
+    el.querySelector("[data-cago]").addEventListener("click", async (ev) => {
+      const b = ev.currentTarget;
+      if (!co.value) { toast("Pick a crew company first."); return; }
+      b.disabled = true;
+      try {
+        const r = await api(`/packages/${encodeURIComponent(j.project_qbo_id)}/crew`, { method: "POST", body: JSON.stringify({ crew_id: Number(co.value) }) });
+        // the lead and slot go on each dated range that now carries the company
+        if (ld.value || sl.value) {
+          const fresh = await getBundle(j, true);
+          for (const it of ((fresh && fresh.schedule_items) || []).filter((x) => x.start_date && x.status !== "canceled")) {
+            const crews = (it.active_work_crews || []).map((x) => toDraftEntry(fresh, x));
+            const hit = crews.find((x) => String(x.company_id) === co.value);
+            if (!hit) continue;
+            hit.lead_crew_id = ld.value ? Number(ld.value) : hit.lead_crew_id;
+            hit.slot_code = sl.value || hit.slot_code;
+            const iso = (x) => (x ? String(x).slice(0, 10) : null);
+            const pmIds = (it.active_project_managers || []).map((a) => Number(a.project_manager_id));
+            await api("/assignment/save", { method: "POST", body: JSON.stringify({
+              schedule_item_id: it.id, qbo_customer_id: Number(j.project_internal_id), status: it.status || "not_started",
+              start_date: iso(it.start_date), end_date: iso(it.end_date), wire_guidance: it.wire_guidance ? 1 : 0,
+              travel_days: Number(it.travel_days) || 0, overage_days: Number(it.overage_days) || 0,
+              equipment_type: it.equipment_type || null, notes: it.notes || null, non_working: it.non_working || null,
+              project_manager_ids: pmIds,
+              primary_project_manager_id: (it.active_project_managers || []).find((a) => a.is_primary)?.project_manager_id || (pmIds[0] || null),
+              ...crewFieldsFor(fresh, crews) }) });
+          }
+        }
+        if (r && r.skipped && r.skipped.length) toast(`Skipped (no dates yet): ${r.skipped.map((s) => `#${s}`).join(", ")}`);
+        b.disabled = false;
+        getBundle(j, true);
+        onAssignChange(D?.j || j, ["crewall"]);
+      } catch (e) { b.disabled = false; toast(`Couldn't set the crew: ${e?.message || e}`); }
+    });
+  }
+  const SCHED_INTRO = {
+    invoice_schedule: "One section per estimate: dates, amounts, a status pill and the QuickBooks invoice that billed it. Type in any date, amount or label: it saves when you leave the field. Check it, then press “Mark reviewed”.",
+    crew_schedule: "By crew company at the top, then each estimate's crew payments (edit in place) and its offer. The QuickBooks crew bills are at the bottom, by crew company. Check it, then press “Mark reviewed”.",
+    expense_schedule: "One section per expense type: the planned rows (edit in place) and, folded, what QuickBooks has. Check it, then press “Mark reviewed”.",
+  };
+  const SEC_BODY = {
+    dates: async (j, body) => {
+      body.innerHTML = `<div class="text-xs text-black/55">Work top to bottom: put each estimate in a package, give each package its dates, add overage if needed, then check the timeline. Weekends count as labor days unless you mark them off. Pending estimates aren't counted.${j.target_start ? ` The quote targeted ${day(j.target_start)} to ${day(j.target_end)}.` : ""}</div>
+        <div class="su3-h"><span class="su3-n">1</span>Estimates into packages</div><div data-estpk><div class="text-xs text-black/45">Loading…</div></div>
+        <div class="su3-h"><span class="su3-n">2</span>Package dates, days off and overage</div>
+        <div class="text-xs text-black/55">Change a date and it saves. A break in the work is another date range. A moved date asks why, inside its package.</div>
+        <div data-part></div>
+        <div data-dchanges class="mt-2"></div>
+        <div class="su3-h"><span class="su3-n">3</span>Timeline</div><div data-pkgsum></div>`;
+      paintEstPk(j, body.querySelector("[data-estpk]"));
+      loadPkgSum(j, body.querySelector("[data-pkgsum]"));
+      if (j.project_qbo_id) loadDateChanges(j, body.querySelector("[data-dchanges]"));
+      // 12/11 compact: one block per package; each package's "why did it move?" goes inside it
+      mountEditor(j, body.querySelector("[data-part]"), ["dates"], "", { noEstTable: true, noStrip: true, compact: true, afterMount: () => paintDchg() });
+    },
+    pm: async (j, body) => {
+      // 12/11: availability folded, with a one-line summary of the assigned PM
+      body.innerHTML = `<details class="su-sub su3-fold"><summary><b>PM availability</b><span data-rangetitle></span> <span data-pmsum class="su3-fsum"></span></summary>
+          <div class="text-xs text-black/55 mt-1">Each PM's running and upcoming jobs and how many overlap these dates. Click a PM for their jobs on a timeline.</div>
+          <div data-ranges></div><div data-pms class="text-xs text-black/45 mt-2">Loading…</div></details>
+        <div class="su-sub mt-3" data-pmtbl><div class="text-xs text-black/45">Loading…</div></div>`;
+      mountAvail(j, body);
+      paintPmTable(j, body.querySelector("[data-pmtbl]"));
+    },
+    crew: async (j, body) => {
+      const diffs = j.crew_diffs || [];
+      body.innerHTML = `${diffs.length ? `<div class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 mb-2 text-xs text-amber-900"><b>Crew paid differs.</b> ${diffs.map((x) => escapeHtml(x)).join(" · ")}. Check which crew is right before sending the next offer; the Job Schedule is reference only.</div>` : ""}
+        <details class="su-sub su3-fold"><summary><b>Crew availability</b><span data-rangetitle></span> <span data-crewsum class="su3-fsum">${j.start ? "" : "· set the dates first"}</span></summary>
+          <div class="text-xs text-black/55 mt-1">${j.start ? "This job's crews first. Pick a date range. Click a crew to see each day and what they're booked on. This job's own bookings don't count." : ""}</div>
+          <div data-ranges></div><div data-avail class="text-xs text-black/45 mt-1.5">${j.start ? "Loading…" : "Set the dates first to see which crews are free."}</div></details>
+        <div class="su-sub mt-3" data-crewall></div>
+        <div class="su-sub mt-3"><h4 class="font-bold text-sm">Crews on site, per date range</h4>
+          <div data-part class="mt-1"></div></div>`;
+      if (j.start) mountAvail(j, body);
+      paintCrewAll(j, body.querySelector("[data-crewall]"));
+      mountEditor(j, body.querySelector("[data-part]"), ["crew"], "Crews are put on dates, more than one where they share a range. Who is paid, and how much, is set in Schedules › Crew pay.", { noEstTable: true, noStrip: true, compact: true });
+    },
+    invoice_schedule: (j, body) => schedBody(j, body, "invoice_schedule"),
+    crew_schedule: (j, body) => schedBody(j, body, "crew_schedule"),
+    expense_schedule: (j, body) => schedBody(j, body, "expense_schedule"),
+  };
+  SEC_BODY.details = (j, body) => BODY2.details(j, body);
+  // a Schedules step holds its part of the money schedule (the panel draws it there)
+  function schedBody(j, body, key) {
+    body.innerHTML = `<div class="text-xs text-black/55 mb-2">${SCHED_INTRO[key]}</div>`;
+    const el = D && D.slotEls && D.slotEls[SLOT_OF[key]];
+    if (el) body.appendChild(el);
+    // (pending change orders: their crew pay and early offers are in the Crew pay module)
+  }
+  // the step-by-step editors (assignment panel), one part each
+  function mountEditor(j, slot, show, intro, extra) {
+    if (!slot) return;
+    slot.dataset.ap = "1";
+    if (extra) slot._apExtra = extra;
+    mountPart(j, slot, show, intro);
   }
   function refreshNew(row) {
     const box = document.getElementById("suDetail");
     if (!box) return;
     const steps = box.querySelector("[data-steps]");
     if (steps) steps.innerHTML = stripCols(row);
+    if (D && D.cards) for (const s of row.steps) D.cards.setHead(s.key, secParts(row, s));
+    for (const k of ["qb", "as", "sched"]) { const h = box.querySelector(`[data-grp="${k}"] [data-grptoggle]`); if (h) h.innerHTML = grpHead(row, k); }
     wireMarks(row, box);
     const why = box.querySelector("[data-why]");
     if (why) why.innerHTML = whyCompact(row);
@@ -662,61 +1142,30 @@ export async function setupPage(routeFn) {
     }
     const pb = box.querySelector("[data-parkbox]");
     if (pb) pb.innerHTML = parkStripHtml(row);
-    // the open drawer's head follows the step's new state
-    const dh = box.querySelector("[data-drawer] .sc-head");
-    const sx = D.open && row.steps.find((x) => x.key === D.open);
-    if (dh && sx) {
-      const old = dh.querySelector(".inline-flex");
-      const sc = STATE[sx.state];
-      if (old && sc) old.outerHTML = chip(sc[0], sc[1]);
-    }
   }
 
-  // Drawer bodies for the steps the panel edits: the tools around the editor
-  // (availability, the date-change answers, hints), not a second copy of it.
+  // Section bodies kept from the 12/8 drawers: Job details and the three schedules.
   const BODY2 = {
-    pm: async (j, body) => {
-      body.innerHTML = `<div class="text-xs text-black/55">Click a PM in Who and when (each estimate), or use “Set PM for all” there. A PM can be set before there are dates.</div>
-        <div class="su-sub mt-2"><h4 class="font-bold text-sm">PM availability<span data-rangetitle></span></h4>
-        <div class="text-xs text-black/55 mt-0.5">Each PM's running and upcoming jobs and how many overlap these dates. Click a PM for their jobs on a timeline.</div>
-        <div data-ranges></div><div data-pms class="text-xs text-black/45 mt-2">Loading…</div></div>`;
-      mountAvail(j, body);
-    },
-    crew: async (j, body) => {
-      const diffs = j.crew_diffs || [];
-      body.innerHTML = `${diffs.length ? `<div class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 mb-2 text-xs text-amber-900"><b>Crew paid differs.</b> ${diffs.map((x) => escapeHtml(x)).join(" · ")}. Check which crew is right before sending the offer; the Job Schedule is reference only.</div>` : ""}
-        <div class="text-xs text-black/55">The crew company paid per estimate is set in Who and when (click Crew, or “Set crew for all”); who is on site (boss, leads, slots) under “Crew on site” in each package.</div>
-        <div class="su-sub mt-2"><h4 class="font-bold text-sm">Crew availability<span data-rangetitle></span></h4>
-          <div class="text-xs text-black/55 mt-0.5">${j.start ? "Pick a date range. Click a crew to see each day (each week on long jobs) and what they're booked on. This job's own bookings don't count." : ""}</div>
-          <div data-ranges></div>
-          <div data-avail class="text-xs text-black/45 mt-1.5">${j.start ? "Loading…" : "Set the dates first to see which crews are free."}</div></div>`;
-      if (j.start) mountAvail(j, body);
-    },
-    dates: async (j, body) => {
-      body.innerHTML = `<div class="text-xs text-black/55">${j.target_start ? `The quote targeted ${day(j.target_start)} to ${day(j.target_end)}${j.labor_days ? ` (${j.labor_days} labor days${j.travel_days ? `, ${j.travel_days} travel` : ""})` : ""}. ` : ""}Each package's dates are edited in Who and when (click its dates). Moving a date sends the job back here and asks why, below.</div>
-        <div data-dchanges class="mt-2"></div>`;
-      loadDateChanges(j, body.querySelector("[data-dchanges]"));
-    },
     // 12/9 (owner #10): wire guidance, travel, days off and equipment are edited
     // right here (the same editor as each package's "Dates, ranges & details").
     details: async (j, body) => {
-      const intro = "Wire guidance, travel days, days off and equipment for each date range (its estimates share them). Changes save as you go; then press “Mark checked”.";
-      body.innerHTML = `<div data-part></div>
-        <div class="su-sub mt-2"><h4 class="font-bold text-sm">Hints from the PO and the estimate</h4>
-          <div data-hints class="mt-1 text-xs text-black/45">Looking for hints…</div></div>`;
+      // 12/11 compact: one row per date range; the PO / estimate hints right under each package
+      const intro = "Wire guidance, travel and equipment for each date range (its estimates share them). Changes save as you go; then press “Mark checked”.";
+      body.innerHTML = `<div data-part></div>`;
       const slot = body.querySelector("[data-part]");
       if (!j.project_internal_id) slot.innerHTML = `<div class="text-xs text-black/50">Opens once the project is in QuickBooks.</div>`;
       else {
         slot.classList.add("su-embed");
-        slot._apPart = { show: ["details"], intro };     // another card's change remounts it
+        slot._apPart = { show: ["details", "notes"], intro };     // another card's change remounts it
         const sp = document.querySelector("#suDetail [data-spmain]")?._spData;    // what the panel already loaded
         // a save here refreshes the panel's copy too (its Dates editor shows the same fields)
-        const onSaved = () => { onAssignChange(j, ["details"]); clearTimeout(slot._rt); slot._rt = setTimeout(() => document.querySelector("#suDetail [data-spmain]")?._spReload?.("assign"), 800); };
-        slot._apMount = (fresh) => mountAssignmentPanel(slot, j.project_internal_id, onSaved, { show: ["details"], intro, noHoldCancel: true,
+        const onSaved = () => onAssignChange(j, ["details"]);    // the money panel reloads from there
+        if (D) D.hintsP = null;     // fetched again each time the step opens
+        slot._apMount = (fresh) => mountAssignmentPanel(slot, j.project_internal_id, onSaved, { show: ["details", "notes"], intro, noHoldCancel: true, compact: true,
+          afterMount: (c) => paintPkHints(D?.j || j, c),
           preload: !fresh && sp && sp.bundle ? { bundle: sp.bundle, pk: sp.pk } : null });
         slot._apMount(false);
       }
-      loadHints(j, body.querySelector("[data-hints]"));
     },
     invoice_schedule: async (j, body) => { body.innerHTML = `<div class="text-xs text-black/55">The customer invoices, in the Money schedule's Invoices tab, one section per estimate: dates, amounts, a status pill (to bill, sent, partly sent, past due, paid, retainage) and, on the same row, the QuickBooks invoice that billed it. Click any date or amount to change it. Check it, then press “Mark reviewed”.</div>`; },
     crew_schedule: async (j, body) => { body.innerHTML = `<div class="text-xs text-black/55">The crew payment schedule, in the Money schedule's Crew pay tab: set up per estimate (pay date, amount, the date the crew sends its invoice, housing, “Send offer”), then every payment by payday and crew company with what QuickBooks paid. Check it, then press “Mark reviewed”.</div>`; },
@@ -730,6 +1179,7 @@ export async function setupPage(routeFn) {
         : `<button type="button" style="${MENU_I}" data-act="park">Park: revisit later…</button>`,
       j.project_qbo_id && !["canceled", "closed"].includes(j.life?.status)
         ? `<button type="button" style="${MENU_I};color:#be123c" data-act="cancelproj">Cancel project…</button>` : "",
+      D && D.newView ? `<button type="button" style="${MENU_I};color:rgba(0,0,0,.6)" data-act="spview" title="Go back to the step cards with the old editors">Use the old view</button>` : "",
     ].join("");
     return `<span style="position:relative;display:inline-block"><button type="button" class="pd-btn" data-act="more" aria-expanded="false" aria-haspopup="true">More ▾</button>
       <span data-moremenu role="menu" style="display:none;position:absolute;left:0;top:calc(100% + 4px);z-index:40;background:#fff;border:1px solid rgba(0,0,0,.15);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.14);padding:5px;min-width:210px">${items}</span></span>`;
@@ -1221,10 +1671,13 @@ export async function setupPage(routeFn) {
 
   async function bodyProject(j, body) {
     if (j.project_qbo_id) {
-      body.innerHTML = `<div class="text-sm">Linked to QuickBooks project <b>${escapeHtml(j.project_name || j.project_qbo_id)}</b>${j.customer ? ` under <b>${escapeHtml(j.customer)}</b>` : ""}.</div>
-        <div class="flex flex-wrap gap-2 mt-2"><button class="pd-btn" data-ws>Open project workspace</button></div>`;
-      body.querySelector("[data-ws]").addEventListener("click", () =>
-        openProjectDrawer({ entityId: j.project_qbo_id, name: j.project_name, onChange: () => reloadJob(j.key), backLabel: "Project Setup", backHash: "#/setup" }));
+      // 12/11 (owner): what it's linked to; the work happens on this page
+      const kv = (k, v) => (v ? `<tr><th>${k}</th><td>${v}</td></tr>` : "");
+      body.innerHTML = `<table class="su3-kv">
+        ${kv("QuickBooks project", `<b>${escapeHtml(j.project_name || j.project_qbo_id)}</b>`)}
+        ${kv("Customer", escapeHtml([j.customer || j.dealer, j.dealer && j.customer && j.dealer !== j.customer ? `(dealer ${j.dealer})` : ""].filter(Boolean).join(" ")))}
+        ${kv("Linked quote", escapeHtml([`Quote #${j.quote_number}`, j.title, j.won ? `won ${day(j.won)}` : ""].filter(Boolean).join(" · ")))}
+        </table>`;
       return;
     }
     const d = await getDraft(j).catch(() => null);
@@ -1280,7 +1733,7 @@ export async function setupPage(routeFn) {
       const cur = e.po_link ? (e.po_link.no_po ? "none" : String(e.po_link.document_id)) : "auto";
       const auto = e.po_link ? "Automatic match" : `Automatic match${e.po ? ` (${e.po.po_number ? "PO #" + e.po.po_number : e.po.filename})` : " (none found)"}`;
       return `<label class="flex flex-wrap items-center gap-2 text-xs mt-2"><span class="font-semibold text-black/60">Tie to PO</span>
-        <select class="input text-xs py-1" data-potie="${escapeHtml(e.qbo_id)}" style="max-width:100%">
+        <select class="input text-xs py-1" data-potie="${escapeHtml(e.qbo_id)}" style="width:auto;max-width:min(100%,360px)">
           <option value="auto"${cur === "auto" ? " selected" : ""}>${escapeHtml(auto)}</option>
           ${files.map((f) => `<option value="${f.document_id}"${cur === String(f.document_id) ? " selected" : ""}>${escapeHtml([f.po_number ? "PO #" + f.po_number : f.filename, f.total != null ? money2(f.total) : null, f.po_number ? f.filename : null].filter(Boolean).join(" · "))}</option>`).join("")}
           <option value="none"${cur === "none" ? " selected" : ""}>No PO for this estimate</option>
@@ -1532,12 +1985,13 @@ export async function setupPage(routeFn) {
     if (slot._apMount) { slot._apMount(true); return; }   // the new view's Job details drawer: its own editor, fresh data
     slot.classList.add("su-embed");
     slot._apPart = { show, intro };     // so another card's change can remount it (#18)
-    if (!useOldView() && j.project_qbo_id && (show.includes("dates") || show.includes("crew"))) {
+    if (!slot.dataset.ap && !useOldView() && j.project_qbo_id && (show.includes("dates") || show.includes("crew"))) {
       mountSchedulePanel(slot, j.project_qbo_id, { parts: ["who"], internalId: j.project_internal_id, oldView: () => switchView(true),
         onChange: (kind) => { if (kind === "assign") onAssignChange(j, show); } });
       return;
     }
-    mountAssignmentPanel(slot, j.project_internal_id, () => onAssignChange(j, show), { show, intro });
+    // 12/10: the step sections leave Park / Cancel to the header's More menu
+    mountAssignmentPanel(slot, j.project_internal_id, () => onAssignChange(j, show), { show, intro, ...(slot.dataset.ap ? { noHoldCancel: true } : {}), ...(slot._apExtra || {}) });
   }
   function onAssignChange(j, from = []) {
     clearTimeout(st.assignTimer);
@@ -1554,7 +2008,18 @@ export async function setupPage(routeFn) {
       await reloadJob(j.key);
       const fresh = D?.j;
       // 12/8 new view: a date change to answer opens the Dates step (its why form)
-      if (D?.newView && fresh && (fresh.unanswered_dates || 0) > (before?.unanswered_dates || 0) && D.open !== "dates") D.cards.open("dates");
+      if (D?.newView && fresh && (fresh.unanswered_dates || 0) > (before?.unanswered_dates || 0) && !D.cards.isOpen("dates")) D.cards.open("dates");
+      // 12/10: the editors are separate from the money panel: it follows their saves
+      // (not its own: a change made in the panel already redrew it)
+      if (D?.newView && fresh) {
+        if ([...changed].some((k) => k !== "panel")) document.querySelector("#suDetail [data-spmain]")?._spReload?.("assign");
+        const ps = document.querySelector("#suDetail [data-pkgsum]");
+        if (ps) loadPkgSum(fresh, ps);
+        // 12/11: the estimates → packages table, the PM table and the crew picker follow
+        if (!changed.has("estpk")) { const ep = document.querySelector("#suDetail [data-estpk]"); if (ep) paintEstPk(fresh, ep); }
+        if (!changed.has("pmtbl")) { const pt = document.querySelector("#suDetail [data-pmtbl]"); if (pt) paintPmTable(fresh, pt); }
+        if (changed.has("crew") || changed.has("dates")) D.bundleP = null;
+      }
       // 2026-11-19 (owner): the PM and crew availability follow every change
       // (a PM just picked shows this job in their list straight away).
       if (fresh) {
@@ -1657,7 +2122,7 @@ export async function setupPage(routeFn) {
       <div data-pcp-slot></div>
       <div data-dchanges class="mt-2"></div>`;
     if (j.project_qbo_id) loadDateChanges(j, body.querySelector("[data-dchanges]"));
-    // the new panel shows the pending change orders in its Who and when table
+    // the new view shows the pending change orders in their own card
     if (j.project_qbo_id && useOldView()) mountPendingPlans(body.querySelector("[data-pcp-slot]"), j.project_qbo_id, { mode: "dates", openOffer: openEstimateOfferModal });
     mountPart(j, body.querySelector("[data-part]"), ["dates"], "Each package has its own dates; a change order with its own dates gets its own package. Overage days are only for running past the scheduled end without a change order. Changes save, with why they moved.");
   }
@@ -1691,41 +2156,70 @@ export async function setupPage(routeFn) {
     let d;
     try { d = await api(`/setup/job/${encodeURIComponent(j.key)}/dates`); }
     catch (e) { el.textContent = `Couldn't load the date history: ${e?.message || e}`; return; }
-    const reasons = d.reasons || [];
     const open = d.changes.filter((c) => !c.answered_at);
-    const done = d.changes.filter((c) => c.answered_at);
     const seen = new Set((el.dataset.open || "").split(",").filter(Boolean));
     const fresh = el.dataset.loaded ? open.find((c) => !seen.has(String(c.id))) : null;
     el.dataset.open = open.map((c) => c.id).join(",");
     el.dataset.loaded = "1";
+    el._dchg = { j, d };
+    renderDateChanges(el, fresh);
+  }
+  // 12/11: the Dates step's package blocks redraw after each save: put their
+  // "why did it move?" forms back from the last load
+  function paintDchg() {
+    const el = document.querySelector('#suDetail .sc[data-sc="dates"] [data-dchanges]');
+    if (el && el._dchg) renderDateChanges(el, null);
+  }
+  function renderDateChanges(el, fresh) {
+    const { j, d } = el._dchg;
+    const reasons = d.reasons || [];
+    const open = d.changes.filter((c) => !c.answered_at);
+    const done = d.changes.filter((c) => c.answered_at);
     const rlabel = Object.fromEntries(reasons);
     const coTxt = { yes: "change order needed", no: "no change order", sent: "change order already sent" };
     const who = (c) => escapeHtml(c.source === "job_schedule" ? "from the Job Schedule" : shortWho(c.changed_by || ""));
+    const reasonOpts = `<option value="">Pick one…</option>${reasons.filter(([k]) => k !== "on_hold").map(([k, l]) => `<option value="${k}">${escapeHtml(l)}</option>`).join("")}`;
+    const coOpts = `<option value="">Pick one…</option><option value="no">No</option><option value="yes">Yes (opens a to-do)</option><option value="sent">Already sent</option>`;
     const fields = (btn) => `<div class="flex flex-wrap gap-2 items-end">
-            <label class="text-xs grid gap-1"><span class="text-black/55">Why did it move?</span><select name="reason" class="input text-sm" required><option value="">Pick one…</option>${reasons.filter(([k]) => k !== "on_hold").map(([k, l]) => `<option value="${k}">${escapeHtml(l)}</option>`).join("")}</select></label>
-            <label class="text-xs grid gap-1"><span class="text-black/55">Change order needed?</span><select name="co" class="input text-sm" required><option value="">Pick one…</option><option value="no">No</option><option value="yes">Yes (opens a to-do)</option><option value="sent">Already sent</option></select></label>
+            <label class="text-xs grid gap-1"><span class="text-black/55">Why did it move?</span><select name="reason" class="input text-sm" required>${reasonOpts}</select></label>
+            <label class="text-xs grid gap-1"><span class="text-black/55">Change order needed?</span><select name="co" class="input text-sm" required>${coOpts}</select></label>
             <label class="text-xs grid gap-1" style="flex:1;min-width:180px"><span class="text-black/55">Note</span><input name="note" class="input text-sm" placeholder="What happened"></label>
             <button class="btn-primary text-sm" type="submit">${btn}</button>
           </div>`;
+    // 12/11 (mock): a change to a package's date range is asked inside that package
+    const host = el.closest(".sc");
+    const slots = host ? [...host.querySelectorAll("[data-pk-dchg]")] : [];
+    const slotOf = new Map();
+    for (const s of slots) for (const sid of (s.dataset.sids || "").split(",").filter(Boolean)) slotOf.set(sid, s);
+    const placed = open.filter((c) => c.schedule_item_id != null && slotOf.has(String(c.schedule_item_id)));
+    const loose = open.filter((c) => !placed.includes(c));
+    slots.forEach((s) => { s.innerHTML = ""; });
+    for (const c of placed) {
+      slotOf.get(String(c.schedule_item_id)).insertAdjacentHTML("beforeend", `<form class="su3-dq" data-answer="${c.id}">
+        <div><b>${escapeHtml(c.summary)}</b> <span class="text-black/55">· ${who(c)} ${day(c.changed_at)}. Why did it move?</span></div>
+        <div class="flex flex-wrap gap-2 items-center mt-1">
+          <select name="reason" class="input text-sm" required aria-label="Why did it move?">${reasonOpts.replace("Pick one…", "Why? Pick one…")}</select>
+          <select name="co" class="input text-sm" required aria-label="Change order needed?">${coOpts.replace("Pick one…", "Change order needed?")}</select>
+          <input name="note" class="input text-sm" style="flex:1;min-width:160px;width:auto" placeholder="Note: what happened" aria-label="Note">
+          <button class="btn-primary text-sm" type="submit">Save</button></div></form>`);
+    }
     // 2026-12-03 (feedback #16): two or more open: answer them all at once (the
-    // ticked ones), or still one at a time below
+    // ticked ones), or still one at a time
     const many = open.length >= 2;
     el.innerHTML = `
-      ${open.length ? `<div class="su-warn"><b>${open.length} date change${open.length === 1 ? "" : "s"} to answer.</b> Why did it move, and is a change order needed? Saving the last answer clears this step.</div>
-        ${many ? `<form class="su-sub grid gap-2 mt-2" data-answerall>
-          <h4 class="font-bold text-sm">Answer all ${open.length} the same way</h4>
+      ${open.length ? `<div class="su-warn"><b>${open.length} date change${open.length === 1 ? "" : "s"} to answer.</b> Why did it move, and is a change order needed?${placed.length ? " Each is asked inside its package above." : ""} Saving the last answer clears this step.</div>
+        ${many ? `<details class="mt-2"><summary class="text-xs font-semibold text-black/60 cursor-pointer">Answer all ${open.length} the same way</summary><form class="su-sub grid gap-2 mt-2" data-answerall>
           <div class="grid gap-1">${open.map((c) => `<label class="inline-flex items-start gap-2 text-sm"><input type="checkbox" class="mt-1" data-pick value="${c.id}" checked>
             <span><b>${escapeHtml(c.summary)}</b> <span class="text-black/50 text-xs">· ${who(c)} ${day(c.changed_at)}</span></span></label>`).join("")}</div>
-          ${fields("Save for the ticked ones")}</form>` : ""}
-        ${many ? `<details class="mt-2"><summary class="text-xs font-semibold text-black/60 cursor-pointer">Or answer them one at a time</summary>` : ""}
-        <div class="grid gap-2 mt-2">${open.map((c) => `<form class="su-sub grid gap-2" data-answer="${c.id}">
+          ${fields("Save for the ticked ones")}</form></details>` : ""}
+        ${loose.length ? `<div class="grid gap-2 mt-2">${loose.map((c) => `<form class="su-sub grid gap-2" data-answer="${c.id}">
           <div class="text-sm"><b>${escapeHtml(c.summary)}</b> <span class="text-black/50 text-xs">· ${who(c)} ${day(c.changed_at)}</span></div>
-          ${fields("Save")}</form>`).join("")}</div>${many ? "</details>" : ""}` : ""}
-      ${done.length ? `<details class="mt-2"${open.length ? "" : " open"}><summary class="text-xs font-semibold text-black/60 cursor-pointer">Date history (${done.length})</summary>
+          ${fields("Save")}</form>`).join("")}</div>` : ""}` : ""}
+      ${done.length ? `<details class="mt-2"${open.length || slots.length ? "" : " open"}><summary class="text-xs font-semibold text-black/60 cursor-pointer">Date history (${done.length})</summary>
         <div class="overflow-x-auto mt-1"><table class="w-full text-xs su-table"><thead><tr><th class="text-left">When</th><th class="text-left">Change</th><th class="text-left">Why</th><th class="text-left">By</th></tr></thead>
-        <tbody>${done.map((c) => `<tr><td>${day(c.changed_at)}</td><td>${escapeHtml(c.summary)}</td><td>${escapeHtml([rlabel[c.reason_code] || c.reason_code, coTxt[c.co_needed], c.note].filter(Boolean).join(" · "))}</td><td class="text-black/55">${escapeHtml(c.source === "job_schedule" ? "Job Schedule" : c.changed_by || "")}</td></tr>`).join("")}</tbody></table></div></details>` : (open.length ? "" : `<div class="text-xs text-black/45">No date changes since setup.</div>`)}`;
+        <tbody>${done.map((c) => `<tr><td>${day(c.changed_at)}</td><td>${escapeHtml(c.summary)}</td><td>${escapeHtml([rlabel[c.reason_code] || c.reason_code, coTxt[c.co_needed], c.note].filter(Boolean).join(" · "))}</td><td class="text-black/55">${escapeHtml(c.source === "job_schedule" ? "Job Schedule" : c.changed_by || "")}</td></tr>`).join("")}</tbody></table></div></details>` : (open.length || slots.length ? "" : `<div class="text-xs text-black/45">No date changes since setup.</div>`)}`;
     if (fresh) {   // a change just made: bring its form into view and start on "why"
-      const f = el.querySelector("[data-answerall]") || el.querySelector(`[data-answer="${fresh.id}"]`);
+      const f = (host || el).querySelector(`[data-answer="${fresh.id}"]`) || el.querySelector("[data-answerall]");
       f?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       f?.querySelector("select")?.focus({ preventScroll: true });
     }
@@ -1743,14 +2237,17 @@ export async function setupPage(routeFn) {
         loadDateChanges(D?.j || j, el);
       } catch (e) { btn.disabled = false; toast(`Couldn't save: ${e?.message || e}`); }
     });
-    el.querySelectorAll("[data-answer]").forEach((f) => f.addEventListener("submit", async (ev) => {
+    const forms = [...el.querySelectorAll("[data-answer]"), ...slots.flatMap((s) => [...s.querySelectorAll("[data-answer]")])];
+    forms.forEach((f) => f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const fd = new FormData(f);
+      const btn = f.querySelector("button[type=submit]");
+      if (btn) btn.disabled = true;
       try {
         await api(`/setup/date-change/${f.dataset.answer}`, { method: "POST", body: JSON.stringify({ reason_code: fd.get("reason"), co_needed: fd.get("co"), note: fd.get("note") || null }) });
         await reloadJob(j.key);
         loadDateChanges(D?.j || j, el);
-      } catch (e) { toast(`Couldn't save: ${e?.message || e}`); }
+      } catch (e) { if (btn) btn.disabled = false; toast(`Couldn't save: ${e?.message || e}`); }
     }));
   }
 
@@ -1766,6 +2263,32 @@ export async function setupPage(routeFn) {
       : `<div class="text-xs text-black/45">No wire, travel or equipment words in the PO or the estimate.</div>`;
   }
 
+  // 12/11 (mock): Job details shows the hints under each package, one short line
+  // per estimate (and the PO under the first package); click a line for all of it
+  async function paintPkHints(j, c) {
+    const slots = [...((c || document).querySelectorAll("[data-pk-hints]"))];
+    if (!slots.length || !D) return;
+    if (!j.project_qbo_id && !j.opportunity_id) { slots.forEach((s) => { s.innerHTML = ""; }); return; }
+    if (!D.hintsP) D.hintsP = api(`/setup/job/${encodeURIComponent(j.key)}/hints`).catch(() => null);
+    const d = await D.hintsP;
+    const lab = { wire: "Wire", travel: "Travel", equipment: "Equipment" };
+    const bySrc = {};
+    for (const [k, list] of Object.entries(d || {})) for (const h of list || []) (bySrc[h.source] ||= []).push({ k, ...h });
+    const line = (title, hs) => {
+      const short = Object.keys(lab).filter((k) => hs.some((h) => h.k === k)).map((k) => `${lab[k]}: ${hs.find((h) => h.k === k).text}`).join(" · ");
+      return `<details><summary><b>${escapeHtml(title)}</b> · ${escapeHtml(short)}</summary>
+        <div class="apc-full">${hs.map((h) => `<div><b>${lab[h.k]}:</b> ${escapeHtml(h.text)}</div>`).join("")}</div></details>`;
+    };
+    for (const s of slots) {
+      const docs = (s.dataset.docs || "").split(",").filter(Boolean);
+      const parts = [];
+      if (s.dataset.first === "1" && bySrc.PO) parts.push(line("From the PO", bySrc.PO));
+      for (const doc of docs) { const hs = bySrc[`Estimate #${doc}`]; if (hs) parts.push(line(`From #${doc}`, hs)); }
+      s.innerHTML = parts.length ? `<div class="apc-hint">${parts.join("")}</div>`
+        : `<div class="text-[11px] text-black/40 pb-1">No wire, travel or equipment words in ${s.dataset.first === "1" ? "the PO or " : ""}this package's estimates.</div>`;
+    }
+  }
+
   // ── PM workload (click a PM for their jobs on a timeline) ───────────────
   async function loadPmWorkload(j, el) {
     let d = st.cache.pms;
@@ -1779,6 +2302,14 @@ export async function setupPage(routeFn) {
       const next = live.filter((i) => i.start && i.start > today).length;
       return { p, live, now: now.length, next, overlap };
     }).sort((a, b) => (a.overlap.length - b.overlap.length) || (a.now - b.now));
+    // 12/11: the folded availability's one-line summary (the assigned PM first)
+    const sumEl = el.closest(".sc, .su-sub")?.querySelector("[data-pmsum]") || el.closest("details")?.querySelector("[data-pmsum]");
+    if (sumEl) {
+      const mine = rows.filter((r) => (j.pms || []).includes(r.p.name));
+      const one = (r) => `${r.p.name}: ${r.now} running, ${r.next} coming up · ${!s ? "no dates yet" : r.overlap.length ? `${r.overlap.length} job${r.overlap.length > 1 ? "s" : ""} on these dates` : "free on these dates"}`;
+      sumEl.textContent = mine.length ? `· ${mine.map(one).join(" | ")}`
+        : s ? `· no PM yet · ${rows.filter((r) => !r.overlap.length).length} of ${rows.length} free on these dates` : "· no PM yet";
+    }
     el.className = "overflow-x-auto mt-2";
     el.innerHTML = `<table class="w-full text-xs su-table su-clicktable"><thead><tr><th class="text-left">PM</th><th class="text-right">Running now</th><th class="text-right">Coming up</th><th class="text-left">${s ? "Busy on these dates" : "On these dates"}</th><th></th></tr></thead>
       <tbody>${rows.map(({ p, now, next, overlap }, i) => `<tr data-pmrow="${i}" class="su-rowbtn${(j.pms || []).includes(p.name) ? " su-mine" : ""}" tabindex="0" aria-expanded="false"><td class="font-semibold">${escapeHtml(p.name)}${(j.pms || []).includes(p.name) ? " (assigned)" : ""}</td>
@@ -1841,10 +2372,23 @@ export async function setupPage(routeFn) {
     try { d = await api(`/offers/crew-availability?start=${j.start}&end=${j.end}${j.project_qbo_id ? `&exclude_entity=${encodeURIComponent(j.project_qbo_id)}` : ""}`); }
     catch (e) { el.textContent = `Couldn't load availability: ${e?.message || e}`; return; }
     st.availWeekly = (d.companies[0]?.days || []).length > 92;
-    const rows = [...d.companies].sort((a, b) => b.min_free_weekdays - a.min_free_weekdays);
+    // 12/11: this job's own crews first (on any of its date ranges), then by who's free
+    let mineIds = new Set();
+    try {
+      const bn = D && D.j && D.j.key === j.key ? await getBundle(D.j) : null;
+      mineIds = new Set(((bn && bn.schedule_items) || []).filter((x) => x.status !== "canceled")
+        .flatMap((x) => x.active_work_crews || []).map((w) => String(w.company_id)).filter((x) => x && x !== "null"));
+    } catch (_) { /* order by who's free only */ }
+    const rows = [...d.companies].sort((a, b) => (Number(mineIds.has(String(b.id))) - Number(mineIds.has(String(a.id)))) || (b.min_free_weekdays - a.min_free_weekdays));
+    const sumEl = el.closest("details")?.querySelector("[data-crewsum]");
+    if (sumEl) {
+      const mine = rows.filter((c) => mineIds.has(String(c.id)));
+      sumEl.textContent = mine.length ? `· ${mine.map((c) => `${c.name}: ${c.min_free_weekdays} of ${c.capacity} free besides this job`).join(" | ")}`
+        : `· no crew on site yet · ${rows.filter((c) => c.min_free_weekdays > 0).length} of ${rows.length} companies have someone free`;
+    }
     el.className = "overflow-x-auto mt-1.5";
     el.innerHTML = `<table class="w-full text-xs su-table su-clicktable"><thead><tr><th class="text-left">Crew company</th><th class="text-left">Boss</th><th class="text-right">Free the whole time</th><th class="text-left">Booked on</th><th></th></tr></thead>
-      <tbody>${rows.map((c, i) => `<tr data-crow="${i}" class="su-rowbtn" tabindex="0" aria-expanded="false"><td class="font-semibold">${escapeHtml(c.name)}</td><td>${escapeHtml(c.boss_name || "")}</td>
+      <tbody>${rows.map((c, i) => `<tr data-crow="${i}" class="su-rowbtn${mineIds.has(String(c.id)) ? " su-mine" : ""}" tabindex="0" aria-expanded="false"><td class="font-semibold">${escapeHtml(c.name)}${mineIds.has(String(c.id)) ? " (on this job)" : ""}</td><td>${escapeHtml(c.boss_name || "")}</td>
         <td class="text-right">${chip(`${c.min_free_weekdays} of ${c.capacity}`, c.min_free_weekdays > 0 ? C.good : C.bad)}</td>
         <td class="text-black/55 su-avail-booked">${escapeHtml([...new Set((c.bookings || []).map((b) => b.project))].filter((p) => p).slice(0, 2).join("; "))}${(c.time_off || []).length ? ` ${chip("time off", C.warn)}` : ""}</td>
         <td class="text-right text-black/40">▸</td></tr>`).join("")}</tbody></table>`;
@@ -1861,6 +2405,12 @@ export async function setupPage(routeFn) {
         drill.querySelector("[data-offer-crew]")?.addEventListener("click", () => {
           const sel = document.querySelector('#suDetail .sc[data-sc="crew"] [data-pk-crewall]');
           if (sel) { sel.value = String(c.id); sel.closest(".ap-proj")?.querySelector("[data-pk-crewall-go]")?.click(); return; }
+          const ca = document.querySelector("#suDetail [data-caco]");   // 12/11: the Crew step's "Crew for every estimate"
+          if (ca && [...ca.options].some((o) => o.value === String(c.id))) {
+            ca.value = String(c.id); ca.dispatchEvent(new Event("change"));
+            ca.closest("[data-crewall]")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            ca.focus(); return;
+          }
           const ps = document.querySelector("#suDetail [data-sp-crewall]");   // 12/8 new view: the panel's "Set crew for all"
           if (ps && [...ps.options].some((o) => o.value === String(c.id))) { ps.value = String(c.id); ps.closest(".sp-bar")?.querySelector("[data-sp-crewall-go]")?.click(); }
         });
@@ -1873,7 +2423,7 @@ export async function setupPage(routeFn) {
     const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const byProj = {};
     for (const b of c.bookings || []) (byProj[b.project || "—"] ||= { entity_id: b.entity_id, rows: [] }).rows.push(b);
-    const canOffer = !!document.querySelector('#suDetail .sc[data-sc="crew"] [data-pk-crewall]') || !!document.querySelector("#suDetail [data-sp-crewall]");
+    const canOffer = !!document.querySelector('#suDetail .sc[data-sc="crew"] [data-pk-crewall]') || !!document.querySelector("#suDetail [data-sp-crewall]") || !!document.querySelector("#suDetail [data-caco]");
     // long jobs (over ~3 months): one box per week = the fewest crews free on a weekday that week
     const weeks = [];
     if (st.availWeekly) {
@@ -1915,6 +2465,8 @@ export async function setupPage(routeFn) {
       fitSel(); render();
       return;
     }
+    const fd = e.target.closest("[data-find]");
+    if (fd) { openFound(fd.dataset.find, fd); return; }
     const job = e.target.closest(".su-job");
     if (job) {
       st.sel = job.dataset.key; remember();
@@ -1926,7 +2478,7 @@ export async function setupPage(routeFn) {
     }
   });
   root.addEventListener("input", (e) => {
-    if (e.target.id === "suQ") { st.q = e.target.value; refreshList(); }
+    if (e.target.id === "suQ") { st.q = e.target.value; refreshList(); clearTimeout(st.findT); st.findT = setTimeout(runFind, 300); }
   });
   root.addEventListener("change", (e) => {
     if (e.target.id === "suPm") { st.pm = e.target.value; if (fitSel()) renderDetail(); refreshList(); }

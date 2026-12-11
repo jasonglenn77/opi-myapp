@@ -79,9 +79,15 @@ export async function crewPayPage(routeFn) {
   let D = null;
   let J, ANCHOR, curK, TODAY, byE;
 
+  // The checks come from a saved snapshot that rebuilds in the background after
+  // an edit (Setup's crew pay, a decision): while it says "refreshing", ask again
+  // so the page doesn't keep showing the old figures.
+  let again = null;
   async function load() {
     D = await api("/crew-payments/review");
     index();
+    clearTimeout(again);
+    if (D.snapshot?.refreshing) again = setTimeout(() => { if (root.isConnected && !st.deciding) refresh(); }, 6000);
   }
   try { await load(); } catch (e) {
     root.innerHTML = `<div class="card p-6 text-sm text-red-700">Couldn't load crew pay: ${esc(e?.message || String(e))}</div>`;
@@ -118,7 +124,7 @@ export async function crewPayPage(routeFn) {
   };
   const pill = (e) => `<span class="pill p-${J[e].status}">${SL[J[e].status]}</span>`;
   const tot = (e, f) => E(e).pairs.reduce((t, p) => t + (p[f] || 0), 0);
-  const budget = (e) => (J[e].labor_est || 0) + (J[e].labor_pend || 0);
+  const budget = (e) => J[e].labor_est || 0;   // accepted estimates only: pending change orders are shown beside it, not counted
 
   // ---------- frame ----------
   root.innerHTML = `
@@ -266,7 +272,7 @@ export async function crewPayPage(routeFn) {
       const op = st.open.has("job:" + e);
       h += `<tr class="job" data-job="${esc(e)}"><td><button class="tw2" type="button" data-xj="${esc(e)}" aria-label="Show crews" aria-expanded="${op}">${op ? "▾" : "▸"}</button><span class="nm">${esc(short(e))}</span> ${pill(e)}${j.drive_differs ? ` <span class="pill p-drive" title="The Drive Payment Schedule differs from the app">Drive differs</span>` : ""}<small>${esc(place(e))} · ${esc(j.pm || "no PM")} · ${j.start ? md(pd(j.start)) : "?"} – ${j.end ? md(pd(j.end)) : "?"}${j.state === "finished" ? " · finished" : j.state === "upcoming" ? " · not started" : ""}</small></td>
         <td>${P.length}</td><td>${money(j.labor_est)}${j.labor_pend ? `<small>+ ${money(j.labor_pend)} pending</small>` : ""}</td>
-        <td>${j.lodging_est || j.lodging_pend ? money(j.lodging_est + j.lodging_pend) : "—"}${hz ? `<small>${money(hz)} paid with the crew</small>` : ""}</td>
+        <td>${j.lodging_est ? money(j.lodging_est) : "—"}${hz ? `<small>${money(hz)} paid with the crew</small>` : j.lodging_pend ? `<small>+ ${money(j.lodging_pend)} pending</small>` : ""}</td>
         <td>${money(s)}</td><td>${money(paid)}</td><td>${money(left)}</td>
         <td>${!b ? '<span class="faint">no labor estimate</span>' : ov > TOL(b) ? `<span class="neg">${money(ov)} over</span>` : ov < -TOL(b) ? (j.state === "finished" ? `<span>${money(-ov)} under</span>` : `<span class="faint">${money(-ov)} not paid yet</span>`) : '<span class="posok">on estimate</span>'}</td>
         <td>${nd ? `${md(pd(nd))}<small>${money(na)}</small>` : "—"}</td></tr>`;
@@ -327,13 +333,13 @@ export async function crewPayPage(routeFn) {
     const nOpen = iss.filter(isOpenIssue).length;
     let h = `<div class="figs">
         <div class="fig"><span>Labor estimate</span><b>${money(j.labor_est)}</b><small>${j.labor_pend ? `+ ${money(j.labor_pend)} pending` : "&nbsp;"}</small></div>
-        <div class="fig"><span>Lodging estimate</span><b>${money(j.lodging_est + j.lodging_pend)}</b><small>${hz ? `${money(hz)} paid with the crew` : "none with the crew"}</small></div>
+        <div class="fig"><span>Lodging estimate</span><b>${money(j.lodging_est)}</b><small>${hz ? `${money(hz)} paid with the crew` : "none with the crew"}</small></div>
         <div class="fig"><span>Scheduled</span><b>${money(s)}</b><small>${X.pairs.length} crew compan${X.pairs.length === 1 ? "y" : "ies"}</small></div>
         <div class="fig${b && ov > TOL(b) ? " bad" : ""}"><span>Paid (QuickBooks)</span><b>${money(paid)}</b><small>${!b ? "no labor estimate" : ov > TOL(b) ? `labor ${money(ov)} over` : "labor within estimate"}</small></div>
         <div class="fig"><span>Left to pay</span><b>${money(left)}</b><small>${X.pairs.filter((p) => p.next_date).length ? `next ${md(pd(X.pairs.filter((p) => p.next_date).sort((a, c) => a.next_date.localeCompare(c.next_date))[0].next_date))}` : "&nbsp;"}</small></div></div>`;
     if (iss.length) {
       h += `<div class="sec"><h3>What needs a look <span class="c">${nOpen ? `${nOpen} open` : "nothing open"}${iss.length > nOpen ? ` · ${iss.length - nOpen} decided` : ""}</span></h3>`;
-      if ((j.lodging_est + j.lodging_pend) > 1000 && !hz && b && ov > TOL(b)) h += `<div class="hz"><b>Housing inside crew pay?</b> The estimate has ${money(j.lodging_est + j.lodging_pend)} of lodging and none is recorded with the crew. If the crew housed itself, set each payment's housing under Assignment &amp; schedule: the labor part then compares to the labor estimate.</div>`;
+      if (j.lodging_est > 1000 && !hz && b && ov > TOL(b)) h += `<div class="hz"><b>Housing inside crew pay?</b> The estimate has ${money(j.lodging_est)} of lodging and none is recorded with the crew. If the crew housed itself, set each payment's housing under Assignment &amp; schedule: the labor part then compares to the labor estimate.</div>`;
       h += iss.map(issueHtml).join("") + `</div>`;
     }
 
@@ -415,7 +421,7 @@ export async function crewPayPage(routeFn) {
     else h += `<div class="note">No crew bills on this job in QuickBooks yet.</div>`;
     const extras = X.bills.filter((bl) => !bl.line && X.pairs.some((p) => p.crew === bl.crew && p.has_sched));
     if (extras.length) h += `<div class="note" style="margin-top:6px"><b>Paid with no scheduled payment:</b> ${extras.map((bl) => `${esc(bl.crew)} ${money(bl.amount)} on ${md(bl.dd)}${bl.kind === "housing" ? " (lodging)" : ""}`).join("; ")}. No scheduled payment was due near these dates.</div>`;
-    const est = j.lodging_est + j.lodging_pend;
+    const est = j.lodging_est;   // accepted estimates only
     const hotels = X.lodg.filter((x) => !x.crew).reduce((t, x) => t + x.amount, 0), toCrew = X.lodg.filter((x) => x.crew).reduce((t, x) => t + x.amount, 0);
     const inPay = X.scheds.reduce((t, x) => t + (x.lodging || 0), 0);
     const leftL = est - hotels - Math.max(toCrew, inPay);
@@ -447,6 +453,7 @@ export async function crewPayPage(routeFn) {
 
   // ---------- saving ----------
   async function refresh(msg) {
+    st.extra = {};               // each job's extra detail is fetched again
     await load();
     chips(); renderView(); if (st.job) renderPane();
     if (msg) toast(msg);
@@ -505,6 +512,8 @@ export async function crewPayPage(routeFn) {
   });
   on(document, "keydown", (ev) => { if (ev.key === "Escape" && pane.classList.contains("open") && !document.querySelector(".dv-backdrop, .pd-backdrop")) closeJob(); });
   on(window, "resize", fit);
+  // back on this tab (after editing in Setup in another one): show the current figures
+  on(document, "visibilitychange", () => { if (document.visibilityState === "visible" && root.isConnected && !st.deciding) refresh().catch(() => {}); });
   fit();
   render();
   const want = new URLSearchParams(location.hash.split("?")[1] || "").get("job");

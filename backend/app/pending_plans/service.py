@@ -130,8 +130,11 @@ def schedule_rows(p):
         pd = _d(r.get("pay_date"))
         sid = _d(r.get("send_invoice_date")) or (pd - timedelta(days=lead) if pd else None)
         amt = round(float(r.get("amount") or 0), 2)
-        out.append({"seq": k, "pay_date": pd, "amount": amt, "housing": 0.0, "labor": amt,
-                    "send_invoice_date": sid, "status": "pending", "note": r.get("note") or ""})
+        hz = round(float(r.get("housing") or 0), 2)
+        # 12/11: a row can name its own crew (several crews on one change order)
+        out.append({"seq": k, "pay_date": pd, "amount": amt, "housing": hz, "labor": round(amt - hz, 2),
+                    "send_invoice_date": sid, "status": "pending", "note": r.get("note") or "",
+                    "crew_id": r.get("crew_id") or p.get("crew_id"), "schedule_item_id": r.get("schedule_item_id")})
     return out
 
 
@@ -271,8 +274,16 @@ def save(conn, eid, *, estimate_qbo_id=None, co_id=None, fields=None, user_id=No
             amt = round(float(r.get("amount") or 0), 2)
             if not pd and not amt:
                 continue
-            clean.append({"seq": k, "pay_date": _iso(pd), "amount": amt,
-                          "send_invoice_date": _iso(_d(r.get("send_invoice_date"))), "note": (r.get("note") or "")[:255]})
+            row = {"seq": k, "pay_date": _iso(pd), "amount": amt,
+                   "send_invoice_date": _iso(_d(r.get("send_invoice_date"))), "note": (r.get("note") or "")[:255]}
+            # 12/11 (crew pay lines): each row's crew company, date range and housing part
+            if r.get("crew_id"):
+                row["crew_id"] = int(r["crew_id"])
+            if r.get("schedule_item_id"):
+                row["schedule_item_id"] = int(r["schedule_item_id"])
+            if r.get("housing"):
+                row["housing"] = round(float(r["housing"]), 2)
+            clean.append(row)
         sets.append("rows_json = :rj")
         params["rj"] = json.dumps(clean)
     if fields.get("build"):
@@ -354,7 +365,16 @@ def promote(eid, p, it, actor_user_id=None):
         if line and not line.get("start_date"):
             cur_pm = [int(a["project_manager_id"]) for a in line.get("active_project_managers") or []]
             pm_ids = cur_pm or ([int(pm)] if pm else [])
-            entries = [{"company_id": crew_co, "lead_crew_id": None, "slot_code": None, "is_primary": True}] if crew_co else []
+            # 12/11: every crew the plan pays goes on the change order's dates
+            row_cos = []
+            for r in p.get("rows") or []:
+                c = r.get("crew_id") or crew_co
+                if c and int(c) not in row_cos:
+                    row_cos.append(int(c))
+            if crew_co and int(crew_co) not in row_cos:
+                row_cos.insert(0, int(crew_co))
+            entries = [{"company_id": c, "lead_crew_id": None, "slot_code": None, "is_primary": k == 0}
+                       for k, c in enumerate(row_cos)]
             save_schedule_item(req=ScheduleItemSaveRequest(
                 schedule_item_id=line["id"], qbo_customer_id=int(cid), status=line.get("status") or "not_started",
                 start_date=s.isoformat(), end_date=e.isoformat(),
@@ -395,12 +415,21 @@ def promote(eid, p, it, actor_user_id=None):
                         {"e": eid, "q": q, "dn": it["doc_number"], "c": crew_co,
                          "cl": labor if labor is not None else p["contract_labor"], "s": s, "en": e,
                          "l": int(p["invoice_lead_days"] or 7)}).lastrowid
+                # 12/11: rows naming a crew keep it (crew pay lines); the rest follow the estimate's crew
+                multi = len({int(r["crew_id"]) for r in rows if r.get("crew_id")}) > 1
                 for r in rows:
+                    own = r.get("crew_id") if (multi or (r.get("crew_id") and crew_co and int(r["crew_id"]) != int(crew_co))) else None
+                    hz = round(float(r.get("housing") or 0), 2)
                     conn.execute(text("""INSERT INTO project_payment_installments
-                                           (schedule_id, seq, pay_date, amount, send_invoice_date, status, note)
-                                         VALUES (:sid,:seq,:pd,:amt,:inv,'pending',:nt)"""),
-                                 {"sid": sch, "seq": r["seq"], "pd": r["pay_date"], "amt": r["amount"],
-                                  "inv": r["send_invoice_date"], "nt": r["note"] or None})
+                                           (schedule_id, crew_id, schedule_item_id, seq, pay_date, amount, housing, housing_edited,
+                                            send_invoice_date, status, note, edited, amount_edited)
+                                         VALUES (:sid,:c,:si,:seq,:pd,:amt,:h,:he,:inv,'pending',:nt,:ed,:ed)"""),
+                                 {"sid": sch, "c": own, "si": r.get("schedule_item_id"), "seq": r["seq"], "pd": r["pay_date"],
+                                  "amt": r["amount"], "h": hz or None, "he": 1 if hz else 0,
+                                  "inv": r["send_invoice_date"], "nt": r["note"] or None, "ed": 1 if multi or hz else 0})
+                if any(float(r.get("housing") or 0) for r in rows):
+                    from app.crewlines.service import sync_housing
+                    sync_housing(conn, sch)
         # the conditional offer becomes an ordinary offer for the estimate
         for o in conn.execute(text("SELECT id, status, response_note FROM work_offers WHERE conditional_plan_id = :p"),
                               {"p": p["id"]}).mappings().all():

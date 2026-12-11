@@ -24,7 +24,10 @@ from app.gsync import overrides as OV
 from app.auth import get_current_user
 from app.permissions import has_capability, PAGE_CUSTOMERS
 
-router = APIRouter(prefix="/api/payments", tags=["payments"])
+from app.crewpay.service import refresh_after_write
+
+# 12/11: every write here refreshes the crew pay snapshot (Contractor Payments)
+router = APIRouter(prefix="/api/payments", tags=["payments"], dependencies=[Depends(refresh_after_write)])
 
 
 def _require(user):
@@ -192,10 +195,18 @@ def _load_schedules(conn, entity_id):
         WHERE s.entity_id = :id
     """), {"id": entity_id}).mappings().all()
     out = {}
+    # 12/11 (crew pay lines, 0162): a line can name its own crew company; NULL =
+    # the estimate's crew. Each line carries its crew (company) for the readers.
+    cnames = None
     for sched in scheds:
-        inst = conn.execute(text("""SELECT id, seq, pay_date, amount, housing, housing_edited, send_invoice_date, status, note, edited, amount_edited
+        inst = conn.execute(text("""SELECT id, seq, pay_date, amount, housing, housing_edited, send_invoice_date, status, note, edited, amount_edited,
+                    crew_id, schedule_item_id
              FROM project_payment_installments WHERE schedule_id=:sid ORDER BY seq, id"""),
             {"sid": sched["id"]}).mappings().all()
+        if cnames is None and any(r["crew_id"] for r in inst):
+            cnames = {int(r["id"]): (int(r["parent_id"] or r["id"]), r["cname"]) for r in conn.execute(text(
+                """SELECT wc.id, wc.parent_id, COALESCE(pc.name, wc.name) AS cname FROM work_crews wc
+                   LEFT JOIN work_crews pc ON pc.id = wc.parent_id""")).mappings()}
         schedule = {
             "id": sched["id"], "estimate_qbo_id": sched["estimate_qbo_id"],
             "estimate_doc_number": sched["estimate_doc_number"],
@@ -223,6 +234,9 @@ def _load_schedules(conn, entity_id):
             "status": r["status"], "note": r["note"], "edited": bool(r["edited"]),
             "amount_edited": bool(r["amount_edited"]),
             "housing": float(r["housing"] or 0), "housing_typed": bool(r["housing_edited"]),
+            "crew_id": r["crew_id"] or sched["crew_id"], "own_crew": r["crew_id"] is not None,
+            "crew_name": ((cnames or {}).get(int(r["crew_id"])) or (None, None))[1] if r["crew_id"] else None,
+            "schedule_item_id": r["schedule_item_id"],
         } for r in inst]
         _itemize_housing(installments)
         schedule["housing_placed"] = round(sum(i["housing"] for i in installments), 2)

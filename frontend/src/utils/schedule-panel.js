@@ -35,7 +35,8 @@ import { api } from "../api.js";
 import { escapeHtml as esc } from "./html.js";
 import "./estimate-pane.js";
 import { mountAssignmentPanel } from "../pages/assignment-panel.js";
-import { openEstimateOfferModal, openCrewSplitEditor, parseDateInput, parseNumInput, dailyBasis } from "../pages/billing.js";
+import { openEstimateOfferModal, parseDateInput, parseNumInput, dailyBasis } from "../pages/billing.js";
+import { mountCrewPayStep } from "./crew-pay-step.js";
 import { mountPendingPlans } from "./pending-plans.js";
 import { entryLabel, toDraftEntry } from "./crew-editor.js";
 
@@ -200,6 +201,11 @@ button.sp-chip:hover{filter:brightness(.96);text-decoration:underline}
 .sp-m-b{background:#3b82f6;color:#fff}
 .sp-m-lb{background:#bfdbfe;color:#1e3a8a}
 .sp-m-r{background:#dc2626;color:#fff}
+.sp-m-acc{background:#3b82f6;color:#fff}
+.sp-m-no{background:#e5e7eb;color:#374151}
+.sp-sum-w .sp-sum1{grid-template-columns:150px minmax(0,1fr) 360px}
+.sp-offer{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;margin:8px 14px 12px;padding:8px 10px;border:1px solid rgba(0,0,0,.14);border-radius:10px;background:#f8fafc;font-size:12px}
+.sp-offer > b{font-size:12.5px}
 .sp-sum-k{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:rgba(0,0,0,.55)}
 .sp-sum-k i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .sp-mini{display:inline-flex;width:90px;height:8px;border-radius:4px;overflow:hidden;background:#f1f5f9;vertical-align:middle}
@@ -341,6 +347,41 @@ function popErr(el, msg) { let e = el.querySelector(".sp-pop-err"); if (!e) { e 
 function busy(btn, on) { if (btn) { btn.disabled = on; } }
 
 // ── state per mounted container ──────────────────────────────────────────────
+// 12/9 (owner): the package's date ranges as a small bar, gaps left empty, and
+// what the gaps are (a weekend between two ranges, or a real break)
+export function pkgTimelineHtml(pkg) {
+  const sp = pkg.spans || [];
+  if (!pkg.start || !sp.length) return "";
+  const t0 = dObj(sp[0].start).getTime(), t1 = dObj(sp[sp.length - 1].end).getTime() + 864e5, w = Math.max(1, t1 - t0);
+  const seg = sp.map((x) => { const a0 = dObj(x.start).getTime(), z = dObj(x.end).getTime() + 864e5; return `<i style="left:${((a0 - t0) / w) * 100}%;width:${Math.max(1.5, ((z - a0) / w) * 100)}%"></i>`; }).join("");
+  const gaps = [];
+  for (let i = 1; i < sp.length; i++) {
+    const g0 = addDays(sp[i - 1].end, 1), g1 = addDays(sp[i].start, -1);
+    let wk = true; for (let d = g0; d <= g1; d = addDays(d, 1)) { const dw = dObj(d).getDay(); if (dw !== 0 && dw !== 6) { wk = false; break; } }
+    gaps.push(`${wk ? "weekend" : "break"} ${mdy(g0).slice(0, 5)}${g1 !== g0 ? `–${mdy(g1).slice(0, 5)}` : ""}`);
+  }
+  const tip = `${sp.length} date range${sp.length === 1 ? "" : "s"}: ${sp.map((x) => `${mdy(x.start)} – ${mdy(x.end)}`).join(", ")}`;
+  return `<span class="sp-tl" title="${esc(tip)}">${seg}</span>${gaps.length ? `<span style="font-weight:500">${esc(gaps.slice(0, 2).join(", ") + (gaps.length > 2 ? ` +${gaps.length - 2} more` : ""))}</span>` : ""}`;
+}
+export function pkgDaysHtml(pkg) {
+  const q = pkg.quoted_days, pl = pkg.planned_days, miss = pkg.quoted_missing || [];
+  const tip = `Scheduled: every day inside this package's date ranges, weekends included, less its days off (overage not counted). Quoted: each accepted estimate's labor days (on the estimate, or its contract labor at $1,400 a day local / $1,600 out of town).${miss.length ? ` Not quoted: ${miss.map((d) => `#${d}`).join(", ")}.` : ""}`;
+  return ` · <span class="sp-days" title="${esc(tip)}">${pl != null ? `${pl}` : "no dates"}${q != null ? ` / ${num2(q)}` : ""} days${pl != null ? " scheduled" : ""}${q != null ? " / quoted" : " · not quoted"}${q != null && miss.length ? ` (+${miss.length} not quoted)` : ""}</span>`;
+}
+// 12/11 (owner + Ashley): the job's labor days. Quoted = every accepted estimate's
+// labor days (on the estimate, else contract labor ÷ the day rate). Scheduled =
+// the days inside the date ranges of packages that hold an accepted estimate,
+// weekends included unless marked off. Overage is shown on its own.
+export function laborDaysOf(pk) {
+  const accE = (pk?.estimates || []).filter((x) => x.accepted);
+  const qv = (x) => (x.quoted_days != null ? Number(x.quoted_days) : Number(x.labor_days) || 0);
+  const quoted = r2(accE.reduce((s, x) => s + qv(x), 0));
+  const miss = accE.filter((x) => x.quoted_days == null && !Number(x.labor_days)).map((x) => `#${x.doc_number}`);
+  const pkgs = (pk?.packages || []).filter((x) => x.counted !== false);
+  const anyPlan = pkgs.some((x) => x.planned_days != null);
+  const planned = pkgs.reduce((s, x) => s + (Number(x.planned_days) || 0), 0);
+  return { quoted, planned, anyPlan, miss, overage: Number(pk?.timeline?.overage_days) || 0 };
+}
 function uiOf(container, opts) {
   if (!container._sp) container._sp = { tab: opts.tab || "inv", view: {}, all: {}, folds: {}, x: null, xEl: null, hist: false, roll: false };
   return container._sp;
@@ -401,12 +442,9 @@ function render(container, qboId, D, parts, ui, opts) {
     // 12/9 (owner): labor days. Quoted = the estimators' labor days (crew-days) on
     // each accepted estimate's Pipeline row; planned = weekdays inside the
     // packages' date ranges, less days off (packages/service.spans_and_days).
-    const accE = (pk?.estimates || []).filter((x) => x.accepted);
-    const qd = r2(accE.reduce((s, x) => s + (Number(x.labor_days) || 0), 0));
-    const qMiss = accE.filter((x) => !Number(x.labor_days)).map((x) => `#${x.doc_number}`);
-    const anyPlan = (pk?.packages || []).some((x) => x.planned_days != null);
-    const plDays = (pk?.packages || []).reduce((s, x) => s + (Number(x.planned_days) || 0), 0);
-    const daysTip = `Quoted: the estimators' labor days (crew-days) from each accepted estimate's Pipeline row (the Quoting Metrics workbook or the app's quoting).${qMiss.length ? ` Not quoted: ${qMiss.join(", ")}.` : ""} Planned: weekdays (Mon-Fri) inside the packages' date ranges, less days off; overage days not counted.`;
+    const LD = laborDaysOf(pk);
+    const qd = LD.quoted, qMiss = LD.miss, anyPlan = LD.anyPlan, plDays = LD.planned;
+    const daysTip = `Scheduled: every day inside the date ranges of packages with an accepted estimate, weekends included unless marked off; overage days not counted. Quoted: each accepted estimate's labor days (on the estimate, or its contract labor at $1,400 a day local / $1,600 out of town). Pending estimates aren't counted.${qMiss.length ? ` Not quoted: ${qMiss.join(", ")}.` : ""}`;
     headHtml = `<div class="${slotted ? "sp-headin" : "card"}"><div class="sp-head">
       <div class="sp-title">${slotted ? "" : `<div class="sp-name">${esc(p.name || "Project")}</div>`}
         <div class="sp-sub"><span>${esc(p.customer_name || "")}</span>${pmTxt ? `<span>PM ${esc(pmTxt)}</span>` : ""}<span>${p.start_date ? `${fmtD(p.start_date)} – ${fmtD(p.end_date)}` : "No dates yet"}</span>
@@ -417,14 +455,17 @@ function render(container, qboId, D, parts, ui, opts) {
         <div class="sp-tile"><div class="l">Collected</div><div class="v">${money(est.collected)}</div>${est.open_ar ? `<div class="c">${money(est.open_ar)} open A/R</div>` : ""}</div>
         <div class="sp-tile"><div class="l">Crew left to pay</div><div class="v">${money(kpis.crew_left)}</div></div>
         <div class="sp-tile" title="Same as the Projects Dashboard: accepted estimates minus their estimated cost (QuickBooks)"><div class="l">Est. profit</div><div class="v" style="${prof != null && prof < 0 ? "color:#be123c" : ""}">${prof == null ? "—" : money(prof)}</div><div class="c">${f.est_margin_pct != null ? `${f.est_margin_pct}% margin` : "no estimate cost yet"}</div></div>
-        <div class="sp-tile" title="${esc(daysTip)}"><div class="l">Labor days</div><div class="v">${qd ? num2(qd) : "—"}<span style="font-size:11px;font-weight:600;color:rgba(0,0,0,.5)"> ${qd ? "quoted" : "not quoted"}</span></div>
-          <div class="c">${anyPlan ? `${plDays} planned work days` : "dates not set"}</div>${qd && qMiss.length ? `<div class="c">${qMiss.length} estimate${qMiss.length === 1 ? "" : "s"} not quoted</div>` : ""}</div>
+        <div class="sp-tile" title="${esc(daysTip)}"><div class="l">Labor days</div><div class="v">${anyPlan ? num2(plDays) : "—"} / ${qd ? num2(qd) : "—"}</div>
+          <div class="c">scheduled / quoted${LD.overage ? ` · +${LD.overage} overage` : ""}</div>${!anyPlan ? `<div class="c">dates not set</div>` : ""}${qd && qMiss.length ? `<div class="c">${qMiss.length} estimate${qMiss.length === 1 ? "" : "s"} not quoted</div>` : ""}</div>
       </div></div>
       ${ui.hist ? `<div data-sp-histbox style="border-top:1px solid rgba(0,0,0,.1);max-height:320px;overflow:auto"><div class="sp-hint" style="padding:10px 14px">Loading…</div></div>` : ""}</div>`;
     if (!slotted) html.push(headHtml);
   }
 
   // ── needs a look ──
+  // 12/10 (Ashley): opts.slots = { needs, offers } draws those parts in elements
+  // outside the panel (Project Setup's step sections), wired like the panel.
+  const slotHtml = {};
   const needs = [];
   if (parts.has("needs")) {
     if (!p.has_dates) needs.push({ t: "No dates yet: set the dates", tone: "warn", go: "who" });
@@ -454,28 +495,50 @@ function render(container, qboId, D, parts, ui, opts) {
     }
     if (p.drift && p.drift.length) needs.push({ t: `Schedule is out of date: ${p.drift.join("; ")}`, tone: "info", go: "refresh", btn: "↻ Refresh now" });
     if (p.appears_complete) needs.push({ t: "Looks complete: every invoice is billed and paid", tone: "good", go: "closeout", btn: "Open Project Closeout" });
-    html.push(`<div class="card"><div class="sp-needs"><span class="sp-needs-t">Needs a look</span>${needs.length
+    const needsBlock = (`<div class="card"><div class="sp-needs"><span class="sp-needs-t">Needs a look</span>${needs.length
       ? needs.map((n, i) => `<button type="button" class="sp-chip sp-${n.tone}" data-sp-go="${esc(n.go)}" data-i="${i}">${esc(n.t)}${n.btn ? ` · <u>${esc(n.btn)}</u>` : ""}</button>`).join("")
       : `<span class="sp-chip sp-good">Nothing right now</span>`}
       <span class="sp-hint" style="margin-left:auto">Each chip jumps to its row.</span></div></div>`);
+    if (opts.slots && opts.slots.needs) slotHtml.needs = needsBlock; else html.push(needsBlock);
   }
 
   // ── who and when ──
   if (parts.has("who")) html.push(whoHtml());
+  // ── crew pay & offers (12/10: Setup's Crew section) ──
+  if (parts.has("offers")) { const oh = offersHtml(); if (opts.slots && opts.slots.offers) slotHtml.offers = oh; else html.push(`<div class="card">${oh}</div>`); }
   // ── money ──
-  if (parts.has("money")) html.push(moneyHtml());
+  // 12/11 (owner + Ashley): Project Setup's Schedules steps each hold one kind
+  // (opts.slots.inv / crew / exp): no tabs, no footer; the step heads carry the meters.
+  const moneySlots = opts.slots && ["inv", "crew", "exp"].filter((k) => opts.slots[k]);
+  if (parts.has("money") && moneySlots && moneySlots.length) {
+    for (const k of moneySlots) {
+      const inner = k === "inv" ? (accepted.length ? invTab() : `<div class="sp-hint" style="padding:8px 2px">No accepted estimates yet: the invoice schedule starts when one is accepted.</div>`)
+        : k === "crew" ? crewTab() : expTab();
+      slotHtml[k] = `<div class="sp-mslot" data-sp-money data-sp-tabbody="${k}">${inner}</div>`;
+    }
+  } else if (parts.has("money")) html.push(moneyHtml());
 
   // the pending change-order plans keep their list across re-renders that only
   // fold or switch a view (they reload only after a save: D.gen moves on)
   const oldPcp = container.querySelector("[data-sp-pcp]");
   const keepPcp = oldPcp && oldPcp.dataset.gen === String(D.gen || 0) && oldPcp.childElementCount ? oldPcp : null;
   if (keepPcp) keepPcp.remove();
+  // the crew pay module keeps its state (folds, an open offer form) across redraws
+  const oldCps = [container, ...Object.values(opts.slots || {})].map((el) => (el && el.querySelector ? el.querySelector("[data-cps-host]") : null)).find((x) => x && x._cps) || null;
+  if (oldCps) oldCps.remove();
   container.innerHTML = `<div class="sp">${html.join("")}</div>`;
   const root = container.firstElementChild;
   let headRoot = null;
   if (opts.headSlot && headHtml) {
     opts.headSlot.innerHTML = `<div class="sp sp-slot">${headHtml}</div>`;
     headRoot = opts.headSlot.firstElementChild;
+  }
+  const slotRoots = [];
+  for (const [k, h] of Object.entries(slotHtml)) {
+    const el = opts.slots[k];
+    if (!el) continue;
+    el.innerHTML = `<div class="sp sp-slot">${h}</div>`;
+    slotRoots.push(el.firstElementChild);
   }
 
   // re-attach the open expander
@@ -484,6 +547,29 @@ function render(container, qboId, D, parts, ui, opts) {
     if (slot) { slot.appendChild(keepX); const tr0 = slot.closest("tr"); if (tr0) tr0.hidden = false; } else { ui.x = null; ui.xEl = null; }
   }
   if (ui.hist) loadHistory((headRoot || root).querySelector("[data-sp-histbox]"));
+  mountCps();
+  function mountCps() {
+    const host = [root, ...slotRoots].map((r) => (r ? r.querySelector("[data-cps-host]") : null)).find(Boolean);
+    if (!host) return;
+    const lodging = Object.fromEntries(accepted.map((a) => [String(a.qbo_id), Number(a.lodging_budget) || 0]));
+    const gen = String(D.gen || 0);
+    if (oldCps) {
+      host.replaceWith(oldCps);
+      Object.assign(oldCps._cpsOpts, { closed, lodging });
+      if (oldCps.dataset.gen !== gen) { oldCps.dataset.gen = gen; oldCps._cps.reload(); }
+      return;
+    }
+    host.dataset.gen = gen;
+    const o = {
+      closed, lodging,
+      // a save in the module: the panel (meters, needs) and Setup's steps follow; the
+      // module has already reloaded itself, so the redraw doesn't load it again
+      onChange: (kind) => { host.dataset.gen = String((D.gen || 0) + 1); reload(kind === "assign" ? "assign" : "money"); },
+      onSummary: (sm) => { const sj = JSON.stringify(sm); if (D.cpsSumJ === sj) return; D.cpsSum = sm; D.cpsSumJ = sj; if (opts.onRender) { try { opts.onRender(D); } catch (_) {} } },
+    };
+    host._cpsOpts = o;
+    mountCrewPayStep(host, qboId, o).then((ctl) => { host._cps = ctl; if (host._cpsJump) { ctl.jump(host._cpsJump); host._cpsJump = null; } }).catch(() => {});
+  }
   const pcp = root.querySelector("[data-sp-pcp]");
   if (pcp && keepPcp) pcp.replaceWith(keepPcp);
   else if (pcp) { pcp.dataset.gen = String(D.gen || 0); mountPendingPlans(pcp, qboId, { mode: "crew", openOffer: openEstimateOfferModal }); }
@@ -530,27 +616,8 @@ function render(container, qboId, D, parts, ui, opts) {
       </div>`}
     </div>`;
   }
-  // 12/9 (owner): the package's date ranges as a small bar, gaps left empty, and
-  // what the gaps are (a weekend between two ranges, or a real break)
-  function pkgTimeline(pkg) {
-    const sp = pkg.spans || [];
-    if (!pkg.start || !sp.length) return "";
-    const t0 = dObj(sp[0].start).getTime(), t1 = dObj(sp[sp.length - 1].end).getTime() + 864e5, w = Math.max(1, t1 - t0);
-    const seg = sp.map((x) => { const a0 = dObj(x.start).getTime(), z = dObj(x.end).getTime() + 864e5; return `<i style="left:${((a0 - t0) / w) * 100}%;width:${Math.max(1.5, ((z - a0) / w) * 100)}%"></i>`; }).join("");
-    const gaps = [];
-    for (let i = 1; i < sp.length; i++) {
-      const g0 = addDays(sp[i - 1].end, 1), g1 = addDays(sp[i].start, -1);
-      let wk = true; for (let d = g0; d <= g1; d = addDays(d, 1)) { const dw = dObj(d).getDay(); if (dw !== 0 && dw !== 6) { wk = false; break; } }
-      gaps.push(`${wk ? "weekend" : "break"} ${mdy(g0).slice(0, 5)}${g1 !== g0 ? `–${mdy(g1).slice(0, 5)}` : ""}`);
-    }
-    const tip = `${sp.length} date range${sp.length === 1 ? "" : "s"}: ${sp.map((x) => `${mdy(x.start)} – ${mdy(x.end)}`).join(", ")}`;
-    return `<span class="sp-tl" title="${esc(tip)}">${seg}</span>${gaps.length ? `<span style="font-weight:500">${esc(gaps.slice(0, 2).join(", ") + (gaps.length > 2 ? ` +${gaps.length - 2} more` : ""))}</span>` : ""}`;
-  }
-  function pkgDays(pkg) {
-    const q = pkg.quoted_days, pl = pkg.planned_days, miss = pkg.quoted_missing || [];
-    const tip = `Planned: weekdays (Mon-Fri) inside this package's date ranges, less its days off (overage not counted). Quoted: the estimators' labor days (crew-days) on the Pipeline row of each accepted estimate in this package.${miss.length ? ` Not quoted: ${miss.map((d) => `#${d}`).join(", ")}.` : ""}`;
-    return ` · <span class="sp-days" title="${esc(tip)}">${pl != null ? `${pl} planned work days` : "dates not set"} · ${q != null ? `${num2(q)} quoted crew-days` : "not quoted"}${q != null && miss.length ? ` (+${miss.length} not quoted)` : ""}</span>`;
-  }
+  function pkgTimeline(pkg) { return pkgTimelineHtml(pkg); }
+  function pkgDays(pkg) { return pkgDaysHtml(pkg); }
   function xRow(key) {
     return `<tr class="sp-x" ${ui.x === key ? "" : "hidden"}><td colspan="7"><div data-sp-xslot="${esc(key)}"></div></td></tr>`;
   }
@@ -597,6 +664,37 @@ function render(container, qboId, D, parts, ui, opts) {
       if (nm && !names.includes(nm)) names.push(nm);
     }
     return names.length ? `On site${names.length > 2 ? ` (${names.length})` : ""}: ${names.join(", ")}` : "";
+  }
+  // 12/10 (Ashley): Setup's Crew section. Per accepted estimate, by package: the
+  // crew company paid, its crew labor, the offer's status and the one Send offer
+  // button (the same window and follow-up menu as everywhere else).
+  function offersHtml() {
+    const accE = (pk?.estimates || []).filter((e) => e.accepted);
+    if (!accE.length) return `<div class="sp-hint" style="padding:8px 2px">No accepted estimates yet.</div>`;
+    const rows = [];
+    for (const pkg of (pk.packages || [])) {
+      const mine = accE.filter((e) => e.package_id === pkg.id);
+      if (!mine.length) continue;
+      rows.push(`<tr class="sp-grp"><td colspan="5"><span>${esc(pkg.name)}</span> · ${pkg.start ? `${fmtD(pkg.start)} – ${fmtD(pkg.end)}` : "No dates yet"}</td></tr>`);
+      for (const e of mine) {
+        const a = accOf(e.qbo_id) || {};
+        const o = a.offer || e.offer;
+        const lab = Number(a.labor ?? e.contract_labor) || 0;
+        const dr = a.offer_daily;
+        const labHtml = dr ? `Est. ${money(lab)}<div class="s">${esc(`${dr.days} day${Number(dr.days) === 1 ? "" : "s"} × ${money(dr.rate)}`)}, paid for days worked</div>` : `${money(lab)}${Number(a.crew_housing) ? `<div class="s">+ ${money(a.crew_housing)} housing</div>` : ""}`;
+        const split = e.crew_split;
+        const crewTxt = split ? `Split: ${split.map((x) => `${x.name} ${Math.round(x.pct)}%`).join(" · ")}` : (e.crew_name || "");
+        rows.push(`<tr data-sp-row="est:${esc(e.qbo_id)}">
+          <td><button type="button" class="sp-est" data-est-pane="${esc(e.qbo_id)}" title="See this estimate line by line">#${esc(e.doc_number)}</button> ${e.change_order ? chip("Change order", "quiet") : chip("Original", "info")}</td>
+          <td>${crewTxt ? esc(crewTxt) : `<span style="color:rgba(0,0,0,.4)">not picked yet</span>`}</td>
+          <td class="n">${labHtml}</td>
+          <td>${offerChip(o, a)}</td>
+          <td class="n">${closed ? "" : offerBtn(e.qbo_id, a, o)}</td></tr>`);
+      }
+    }
+    // (the crew company itself, and "for every estimate", is picked in the editor above it)
+    return `<div data-sp-offers><div class="sp-scroll"><table class="sp-tbl"><thead><tr><th>Estimate</th><th>Crew company (paid)</th><th class="n">Crew labor</th><th>Crew offer</th><th></th></tr></thead>
+      <tbody>${rows.join("")}</tbody></table></div></div>`;
   }
   function offerChip(o, a) {
     if (!a || !a.qbo_id) return chip("—", "quiet");
@@ -798,120 +896,11 @@ function render(container, qboId, D, parts, ui, opts) {
     </div></div>`;
   }
 
-  // ── Crew pay tab ──
-  function companyOf(crewId) {
-    const c = (b.crews || []).find((x) => String(x.id) === String(crewId));
-    if (!c) return "No crew yet";
-    if (c.is_company) return c.name;
-    const co = (b.crews || []).find((x) => String(x.id) === String(c.company_id));
-    return co ? co.name : (c.parent_name || c.name);
-  }
-  function normV(x) { return String(x || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
-  function vendorCompany(v, names) {
-    const nv = normV(v);
-    if (!nv) return null;
-    for (const n of names) { const nn = normV(n); if (nn && (nv.includes(nn) || nn.includes(nv))) return n; }
-    const fw = String(v).toLowerCase().split(/\s+/)[0];
-    for (const n of names) if (fw.length > 2 && String(n).toLowerCase().split(/\s+/)[0] === fw) return n;
-    return null;
-  }
-  // every crew payment by pay Friday × crew company, and each QuickBooks crew bill
-  // filed under its company's nearest payday (bill date vs the pay Friday or the
-  // crew-invoice date, within 3 weeks)
-  function crewActuals(M) {
-    const pays = [];
-    for (const r of M.rows) for (const c of r.cells) pays.push({ c, a: c.a, co: companyOf(c.a.crew_id) });
-    const names = [...new Set(pays.map((x) => x.co).concat(accepted.filter((a) => a.crew_id).map((a) => companyOf(a.crew_id))))];
-    const days = {};
-    for (const x of pays) { const k = `${x.c.date || ""}|${x.co}`; (days[k] || (days[k] = { date: x.c.date || "", co: x.co, pays: [], bills: [] })).pays.push(x); }
-    for (const g of Object.values(days)) g.lead = Math.max(...g.pays.map((x) => Number(x.a.crew_invoice_lead_days ?? 7)));
-    const bills = ((b.crew && b.crew.actuals) || []).map((x) => ({ ...x, co: vendorCompany(x.vendor, names) }));
-    const loose = [];
-    for (const bl of bills) {
-      let best = null, bd = 1e9;
-      if (bl.co && bl.date) {
-        for (const g of Object.values(days)) {
-          if (g.co !== bl.co || !g.date) continue;
-          const dd = Math.min(Math.abs(dObj(bl.date) - dObj(g.date)), Math.abs(dObj(bl.date) - dObj(addDays(g.date, -g.lead)))) / 864e5;
-          if (dd < bd) { bd = dd; best = g; }
-        }
-      }
-      if (best && bd <= 21) best.bills.push(bl); else loose.push({ ...bl, why: !bl.co ? "vendor isn't a crew company on this job" : "no payday within 3 weeks" });
-    }
-    return { days: Object.values(days), bills, loose };
-  }
-  function crewTab() {
-    const M = crewModel();
-    const setup = M.rows.length ? M.rows.map(crewSection).join("") : `<div class="sp-hint" style="padding:4px 14px 12px">No estimate has contract labor to pay.</div>`;
-    return `${housingRow()}
-      <div class="sp-sub-h"><b>Set up by estimate</b><span class="sp-hint">each estimate's offer, payments, housing and crew split</span></div>
-      ${setup}
-      <div class="sp-sub-h"><b>By payday</b><span class="sp-hint">every payment by pay Friday and crew company (how OPI pays), and what QuickBooks paid. QuickBooks files crew bills against the project, not an estimate.</span></div>
-      ${rollHtml(M)}`;
-  }
-  function offerInline(o, a) { return offerChip(o, a).replace(/<div class="s">([^<]*)<\/div>/, ` <span class="sp-hint">$1</span>`); }
-  function crewSection(r) {
-    const a = r.a, q = String(a.qbo_id), key = `crew:${q}`, o = a.offer;
-    const open = secOpen(key, crewRowsN() <= 3 || !!r.state || !!(o && o.status === "crew_accepted"));
-    const dr = a.offer_daily;
-    const head = secHead(key, open, `<span class="t"><button type="button" class="sp-est" data-est-pane="${esc(q)}" title="See this estimate line by line">#${esc(a.doc)}</button></span>
-      <span class="sp-hint"><b style="color:#111827">${esc(crewName(a.crew_id) || "No crew yet")}</b>${dr ? ` · ${money(dr.rate)}/day, est. ${dr.days} days` : ""}</span>
-      <span class="m">${offerInline(o, a)}${closed ? "" : offerBtn(q, a, o)}<span class="sp-hint"><b style="color:#111827">${money(r.total)}</b> · ${r.cells.length} payment${r.cells.length === 1 ? "" : "s"}</span>${r.check || ""}</span>`,
-      open ? "Fold this estimate's crew pay away" : "Open this estimate's crew payments");
-    if (!open) return `<div class="sp-es">${head}</div>`;
-    return `<div class="sp-es open">${head}<div class="sp-es-b">
-      <div class="sp-acts">${r.sub}${r.add ? ` · ${r.add}` : ""}</div>
-      ${estList("crew", [r], key)}
-    </div></div>`;
-  }
-  function rollHtml(M) {
-    const A = crewActuals(M);
-    if (!A.days.length && !A.bills.length) return `<div class="sp-hint" style="padding:4px 14px 12px">No crew payments scheduled yet.</div>`;
-    const dates = [...new Set(A.days.map((g) => g.date))].sort((x, y) => (x || "9999").localeCompare(y || "9999"));
-    const today = todayIso(), next = dates.find((d) => d && d >= today);
-    const showAll = !!ui.all.roll;
-    const out = [];
-    for (const d of dates) {
-      const gs = A.days.filter((g) => g.date === d).sort((x, y) => x.co.localeCompare(y.co));
-      const st = r2(gs.reduce((s, g) => s + g.pays.reduce((x, p) => x + p.c.amount, 0), 0));
-      const pd = r2(gs.reduce((s, g) => s + g.bills.reduce((x, y) => x + (Number(y.amount) || 0), 0), 0));
-      const lead = Math.max(...gs.map((g) => g.lead || 7));
-      out.push(`<tr class="sp-day${d === next ? " next" : ""}"><td colspan="3">${d ? fmtD(d) : "No pay date yet"}${d === next ? ` <span class="sp-hint" style="color:#047857">next payday</span>` : ""}
-        <span class="sp-hint" style="font-weight:600"> · ${gs.reduce((s, g) => s + g.pays.length, 0)} payment${gs.reduce((s, g) => s + g.pays.length, 0) === 1 ? "" : "s"}${d ? ` · crew invoices by ${fmtD(addDays(d, -lead))}` : ""}</span></td>
-        <td class="n">${money(st)}</td><td class="n">${pd ? money(pd) : ""}</td><td></td></tr>`);
-      for (const g of gs) {
-        const s1 = r2(g.pays.reduce((x, p) => x + p.c.amount, 0)), p1 = r2(g.bills.reduce((x, y) => x + (Number(y.amount) || 0), 0));
-        const hz = r2(g.pays.reduce((x, p) => x + (p.c.housing || 0), 0));
-        const stt = p1 > 0.5 && p1 >= s1 - 0.5 ? chip(p1 > s1 + 0.5 ? `paid · ${money(p1 - s1)} more` : "paid", p1 > s1 + 0.5 ? "warn" : "good")
-          : p1 > 0.5 ? chip(`${money(s1 - p1)} not paid yet`, "warn")
-          : g.pays.every((p) => p.c.paid) ? chip("paid", "good")
-          : d && d < today ? chip("no bill in QuickBooks", "bad") : chip("planned", "info");
-        out.push(`<tr data-sp-row="pay:${esc(d)}:${esc(g.co)}"><td style="font-weight:700">${esc(g.co)}</td>
-          <td><div class="sp-rl">${g.pays.map((x) => `<span class="sp-rl1"><button type="button" class="sp-est" data-est-pane="${esc(x.a.qbo_id)}">#${esc(x.a.doc)}</button>${cellHtml({ ...x.c, sub: "" })}</span>`).join("")}</div></td>
-          <td class="n">${hz ? `<span class="s">incl. ${money(hz)} housing</span>` : ""}</td>
-          <td class="n" style="font-weight:800">${money(s1)}</td>
-          <td class="n">${g.bills.length ? g.bills.map((y) => `<div title="${esc(`${y.vendor || ""}${y.doc ? ` · bill #${y.doc}` : ""}`)}">${money(y.amount)} <span class="s">${fmtD(y.date)}</span></div>`).join("") : `<span class="sp-hint">–</span>`}</td>
-          <td>${stt}</td></tr>`);
-      }
-    }
-    const tot = r2(A.days.reduce((s, g) => s + g.pays.reduce((x, p) => x + p.c.amount, 0), 0));
-    const paidAll = r2(A.bills.reduce((s, y) => s + (Number(y.amount) || 0), 0));
-    // paid vs scheduled per crew company (every bill from that company's vendor)
-    const cos = [...new Set(A.days.map((g) => g.co).concat(A.bills.filter((y) => y.co).map((y) => y.co)))].sort();
-    const burn = cos.map((co) => {
-      const s = r2(A.days.filter((g) => g.co === co).reduce((x, g) => x + g.pays.reduce((y, p) => y + p.c.amount, 0), 0));
-      const p = r2(A.bills.filter((y) => y.co === co).reduce((x, y) => x + (Number(y.amount) || 0), 0));
-      return `<div class="sp-sum1"><span class="sl">${esc(co)}</span><div class="sp-meter">${s || p ? `<span class="sp-m-g" style="width:${(Math.min(p, s) / Math.max(p, s, 1)) * 100}%">${Math.min(p, s) / Math.max(p, s, 1) > 0.18 ? `${money(Math.min(p, s))} paid` : ""}</span><span class="sp-m-lb" style="width:${(Math.max(0, s - p) / Math.max(p, s, 1)) * 100}%">${Math.max(0, s - p) / Math.max(p, s, 1) > 0.18 ? `${money(s - p)} left` : ""}</span><span class="sp-m-r" style="width:${(Math.max(0, p - s) / Math.max(p, s, 1)) * 100}%"></span>` : ""}</div><span class="sr"><b>${money(p)}</b> paid of ${money(s)} scheduled${p > s + 0.5 ? ` <span style="color:#be123c;font-weight:700">${money(p - s)} over</span>` : ""}</span></div>`;
-    }).join("");
-    const loose = A.loose.length ? `<div class="sp-sub-h" style="padding-top:4px"><b>Crew bills not matched to a payday</b><span class="sp-hint">${A.loose.length} bill${A.loose.length === 1 ? "" : "s"} · ${money(A.loose.reduce((s, y) => s + (Number(y.amount) || 0), 0))}: counted in "paid" above, check where they belong</span></div>
-      <div class="sp-scroll"><table class="sp-tbl"><thead><tr><th>Date</th><th>Vendor</th><th>Bill</th><th class="n">Amount</th><th>Why</th></tr></thead><tbody>${A.loose.map((y) => `<tr><td>${fmtD(y.date)}</td><td>${esc(y.vendor || "—")}</td><td>${y.doc ? `#${esc(y.doc)}` : "—"}</td><td class="n">${money(y.amount)}</td><td class="sp-hint">${esc(y.why)}</td></tr>`).join("")}</tbody></table></div>` : "";
-    return `${A.days.length ? `<div class="sp-win" data-sp-rollwin style="max-height:${showAll ? "none" : "460px"}"><table class="sp-tbl"><thead><tr><th>Pay Friday · crew company</th><th>Estimates (click an amount to change it)</th><th class="n"></th><th class="n">Scheduled</th><th class="n">Paid in QuickBooks</th><th>Status</th></tr></thead>
-        <tbody>${out.join("")}</tbody></table></div>
-      <table class="sp-tbl"><tbody><tr class="sp-tot"><td>Crew pay · ${dates.length} payday${dates.length === 1 ? "" : "s"}</td><td class="n">${money(tot)} scheduled</td><td class="n" style="width:34%">${money(paidAll)} paid in QuickBooks</td></tr></tbody></table>
-      ${dates.length > 5 ? `<div class="sp-bar" style="border-top:0;padding-top:6px"><button type="button" class="sp-btn" data-sp-all="roll">${showAll ? "Shrink the window" : `Show all ${dates.length} paydays`}</button></div>` : ""}` : ""}
-      ${burn ? `<div class="sp-sum" style="border-top:1px solid rgba(0,0,0,.1);padding-top:10px"><div class="sp-hint" style="font-weight:700;color:#334155">Paid vs scheduled, by crew company</div>${burn}</div>` : ""}
-      ${loose}`;
-  }
+  // 12/11 (owner + Ashley): Crew pay is its own module on the per-crew pay lines
+  // (utils/crew-pay-step.js, /api/crew-lines): by crew company, housing, each
+  // estimate's lines and per-crew offers, the QuickBooks crew bills. Mounted
+  // after the draw (mountCps) and kept alive across redraws.
+  function crewTab() { return `<div data-cps-host></div>`; }
 
   // ── Expenses tab ──
   function expTab() {
@@ -955,16 +944,16 @@ function render(container, qboId, D, parts, ui, opts) {
     const multi = rows.length > 1 || rows.some((r) => r.eq);
     const st = (x) => (x.paid ? chip("paid", "good") : x.hand ? chip("changed by hand", "warn") : chip("planned", "info"));
     const many = cells.length > 8, allKey = `${key}:plan`, showAll = !!ui.all[allKey];
-    const plan = cells.length ? `<div class="sp-win" style="max-height:${showAll || !many ? "none" : "260px"}"><table class="sp-tbl"><thead><tr><th>Date</th>${multi ? "<th>For</th>" : ""}<th class="n">Amount</th><th>Expected paid</th><th>Basis</th><th>Status</th></tr></thead><tbody>
-        ${cells.map(({ r, c: x }) => `<tr><td>${fmtD(x.date)}</td>${multi ? `<td>${r.eq ? `<button type="button" class="sp-est" data-est-pane="${esc(r.eq)}">#${esc((r.label.match(/#([^<]+)<\/button>/) || [])[1] || "")}</button>` : "Whole job"}</td>` : ""}<td class="n">${cellHtml({ ...x, sub: "" })}</td><td>${fmtD(x.w.expected_paid_date)}</td><td>${esc(x.sub || "")}</td><td>${st(x)}</td></tr>`).join("")}
-        <tr class="sp-tot"><td${multi ? ' colspan="2"' : ""}>${cells.length} row${cells.length === 1 ? "" : "s"} planned</td><td class="n">${money(planned)}</td><td colspan="3"></td></tr>
+    const plan = cells.length ? `<div class="sp-win" style="max-height:${showAll || !many ? "none" : "260px"}"><table class="sp-tbl"><thead><tr><th>Date</th>${multi ? "<th>For</th>" : ""}<th class="n">Amount</th><th>Expected paid</th><th>Basis</th><th>Status</th><th></th></tr></thead><tbody>
+        ${cells.map(({ r, c: x }) => `<tr data-sp-row="expinst:${x.id}"><td>${ieDate("exp", x.id, "week_of", x.date)}</td>${multi ? `<td>${r.eq ? `<button type="button" class="sp-est" data-est-pane="${esc(r.eq)}">#${esc((r.label.match(/#([^<]+)<\/button>/) || [])[1] || "")}</button>` : "Whole job"}</td>` : ""}<td class="n"><input class="sp-ie n" data-ie="amount" data-k="exp" data-id="${x.id}" data-num inputmode="decimal" value="${num2(x.amount)}" ${closed || x.paid ? "disabled" : ""}></td><td>${ieDate("exp", x.id, "expected_paid_date", x.w.expected_paid_date)}</td><td>${esc(x.sub || "")}</td><td>${st(x)}</td><td class="n">${closed || x.paid ? "" : `<button type="button" class="sp-delb" data-sp-delexp="${x.id}" title="Remove this row">✕</button>`}</td></tr>`).join("")}
+        <tr class="sp-tot"><td${multi ? ' colspan="2"' : ""}>${cells.length} row${cells.length === 1 ? "" : "s"} planned</td><td class="n">${money(planned)}</td><td colspan="4"></td></tr>
       </tbody></table></div>${many ? `<div class="sp-bar" style="border-top:0;padding:6px 10px"><button type="button" class="sp-btn" data-sp-all="${esc(allKey)}">${showAll ? "Shrink the window" : `Show all ${cells.length}`}</button></div>` : ""}`
       : `<div class="sp-hint" style="padding:6px 14px">No rows planned.</div>`;
     const adds = rows.map((r) => (r.add ? `<span>${multi ? `${r.eq ? `#${esc((r.label.match(/#([^<]+)<\/button>/) || [])[1] || "")}` : "Whole job"}: ` : ""}${r.add}</span>` : "")).filter(Boolean).join(" · ");
     return `<div class="sp-es open">${head}<div class="sp-es-b">
       ${adds ? `<div class="sp-acts">${adds}</div>` : ""}
       <div class="sp-blk"><div class="sp-blk-h"><b>Planned</b><span class="sp-hint">${planned ? `${money(planned)} in ${cells.length} row${cells.length === 1 ? "" : "s"}` : "nothing planned"}</span></div>${plan}</div>
-      <div class="sp-blk"><div class="sp-blk-h"><b>Actual</b><span class="sp-hint">${money(c.actual)} in QuickBooks${recSum ? ` + ${money(recSum)} receipts not in QuickBooks yet` : ""}</span></div>${expActTable(acts, `expa:${c.category}`)}</div>
+      <details class="sp-acts-d" style="margin-top:10px" data-sp-dfold="expact:${esc(c.category)}"${ui.folds[`expact:${c.category}`] ? " open" : ""}><summary><span class="car">▸</span>Actual: ${money(c.actual)} in QuickBooks${recSum ? ` + ${money(recSum)} receipts` : ""} <span style="color:rgba(0,0,0,.35)">(${acts.length})</span></summary>${expActTable(acts, `expa:${c.category}`)}</details>
     </div></div>`;
   }
 
@@ -988,60 +977,6 @@ function render(container, qboId, D, parts, ui, opts) {
         add: "" });
     }
     return { dates: [...dates].sort(), rows, unit: "Estimate", totalLabel: "Invoices total" };
-  }
-  // Crew pay: rows = estimate · crew, cells = payments on their pay Friday
-  function crewModel() {
-    const rows = [], dates = new Set();
-    for (const a of accepted.filter((x) => (Number(x.labor) || 0) > 0 || (x.crew_installments || []).length)) {
-      const cells = (a.crew_installments || []).map((i) => {
-        const d = isoOf(i.pay_date); if (d) dates.add(d);
-        const hz = Number(i.housing) || 0;
-        return { id: i.id, kind: "installment", date: d, amount: Number(i.amount) || 0, housing: hz, paid: i.status === "paid", hand: !!(i.amount_edited || i.edited),
-          sub: [i.note, hz ? `incl. ${money(hz)} housing` : "", a.offer_daily ? dailyBasis(i.amount, hz, a.offer_daily.rate) : ""].filter(Boolean).join(" · "), i, a };
-      });
-      const tot = r2(cells.reduce((s, c) => s + c.amount, 0));
-      const tgt = (Number(a.labor) || 0) + (Number(a.crew_housing_placed) || 0);
-      const off = r2(tot - tgt);
-      const kept = a.crew_sum_ok_total != null && Math.abs(Number(a.crew_sum_ok_total) - tot) < 0.5;
-      let check, state = "";
-      if (a.crew_covered_by && tot < 0.5) check = chip(`Covered by #${a.crew_covered_by.doc || "?"}`, "info");
-      else if (!cells.length) check = state = chip("Not scheduled", "warn");
-      else if (Math.abs(off) <= 1) check = chip(Number(a.crew_housing_placed) ? "Matches labor + housing" : "Matches labor", "good");
-      else if (kept) check = chip(`${off > 0 ? "Over" : "Short"} ${money(Math.abs(off))}, kept`, "quiet") + (closed ? "" : ` <button type="button" class="sp-link" style="font-size:11px" data-sp-post="/payments/schedule/${a.crew_schedule_id}/rebalance">Re-balance</button>`);
-      else check = (state = chip(`${off > 0 ? "Over" : "Short"} ${money(Math.abs(off))}`, "bad")) + (closed ? "" : ` <button type="button" class="sp-link" style="font-size:11px" data-sp-post="/payments/schedule/${a.crew_schedule_id}/rebalance">Re-balance</button> <button type="button" class="sp-link" style="font-size:11px" data-sp-post="/payments/schedule/${a.crew_schedule_id}/keep-total">Keep it</button>`);
-      if (!closed && a.crew_schedule_id && a.crew_dates_confirmed === false && cells.length) check += ` <button type="button" class="sp-link" style="font-size:11px" data-sp-post="/payments/schedule/${a.crew_schedule_id}/confirm-dates" title="The first payment is the second payday after the PO, then every other Friday">Dates are right</button>`;
-      const lead = Number(a.crew_invoice_lead_days ?? 7);
-      const dr = a.offer_daily;
-      rows.push({ key: `crew:${a.qbo_id}`, a, cells, total: tot, check, state,
-        label: `<button type="button" class="sp-est" data-est-pane="${esc(a.qbo_id)}">#${esc(a.doc)}</button> ${esc(crewName(a.crew_id) || "no crew yet")}`,
-        sub: `${dr ? `daily rate ${money(dr.rate)}/day, est. ${dr.days} days · ` : ""}crew invoice ${lead} days before`,
-        add: closed ? "" : [
-          a.crew_schedule_id ? `<button type="button" class="sp-link" style="font-size:11.5px" data-sp-add="installment" data-sid="${a.crew_schedule_id}">+ payment</button>` : "",
-          !cells.length && !a.crew_covered_by ? `<button type="button" class="sp-link" style="font-size:11.5px" data-sp-post="/billing/project/${encodeURIComponent(qboId)}/estimate/${encodeURIComponent(a.qbo_id)}/crew-schedule/build" ${a.est_start ? "" : "disabled title=\"Set this estimate's package dates first\""}>Build from dates</button>` : "",
-          cells.some((c) => !c.paid) && a.crew_schedule_id ? `<button type="button" class="sp-link" style="font-size:11.5px;color:rgba(0,0,0,.5)" data-sp-clear="${a.crew_schedule_id}" data-n="${cells.filter((c) => !c.paid).length}">Clear open payments</button>` : "",
-          a.crew_id ? `<button type="button" class="sp-link" style="font-size:11.5px" data-sp-split="${esc(a.qbo_id)}">Split across crews…</button>` : "",
-        ].filter(Boolean).join(" · ") });
-    }
-    return { dates: [...dates].sort(), rows, unit: "Estimate · crew", totalLabel: "Crew pay total", housingCol: true };
-  }
-  // 12/9 (owner): who pays for housing, one compact row with a toggle per estimate
-  // (it repeated under every estimate). "Crew pay" again opens the amount.
-  function housingRow() {
-    const xs = accepted.filter((a) => a.crew_schedule_id && ((Number(a.crew_housing) || 0) > 0 || (Number(a.lodging_budget) || 0) >= 0.5));
-    if (!xs.length) return "";
-    // many estimates, all on OPI: one line, the toggles a click away
-    if (xs.length > 3 && xs.every((a) => !(Number(a.crew_housing) || 0)) && !ui.hzOpen) {
-      return `<div class="sp-hzrow" data-sp-row="hz"><b>Housing</b><span class="sp-hint">OPI books the hotel for all ${xs.length} estimates (the Lodging plan pays the bills).</span>
-        ${closed ? "" : `<button type="button" class="sp-link" data-sp-hzopen>Change per estimate…</button>`}</div>`;
-    }
-    return `<div class="sp-hzrow" data-sp-row="hz"><b>Housing</b><span class="sp-hint">who pays the hotel:</span>
-      ${xs.map((a) => {
-        const hz = Number(a.crew_housing) || 0, lb = Number(a.lodging_budget) || 0, placed = Number(a.crew_housing_placed) || 0, left = r2(hz - placed);
-        const state = !hz || Math.abs(left) <= 0.5 ? "" : left > 0 ? chip(`${money(left)} to place`, "warn") : chip(`over ${money(-left)}`, "bad");
-        const tip = hz ? `${money(hz)} of the ${money(lb)} lodging budget goes to the crew with its payments; ${money(placed)} placed so far. Click "In crew pay" to change the amount.` : `Lodging budget ${money(lb)}: the Lodging plan pays the hotel bills.`;
-        return `<span class="sp-hz1" data-sp-row="hz:${esc(a.qbo_id)}" title="${esc(tip)}"><b>#${esc(a.doc)}</b><span class="sp-seg sm"><button type="button" aria-selected="${!hz}" data-sp-hz="${a.crew_schedule_id}" data-v="opi" ${closed ? "disabled" : ""}>OPI books it</button><button type="button" aria-selected="${!!hz}" data-sp-hz="${a.crew_schedule_id}" data-v="crew" data-lb="${lb}" data-hz="${hz}" ${closed ? "disabled" : ""}>${hz ? `In crew pay · ${money(hz)}` : "In crew pay"}</button></span>${state}</span>`;
-      }).join("")}
-    </div>`;
   }
   // Expenses: rows = expense type (per estimate when planned per estimate), cells = month-end rows
   function expModel() {
@@ -1129,7 +1064,7 @@ function render(container, qboId, D, parts, ui, opts) {
   }
 
   // ── after a save ──
-  async function reload(kind = "money", fromEditor = false) {
+  async function reload(kind = "money", fromEditor = false, quiet = false) {
     closePop();
     try {
       const pkUrl = `/packages/${encodeURIComponent(qboId)}`, bnUrl = D.iid ? `/assignment/bundle?qbo_customer_id=${encodeURIComponent(D.iid)}` : null;
@@ -1147,11 +1082,13 @@ function render(container, qboId, D, parts, ui, opts) {
       requestAnimationFrame(() => { container.style.minHeight = ""; });
     } catch (_) {}
     window.dispatchEvent(new CustomEvent("opi:billing-changed", { detail: { entityId: qboId } }));
-    if (opts.onChange) opts.onChange(kind);
+    if (opts.onChange && !quiet) opts.onChange(kind);
   }
+  let lastRoot = null;   // a note shows where the click was (a slotted part or the panel)
   function note(msg) {
-    let n = root.querySelector(".sp-note");
-    if (!n) { n = document.createElement("div"); n.className = "sp-note"; root.prepend(n); }
+    const R = lastRoot && lastRoot.isConnected ? lastRoot : root;
+    let n = R.querySelector(".sp-note");
+    if (!n) { n = document.createElement("div"); n.className = "sp-note"; R.prepend(n); }
     n.textContent = msg; clearTimeout(n._t); n._t = setTimeout(() => n.remove(), 8000);
   }
   async function call(url, method = "POST", body = {}) {
@@ -1409,26 +1346,10 @@ function render(container, qboId, D, parts, ui, opts) {
     });
   }
 
-  // ── housing choice ──
-  function openHousing(anchor, sid, lb, hz) {
-    const el = openPop(anchor, {
-      title: "Who pays for housing?",
-      body: `<label><span><input type="radio" name="who" value="opi" ${hz ? "" : "checked"}> OPI books it (the Lodging plan pays the hotel bills)</span></label>
-        <label><span><input type="radio" name="who" value="crew" ${hz ? "checked" : ""}> Included in the crew's payments</span></label>
-        ${moneyField("amt", `Amount (of the ${money(lb)} lodging budget)`, hz || lb)}
-        <div class="sp-hint">Included: the Lodging plan drops by this amount and each payment shows its housing; the next payment nobody typed takes the rest. The offer itemizes Labor / Housing / Total.</div>`,
-      foot: `<button type="button" class="sp-btn sp-go" data-pop-save>Save</button>`,
-    });
-    el.querySelector("[data-pop-save]").addEventListener("click", async () => {
-      const crew = el.querySelector('input[value="crew"]').checked;
-      let amount = null;
-      if (crew) { try { amount = parseNumInput(el.querySelector('[name="amt"]').value); } catch (e) { popErr(el, e.message); return; } if (!(amount > 0)) { popErr(el, "Type the housing amount"); return; } }
-      if (await call(`/payments/schedule/${sid}/housing`, "PUT", { amount })) reload();
-    });
-  }
 
   // ── events ──
   const onClick = async (e) => {
+    lastRoot = e.currentTarget || root;
     const t = e.target;
     // ── the invoice rows (edited in place) ──
     const pick = t.closest("[data-ie-pick]");
@@ -1451,13 +1372,17 @@ function render(container, qboId, D, parts, ui, opts) {
       if (dms.dataset.armed !== "1") { dms.dataset.armed = "1"; dms.classList.add("armed"); dms.textContent = "Remove? click again"; setTimeout(() => { if (dms.isConnected) { dms.dataset.armed = ""; dms.classList.remove("armed"); dms.textContent = "✕"; } }, 4000); return; }
       if (await call(`/invoices/milestone/${dms.dataset.spDelms}`, "DELETE")) reload(); return;
     }
+    const dex = t.closest("[data-sp-delexp]");
+    if (dex) {
+      if (dex.dataset.armed !== "1") { dex.dataset.armed = "1"; dex.classList.add("armed"); dex.textContent = "Remove? click again"; setTimeout(() => { if (dex.isConnected) { dex.dataset.armed = ""; dex.classList.remove("armed"); dex.textContent = "✕"; } }, 4000); return; }
+      if (await call(`/expenses/expense-installment/${dex.dataset.spDelexp}`, "DELETE")) reload(); return;
+    }
     const x = t.closest("[data-sp-x]");
     if (x) { toggleX(x.dataset.spX); return; }
     const cell = t.closest("[data-sp-cell]");
     if (cell) { const [k, id] = cell.dataset.spCell.split(":"); openCell(cell, k, id); return; }
     const tb = t.closest("[data-sp-tab]");
     if (tb) { ui.tab = tb.dataset.spTab; render(container, qboId, D, parts, ui, opts); return; }
-    if (t.closest("[data-sp-hzopen]")) { ui.hzOpen = true; render(container, qboId, D, parts, ui, opts); return; }
     const sa = t.closest("[data-sp-secall]");
     if (sa) {
       const on = sa.dataset.spSecall === "1";
@@ -1481,11 +1406,6 @@ function render(container, qboId, D, parts, ui, opts) {
     if (of) { openOfferMenu(of, of.dataset.spOffer); return; }
     const sn = t.closest("[data-sp-send]");
     if (sn) { const a = accOf(sn.dataset.spSend); if (a) { closePop(); openOffer(a, true); } return; }
-    const hzb = t.closest("[data-sp-hz]");
-    if (hzb) {
-      if (hzb.dataset.v === "opi") { if (Number(hzb.parentElement.querySelector('[data-v="crew"]')?.dataset.hz) && await call(`/payments/schedule/${hzb.dataset.spHz}/housing`, "PUT", { amount: null })) reload(); return; }
-      openHousing(hzb, hzb.dataset.spHz, Number(hzb.dataset.lb) || 0, Number(hzb.dataset.hz) || 0); return;
-    }
     const ad = t.closest("[data-sp-add]");
     if (ad) {
       const url = ad.dataset.spAdd === "milestone" ? `/invoices/schedule/${ad.dataset.sid}/milestone` : `/payments/schedule/${ad.dataset.sid}/installment`;
@@ -1498,21 +1418,14 @@ function render(container, qboId, D, parts, ui, opts) {
       if (cl.dataset.armed !== "1") { cl.dataset.armed = "1"; cl.textContent = `Remove ${cl.dataset.n} open payment${cl.dataset.n === "1" ? "" : "s"}? Click again`; cl.style.color = "#be123c"; return; }
       if (await call(`/payments/schedule/${cl.dataset.spClear}/clear`)) reload(); return;
     }
-    const sp = t.closest("[data-sp-split]");
-    if (sp) {
-      const pe = pkEst(sp.dataset.spSplit);
-      const crews = companies.map((c) => ({ id: c.id, name: c.name, label: c.name, is_company: true }));
-      openCrewSplitEditor(qboId, sp.dataset.spSplit, crews, pe?.crew_split || (pe?.crew_company_id ? [{ company_crew_id: pe.crew_company_id, pct: 100 }] : null), () => reload("assign"));
-      return;
-    }
     const ml = t.closest("[data-sp-mail]");
     if (ml) { const a = accOf(ml.dataset.spMail); if (a) openOffer(a, canSendOf(a)); return; }
     if (t.closest("[data-sp-pmall-go]")) {
-      const v = root.querySelector("[data-sp-pmall]").value; if (!v) { note("Pick a PM first."); return; }
+      const v = (e.currentTarget || root).querySelector("[data-sp-pmall]").value; if (!v) { note("Pick a PM first."); return; }
       if (await call(`/packages/${encodeURIComponent(qboId)}/pm`, "POST", { pm_id: Number(v), estimates: null })) reload("assign"); return;
     }
     if (t.closest("[data-sp-crewall-go]")) {
-      const v = root.querySelector("[data-sp-crewall]").value; if (!v) { note("Pick a crew company first."); return; }
+      const v = (e.currentTarget || root).querySelector("[data-sp-crewall]").value; if (!v) { note("Pick a crew company first."); return; }
       try { const r = await api(`/packages/${encodeURIComponent(qboId)}/crew`, { method: "POST", body: JSON.stringify({ crew_id: Number(v) }) }); if (r && r.skipped && r.skipped.length) note(`Skipped (no dates yet): ${r.skipped.map((s) => `#${s}`).join(", ")}`); reload("assign"); }
       catch (er) { note(`Couldn't save: ${er?.message || er}`); }
       return;
@@ -1520,10 +1433,12 @@ function render(container, qboId, D, parts, ui, opts) {
     const go = t.closest("[data-sp-go]");
     if (go) { jump(go.dataset.spGo, go); }
   };
-  root.addEventListener("click", onClick);
-  if (headRoot) headRoot.addEventListener("click", onClick);
+  // 12/11: the slotted parts (Project Setup's steps) get every handler the panel has
+  const allRoots = [root, headRoot, ...slotRoots].filter(Boolean);
+  const onAll = (ev, fn, cap) => allRoots.forEach((r) => r.addEventListener(ev, fn, cap));
+  onAll("click", onClick);
   // invoice rows: % and $ follow each other as you type; a field saves when you leave it
-  root.addEventListener("input", (e) => {
+  onAll("input", (e) => {
     const el = e.target.closest('[data-k="ms"][data-ie="pct"],[data-k="ms"][data-ie="amount"]');
     if (!el) return;
     const row = el.closest("[data-sp-ms]"), ev = Number(row?.dataset.estval) || 0;
@@ -1532,9 +1447,10 @@ function render(container, qboId, D, parts, ui, opts) {
     if (!other || v == null || !ev) return;
     other.value = el.dataset.ie === "pct" ? num2(Math.round(ev * v) / 100) : Math.round((v / ev) * 1000) / 10;
   });
-  root.addEventListener("change", async (e) => {
+  onAll("change", async (e) => {
     const el = e.target.closest("[data-ie]");
     if (!el) return;
+    lastRoot = e.currentTarget || root;
     const k = el.dataset.k, id = el.dataset.id, field = el.dataset.ie;
     let val = el.value;
     try {
@@ -1543,7 +1459,19 @@ function render(container, qboId, D, parts, ui, opts) {
     } catch (er) { note(er.message); return; }
     let url, body;
     if (k === "qbo") { url = `/invoices/qbo-invoice/${encodeURIComponent(id)}/expected`; body = { [field]: val }; }
-    else {
+    else if (k === "inst") {
+      // 12/11 (owner + Ashley): crew payments edited in place. Pay = labor + housing.
+      const x = findCell("installment", id);
+      if (!x) return;
+      const i = x.i, hz = Number(i.housing) || 0, lab = r2((Number(i.amount) || 0) - hz);
+      url = `/payments/installment/${id}`;
+      if (field === "labor") body = { amount: r2((val || 0) + hz) };
+      else if (field === "housing") body = { housing: val || null, amount: r2(lab + (val || 0)) };
+      else body = { [field]: field === "note" ? String(val || "") : val };
+    } else if (k === "exp") {
+      url = `/expenses/expense-installment/${id}`;
+      body = { [field]: field === "amount" ? r2(val || 0) : (val || "") };
+    } else {
       url = `/invoices/milestone/${id}`; body = { [field]: val, via: "schedule_panel" };
       const ev = Number(el.closest("[data-sp-ms]")?.dataset.estval) || 0;
       if ((field === "pct" || field === "amount") && val != null && ev > 0) {
@@ -1555,10 +1483,10 @@ function render(container, qboId, D, parts, ui, opts) {
     if (await call(url, "PATCH", body)) reload(); else el.disabled = false;
   });
   // the QuickBooks invoices list stays open (or shut) across re-draws
-  root.addEventListener("toggle", (e) => { const d = e.target; if (d && d.dataset && d.dataset.spQbfold) ui.folds[`qb:${d.dataset.spQbfold}`] = d.open; }, true);
+  onAll("toggle", (e) => { const d = e.target; if (d && d.dataset && d.dataset.spQbfold) ui.folds[`qb:${d.dataset.spQbfold}`] = d.open; if (d && d.dataset && d.dataset.spDfold) ui.folds[d.dataset.spDfold] = d.open; }, true);
   container._spJump = (go) => jump(go);
-  container._spReload = (kind) => reload(kind);   // a save made outside the panel (Setup's Job details drawer)
-  root.addEventListener("keydown", (e) => {
+  container._spReload = (kind) => reload(kind, false, true);   // quiet: the caller already knows   // a save made outside the panel (Setup's Job details drawer)
+  onAll("keydown", (e) => {
     if (e.key === "Enter" && e.target.matches(".sp-ie")) { e.preventDefault(); e.target.blur(); return; }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-sp-cell],[data-sp-x].sp-click,[data-sp-pm],.sp-es-h[data-sp-fold]")) { e.preventDefault(); e.target.click(); }
   });
@@ -1567,6 +1495,10 @@ function render(container, qboId, D, parts, ui, opts) {
     if (go === "refresh") { btn.disabled = true; try { await api(`/billing/project/${encodeURIComponent(qboId)}/regenerate`, { method: "POST" }); reload(); } catch (er) { btn.disabled = false; note(`Couldn't refresh: ${er?.message || er}`); } return; }
     if (go === "closeout") { location.hash = "#/closeout"; return; }
     const [k, id] = go.split(/:(.*)/s);
+    if (opts.onJump && !parts.has("who") && (k === "who" || k === "dates" || k === "pending" || k === "est")) { opts.onJump(go); return; }
+    // Setup's Schedules steps hold the money: open the step first
+    const slotted = moneySlots && moneySlots.length;
+    if (slotted && opts.onJump && (k === "tab" || k === "inv" || k === "crew" || k === "exp")) { opts.onJump(go); if (k === "tab") return; }
     if (k === "tab") {
       if (parts.has("money") && !ui.only && ui.tab !== id) { ui.tab = id; render(container, qboId, D, parts, ui, opts); }
       const m = container.querySelector("[data-sp-money]");
@@ -1574,7 +1506,13 @@ function render(container, qboId, D, parts, ui, opts) {
       return;
     }
     if (k === "dates") { const key = `dates:${id === "first" ? (D.pk?.packages?.[0]?.id ?? "first") : id}`; if (ui.x !== key) toggleX(key); flash(`[data-sp-xslot="${key}"]`); return; }
-    if (k === "inv" || k === "crew" || k === "exp") {
+    if (k === "crew") {
+      if (parts.has("money") && !ui.only && curTab() !== "crew") { ui.tab = "crew"; render(container, qboId, D, parts, ui, opts); }
+      const h = container.querySelector("[data-cps-host]") || document.querySelector("[data-cps-host]");
+      if (h && h._cps) h._cps.jump(id); else if (h) h._cpsJump = id;
+      return;
+    }
+    if (k === "inv" || k === "exp") {
       // open that tab and the estimate's (or expense type's) section so its row is there
       if (parts.has("money") && (curTab() !== k || !ui.folds[`${k}:${id}`])) { if (!ui.only) ui.tab = k; ui.folds[`${k}:${id}`] = true; render(container, qboId, D, parts, ui, opts); }
       flash(`[data-sp-row="${k}:${id}"]`);
@@ -1595,6 +1533,8 @@ function render(container, qboId, D, parts, ui, opts) {
   // a job without packages: the assignment editor itself
   const legacy = root.querySelector("[data-sp-legacy]");
   if (legacy && D.iid) mountAssignmentPanel(legacy, D.iid, () => reload("assign"), { noHoldCancel: true });
+  // Setup draws the step-head meters from the same data
+  if (opts.onRender) { try { opts.onRender(D); } catch (_) {} }
 }
 
 function addDays(iso, n) { const d = dObj(iso); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }

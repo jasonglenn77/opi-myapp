@@ -70,16 +70,34 @@ def _daily_of(conn, entity_id, estimate_qbo_id):
         return None
 
 
-def schedule_data(conn, entity_id, estimate_qbo_id, plan_id=None):
+def _crew_filter(conn, crew_id):
+    """12/11 (crew pay lines): a per-crew offer carries only that crew's lines.
+    Returns a predicate on a line's crew id (company or lead), or None."""
+    if not crew_id:
+        return None
+    from app.crewlines.service import crew_index
+    idx = crew_index(conn)
+    want = (idx.get(int(crew_id)) or {}).get("company_id") or int(crew_id)
+    return lambda c: bool(c) and (idx.get(int(c)) or {}).get("company_id") == want
+
+
+def schedule_data(conn, entity_id, estimate_qbo_id, plan_id=None, crew_id=None):
     proj = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :e"), {"e": entity_id}).scalar()
+    mine = _crew_filter(conn, crew_id)
     if plan_id:
         # 12/8 (#46): a conditional offer on a pending change order: the plan's
         # tentative dates and payments (no crew pay schedule exists yet)
         from app.pending_plans import service as PCP
         p = PCP.plan(conn, plan_id)
         rows = PCP.schedule_rows(p) if p else []
+        if mine:
+            rows = [r for r in rows if mine(r.get("crew_id"))]
+            for k, r in enumerate(rows, 1):
+                r["seq"] = k
         return {"project": proj or entity_id, "doc": (p or {}).get("doc_number"),
-                "labor": float((p or {}).get("contract_labor") or 0) or sum(r["amount"] for r in rows), "housing": 0.0,
+                "labor": (round(sum(r["labor"] for r in rows), 2) if mine else
+                          float((p or {}).get("contract_labor") or 0) or sum(r["amount"] for r in rows)),
+                "housing": round(sum(r.get("housing") or 0 for r in rows), 2),
                 "start": (p or {}).get("start_date") or "TBD", "end": (p or {}).get("end_date") or "TBD",
                 "rows": rows, "paid": 0.0, "conditional": True,
                 "daily": _daily_of(conn, entity_id, (p or {}).get("estimate_qbo_id"))}
@@ -89,8 +107,14 @@ def schedule_data(conn, entity_id, estimate_qbo_id, plan_id=None):
     rows = []
     if s:
         rows = [dict(r) for r in conn.execute(text("""
-            SELECT seq, pay_date, amount, housing, send_invoice_date, status, note FROM project_payment_installments
-            WHERE schedule_id = :s ORDER BY pay_date IS NULL, pay_date, seq, id"""), {"s": s["id"]}).mappings()]
+            SELECT i.seq, i.pay_date, i.amount, i.housing, i.send_invoice_date, i.status, i.note,
+                   COALESCE(i.crew_id, ps.crew_id) AS crew_id
+            FROM project_payment_installments i JOIN project_payment_schedules ps ON ps.id = i.schedule_id
+            WHERE i.schedule_id = :s ORDER BY i.pay_date IS NULL, i.pay_date, i.seq, i.id"""), {"s": s["id"]}).mappings()]
+        if mine:
+            rows = [r for r in rows if mine(r["crew_id"])]
+            for k, r in enumerate(rows, 1):
+                r["seq"] = k
     lead = int((s or {}).get("invoice_lead_days") or 7)
     for r in rows:
         if not r["send_invoice_date"] and r["pay_date"]:
@@ -102,7 +126,8 @@ def schedule_data(conn, entity_id, estimate_qbo_id, plan_id=None):
     _itemize_housing(rows)
     housing = round(sum(r["housing"] for r in rows), 2)
     return {"project": proj or entity_id, "doc": (s or {}).get("estimate_doc_number"),
-            "labor": float((s or {}).get("contract_labor") or 0), "housing": housing, "start": start or "TBD",
+            "labor": (round(sum(r["labor"] for r in rows), 2) if mine else float((s or {}).get("contract_labor") or 0)),
+            "housing": housing, "start": start or "TBD",
             "end": end or "TBD", "rows": rows, "paid": paid, "daily": _daily_of(conn, entity_id, estimate_qbo_id)}
 
 
@@ -224,11 +249,11 @@ def _put(conn, entity_id, filename, body, ctype, user_id):
 
 
 def save_offer_docs(entity_id, estimate_qbo_id, crew_name, script_html, script_text, user_id, to=None, subject=None,
-                    plan_id=None):
+                    plan_id=None, crew_id=None):
     """Save the payment schedule (.xlsx) and the offer email (.eml) in 7 Notes.
     Returns [{id, filename}] (empty when S3 isn't reachable: the offer stands)."""
     with engine.begin() as conn:
-        sd = schedule_data(conn, entity_id, estimate_qbo_id, plan_id=plan_id)
+        sd = schedule_data(conn, entity_id, estimate_qbo_id, plan_id=plan_id, crew_id=crew_id)
         num, name, _loc = _job_parts(sd["project"])
         job = _safe(f"{num} {name}".strip())
         est = f"#{sd['doc']}" if sd["doc"] else ""

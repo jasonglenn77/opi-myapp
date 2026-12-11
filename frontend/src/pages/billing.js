@@ -1350,103 +1350,6 @@ function openTermsEditor(entityId, d, terms, container) {
   });
 }
 
-// ── multi-crew split editor (item #3) ──────────────────────────────────────
-// Rows of company select + pct; 2+ companies, pcts sum to 100. Save POSTs the
-// allocation list (server re-validates: parents only, sum 100 ±0.1); the
-// header crew becomes the FIRST allocation's company. "Revert to single"
-// posts an empty list — back to today's single-crew behavior.
-// 2026-12-04 (#36): opened from Project Setup's Crew card (the crew is picked
-// there); onSaved gets the fresh billing bundle.
-export function openCrewSplitEditor(entityId, estimateQboId, crews, existing, onSaved) {
-  const companies = (crews || []).filter((c) => c.is_company);
-  const fmtPct = (p) => (Number(p) === Math.round(Number(p)) ? String(Math.round(Number(p))) : String(Math.round(Number(p) * 100) / 100));
-  let rows = (existing && existing.length >= 2)
-    ? existing.map((a) => ({ company_crew_id: a.company_crew_id, pct: a.pct }))
-    : (() => {   // start from the estimate's current crew when there is one
-        const first = (existing && existing[0] && existing[0].company_crew_id) || (companies[0] ? companies[0].id : "");
-        const other = companies.find((c) => String(c.id) !== String(first));
-        return [{ company_crew_id: first, pct: 50 }, { company_crew_id: other ? other.id : "", pct: 50 }];
-      })();
-  const overlay = document.createElement("div");
-  overlay.className = "fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4";
-  overlay.style.zIndex = "100";   // above the Cash Flow project drawer
-  overlay.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-md p-5">
-    <div class="text-base font-bold text-ink-900 mb-1">Split crew payments — estimate ${escapeHtml(estimateQboId)}</div>
-    <div class="text-[12px] text-black/55 mb-3">One payment schedule (same dates); each installment's amount is divided across the companies by these percentages. The first company becomes the estimate's primary crew.</div>
-    <div data-split-rows></div>
-    <button data-split-add class="text-[12px] font-semibold text-blue-600 hover:underline mt-1">+ Add company</button>
-    <div data-split-sum class="text-[12px] font-semibold mt-2"></div>
-    <div data-split-err class="text-[11.5px] text-red-600 font-semibold mt-1 hidden"></div>
-    <div class="mt-4 flex items-center justify-end gap-2 flex-wrap">
-      ${existing && existing.length >= 2 ? `<button data-split-revert class="mr-auto text-[12px] font-semibold text-black/45 hover:text-red-600 hover:underline">Revert to single crew</button>` : ""}
-      <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Cancel</button>
-      <button data-split-save class="btn-primary text-sm px-4 py-1.5">Save split</button>
-    </div></div>`;
-  document.body.appendChild(overlay);
-  const close = () => overlay.remove();
-  overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
-  overlay.querySelector("[data-close]").addEventListener("click", close);
-  const rowsEl = overlay.querySelector("[data-split-rows]");
-  const sumEl = overlay.querySelector("[data-split-sum]");
-  const errEl = overlay.querySelector("[data-split-err]");
-  const drawSum = () => {
-    const sum = rows.reduce((s, r) => s + (Number(r.pct) || 0), 0);
-    const ok = Math.abs(sum - 100) <= 0.1;
-    sumEl.innerHTML = `Total: <span class="tabular-nums ${ok ? "text-emerald-700" : "text-amber-700"}">${fmtPct(sum)}%</span>${ok ? " ✓" : " — must sum to 100"}`;
-  };
-  const draw = () => {
-    rowsEl.innerHTML = rows.map((r, i) => `
-      <div class="flex items-center gap-2 py-1.5 border-b border-black/[0.06]">
-        <select data-split-co="${i}" class="flex-1 min-w-0 text-[12.5px] border border-black/15 rounded px-1.5 py-1 bg-white text-ink-900">
-          ${companies.map((c) => `<option value="${c.id}" ${String(c.id) === String(r.company_crew_id) ? "selected" : ""}>${escapeHtml(c.label || c.name)}</option>`).join("")}
-        </select>
-        <input data-split-pct="${i}" type="number" min="0.01" max="100" step="0.01" value="${r.pct}" style="width:5.5rem" class="text-right tabular-nums text-[12.5px] border border-black/15 rounded px-1.5 py-1 bg-white text-ink-900">
-        <span class="text-black/40 text-[11px]">%</span>
-        <button data-split-del="${i}" class="text-black/25 hover:text-red-600 text-[13px]" title="Remove">✕</button>
-      </div>`).join("");
-    drawSum();
-    rowsEl.querySelectorAll("[data-split-co]").forEach((el) => el.addEventListener("change", () => { rows[Number(el.getAttribute("data-split-co"))].company_crew_id = Number(el.value); }));
-    rowsEl.querySelectorAll("[data-split-pct]").forEach((el) => el.addEventListener("input", () => { rows[Number(el.getAttribute("data-split-pct"))].pct = el.value === "" ? 0 : Number(el.value); drawSum(); }));
-    rowsEl.querySelectorAll("[data-split-del]").forEach((el) => el.addEventListener("click", () => { rows.splice(Number(el.getAttribute("data-split-del")), 1); draw(); }));
-  };
-  draw();
-  overlay.querySelector("[data-split-add]").addEventListener("click", () => {
-    const used = new Set(rows.map((r) => String(r.company_crew_id)));
-    const next = companies.find((c) => !used.has(String(c.id)));
-    rows.push({ company_crew_id: next ? next.id : (companies[0] ? companies[0].id : ""), pct: 0 });
-    draw();
-  });
-  const postSplit = async (allocations, btn, busyLabel) => {
-    const orig = btn.textContent;
-    btn.disabled = true; btn.textContent = busyLabel;
-    try {
-      const fresh = await api(`/billing/project/${encodeURIComponent(entityId)}/estimate/${encodeURIComponent(estimateQboId)}/crew-split`,
-        { method: "POST", body: JSON.stringify({ allocations }) });
-      close();
-      if (onSaved) onSaved(fresh);
-    } catch (err) {
-      btn.disabled = false; btn.textContent = orig;
-      errEl.textContent = "Save failed: " + (err?.message || "error");
-      errEl.classList.remove("hidden");
-    }
-  };
-  overlay.querySelector("[data-split-save]").addEventListener("click", (e) => {
-    const sum = rows.reduce((s, r) => s + (Number(r.pct) || 0), 0);
-    let err = null;
-    if (rows.length < 2) err = "A split needs at least 2 companies (use Revert to go back to one crew).";
-    else if (rows.some((r) => !r.company_crew_id)) err = "Pick a company on every row.";
-    else if (new Set(rows.map((r) => String(r.company_crew_id))).size !== rows.length) err = "Each company may appear only once.";
-    else if (rows.some((r) => !(Number(r.pct) > 0))) err = "Every percentage must be greater than 0.";
-    else if (Math.abs(sum - 100) > 0.1) err = `Percentages must sum to 100 (currently ${fmtPct(sum)}).`;
-    if (err) { errEl.textContent = err; errEl.classList.remove("hidden"); return; }
-    errEl.classList.add("hidden");
-    postSplit(rows.map((r) => ({ company_crew_id: Number(r.company_crew_id), pct: Number(r.pct) })), e.currentTarget, "Saving…");
-  });
-  overlay.querySelector("[data-split-revert]")?.addEventListener("click", (e) => {
-    postSplit([], e.currentTarget, "Reverting…");
-  });
-}
-
 // Scripted rollup crew offer — estimates + labor + total + payment schedule,
 // ready to copy/email. Built from one crew rollup group.
 // Parse "6467 - TVH - Olathe, KS" -> { company: "TVH", location: "Olathe, KS" }.
@@ -1641,7 +1544,10 @@ function offerDraftEml(to, subject, html, text) {
 // how the offer goes out is picked here: in the app (the crew portal), emailed from
 // Outlook, or already sent outside the app (recorded with its dates and proof).
 // Same endpoints as before: /offers/project/{id} and /offers/project/{id}/outside.
-export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent, modes = false }) {
+// 12/11: send / outside (optional) replace the two POSTs, for the per-crew offers of
+// Setup's Crew pay step (utils/crew-pay-step.js, /api/crew-lines): the same window,
+// fed one crew's lines, sending to the per-crew endpoint.
+export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSend, onSent, modes = false, send: sendHook = null, outside: outsideHook = null }) {
   const cur = a;
   let changed = false, changedKind, mode = "app";
   const off = estimateOffer(cur, project, crewLabel);
@@ -1718,7 +1624,8 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
           const u = await api(`/documents/project/${encodeURIComponent(entityId)}?folder=7_notes`, { method: "POST", body: up });
           proof = u && u.id ? u.id : null;
         }
-        const r = await api(`/offers/project/${encodeURIComponent(entityId)}/outside`, { method: "POST", body: JSON.stringify({
+        const r = outsideHook ? await outsideHook({ sent, accepted: acc, via: o("via").value, note: o("note").value.trim() || null, proof })
+          : await api(`/offers/project/${encodeURIComponent(entityId)}/outside`, { method: "POST", body: JSON.stringify({
           crew_id: Number(cur.crew_id), labor_amount: Number(cur.labor) || null, sent_date: sent, accepted_date: acc,
           estimate_qbo_id: cur.qbo_id, via: o("via").value, note: o("note").value.trim() || null, proof_document_id: proof }) });
         panelNote(null, r && r.assigned === false && r.assign_error ? `Recorded. The crew wasn't put on the schedule: ${r.assign_error}` : "Recorded: sent outside the app.");
@@ -1781,6 +1688,10 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
     const b = e.currentTarget; b.disabled = true; msg.textContent = "Saving…";
     try {
       const labor = ((Number(cur.labor) || 0) + (Number(cur.crew_housing) || 0)) || off.labor;   // #32: the offer's total
+      if (sendHook) {
+        await sendHook({ script_html: pv.innerHTML, script_text: pv.innerText, to: pick && mode !== "email" ? null : (fld("to").value.trim() || null), subject: fld("subject").value });
+        changed = true; close(); return;
+      }
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
         crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
         script_html: pv.innerHTML, script_text: pv.innerText, to: pick && mode !== "email" ? null : (fld("to").value.trim() || null), subject: fld("subject").value,

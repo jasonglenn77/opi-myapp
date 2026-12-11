@@ -134,7 +134,8 @@ def build():
         insts = defaultdict(list)
         if scheds:
             for r in conn.execute(_x("""
-                SELECT id, schedule_id, seq, pay_date, send_invoice_date, amount, housing, status, note, sheet_paid, paid_source
+                SELECT id, schedule_id, seq, pay_date, send_invoice_date, amount, housing, status, note, sheet_paid, paid_source,
+                       crew_id AS own_crew
                 FROM project_payment_installments WHERE schedule_id IN :ss AND amount <> 0 ORDER BY seq, id""", "ss"),
                     {"ss": [s["id"] for s in scheds]}).mappings():
                 insts[r["schedule_id"]].append(dict(r))
@@ -184,19 +185,30 @@ def build():
     for s in scheds:
         e = str(s["entity_id"])
         c = co.get(s["crew_id"]) if s["crew_id"] else None
-        crew = c["name"] if c else "No crew set"
+        crew0 = c["name"] if c else "No crew set"
         rows = insts.get(s["id"], [])
+        # 12/11 (crew pay lines): a line naming its own crew counts for that crew;
+        # one estimate's schedule then shows once per crew it pays
+        parts = {}
         for r in rows:
+            oc = co.get(r["own_crew"]) if r.get("own_crew") else None
+            crew = oc["name"] if oc else crew0
+            parts.setdefault(crew, []).append(r)
             lines.append({"id": r["id"], "sid": s["id"], "e": e, "crew": crew, "seq": r["seq"], "d": r["pay_date"],
                           "date": _iso(r["pay_date"]), "inv": _iso(r["send_invoice_date"]), "amount": float(r["amount"]),
                           "housing": float(r["housing"] or 0), "status": r["status"], "note": r["note"],
                           "marked": r["status"] == "paid", "paid_source": r["paid_source"]})
-        sched_out.append({"id": s["id"], "e": e, "crew": crew, "est": s["estimate_doc_number"], "source": s["source"],
-                          "file_id": s["source_file_id"], "file": s["source_file_name"], "modified": _iso(s["source_modified"]),
-                          "lodging": float(s["lodging_included"] or 0), "lead": int(s["invoice_lead_days"] or 7),
-                          "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in rows), 2),
-                          "est_status": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status", ""),
-                          "est_total": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("total")})
+        if not parts:
+            parts = {crew0: []}
+        multi = len(parts) > 1
+        for crew, prow in parts.items():
+            sched_out.append({"id": s["id"], "e": e, "crew": crew, "est": s["estimate_doc_number"], "source": s["source"],
+                            "file_id": s["source_file_id"], "file": s["source_file_name"], "modified": _iso(s["source_modified"]),
+                            "lodging": (round(sum(float(r["housing"] or 0) for r in prow), 2) if multi else float(s["lodging_included"] or 0)),
+                            "lead": int(s["invoice_lead_days"] or 7),
+                            "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in prow), 2),
+                            "est_status": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status", ""),
+                            "est_total": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("total")})
     cyc = Cycle([l["d"] for l in lines])
     k_now = cyc.k(today)
     if cyc.friday(k_now) < today:
@@ -393,13 +405,15 @@ def build():
         paid = sum(p["paid"] for p in P)
         housing = sum(p["housing"] for p in P)
         labor_paid = paid - housing
-        budget = est + pend
+        # 12/11 (Ashley): the budget is the accepted estimates' labor; labor on a
+        # pending change order is named beside it but doesn't count until accepted
+        budget = est
         if budget > 0 and labor_paid > budget + _tol(budget):
             over = labor_paid - budget
-            why = f"Labor estimate {m(est)}" + (f" + {m(pend)} on pending change orders" if pend else "") + f". Paid the crews {m(paid)}"
+            why = f"Labor estimate {m(est)}" + (f" ({m(pend)} more on pending change orders, not counted until accepted)" if pend else "") + f". Paid the crews {m(paid)}"
             why += f", {m(housing)} of it housing, so {m(labor_paid)} for labor." if housing else ", none of it recorded as housing."
-            if (lod_est + lod_pend) and not housing:
-                why += f" The estimate has {m(lod_est + lod_pend)} of lodging: if the crew housed itself, type it in the Housing column."
+            if lod_est and not housing:
+                why += f" The estimate has {m(lod_est)} of lodging: if the crew housed itself, type it in the Housing column."
             add("over_est", e, ", ".join(sorted(p["crew"] for p in P if p["paid"])) or None, over, why, "job")
         for p in P:
             if p["has_sched"]:

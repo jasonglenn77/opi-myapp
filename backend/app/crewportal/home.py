@@ -220,23 +220,31 @@ def _job_forms(conn, eid, cal, mine_today, today, boss, user):
 def _company_schedules(conn, cid, eid=None):
     """Pay schedules of a crew company (schedule crew = the company or one of its
     leads), without the 'sheet_covered' copies."""
+    # 12/11 (crew pay lines): a schedule is the crew's when any of its lines is
+    # (a line's crew = its own crew, else the estimate's)
     return conn.execute(text(f"""
         SELECT s.id, s.entity_id, s.estimate_doc_number, qc.display_name AS job
         FROM project_payment_schedules s
-        LEFT JOIN work_crews wc ON wc.id = s.crew_id
         LEFT JOIN qbo_customers qc ON qc.qbo_id = s.entity_id
         WHERE COALESCE(s.source, 'app') <> 'sheet_covered'
-          AND (s.crew_id = :c OR wc.parent_id = :c){' AND s.entity_id = :e' if eid else ''}
+          AND EXISTS (SELECT 1 FROM project_payment_installments i
+                      JOIN work_crews wc ON wc.id = COALESCE(i.crew_id, s.crew_id)
+                      WHERE i.schedule_id = s.id AND (wc.id = :c OR wc.parent_id = :c))
+          {' AND s.entity_id = :e' if eid else ''}
     """), {"c": int(cid), **({"e": str(eid)} if eid else {})}).mappings().all()
 
 
-def _installments(conn, sched_ids):
+def _installments(conn, sched_ids, cid=None):
+    """The schedules' lines; with cid, only the lines paying that crew company."""
     if not sched_ids:
         return []
-    return conn.execute(_x("""
-        SELECT id, schedule_id, seq, pay_date, amount, housing, status
-        FROM project_payment_installments WHERE schedule_id IN :s
-        ORDER BY pay_date IS NULL, pay_date, seq, id""", "s"), {"s": list(sched_ids)}).mappings().all()
+    return conn.execute(_x(f"""
+        SELECT i.id, i.schedule_id, i.seq, i.pay_date, i.amount, i.housing, i.status
+        FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
+        LEFT JOIN work_crews wc ON wc.id = COALESCE(i.crew_id, s.crew_id)
+        WHERE i.schedule_id IN :s {"AND (wc.id = :c OR wc.parent_id = :c)" if cid else ""}
+        ORDER BY i.pay_date IS NULL, i.pay_date, i.seq, i.id""", "s"),
+        {"s": list(sched_ids), **({"c": int(cid)} if cid else {})}).mappings().all()
 
 
 def _f(v):
@@ -294,7 +302,7 @@ def crew_dashboard(sess=Depends(get_crew_session)):
             sch = _company_schedules(conn, cid)
             names = {s["id"]: (s["entity_id"], s["job"]) for s in sch}
             by_date, ytd = defaultdict(lambda: {"amt": 0.0, "jobs": set()}), 0.0
-            for i in _installments(conn, list(names)):
+            for i in _installments(conn, list(names), cid):
                 d = i["pay_date"]
                 if i["status"] == "paid":
                     if d and d.year == today.year:
@@ -439,7 +447,7 @@ def crew_job(eid: str, sess=Depends(get_user_or_crew)):
             sch = _company_schedules(conn, int(sess["crew_id"]), eid)
             rows = [{"date": str(i["pay_date"]) if i["pay_date"] else None, "amount": _f(i["amount"]),
                      "housing": _f(i["housing"]) if i["housing"] else 0, "paid": i["status"] == "paid"}
-                    for i in _installments(conn, [s["id"] for s in sch])]
+                    for i in _installments(conn, [s["id"] for s in sch], int(sess["crew_id"]))]
             pay = {"rows": rows, "total": _f(sum(r["amount"] for r in rows)),
                    "paid": _f(sum(r["amount"] for r in rows if r["paid"]))}
         site = _site(conn, eid, row["display_name"])
