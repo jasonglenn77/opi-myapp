@@ -18,6 +18,10 @@
 //   import { mountCrewPayStep } from "../utils/crew-pay-step.js";
 //   const ctl = await mountCrewPayStep(el, qboProjectId, { closed, lodging, onChange, onSummary });
 //   ctl.reload();  ctl.summary  (labor, housing, total, paid, accepted, waiting, notOffered, …)
+//   12/11 step meter: planned (labor + housing on accepted estimates), paidAll (crew
+//   labor + housing paid), over (red, "Paid over by $X" = overText), laborPaid, housingPaid
+//   paidTotal (all the crews' bills, over included: use it, not paid + over), overTotal (= over),
+//   overWhenPaid (the paid-over once the lines not paid yet are paid)
 import { api } from "../api.js";
 import { escapeHtml as esc } from "./html.js";
 import "./estimate-pane.js";
@@ -87,6 +91,14 @@ const STYLE = `
 select.cps-in{border-color:rgba(0,0,0,.12);background:#fff;width:auto;max-width:200px;padding:3px 4px}
 .cps-in.d{width:7.2em}
 .cps-in.money{width:6.8em}
+.cps-two{display:inline-flex;align-items:center;gap:5px;flex:1 1 120px;min-width:110px}
+.cps-two .l{font-size:10.5px;color:rgba(0,0,0,.5);font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.cps-sub2{margin-top:-2px}
+.cps-unlock{border:1px solid rgba(0,0,0,.14);background:#fff;border-radius:6px;font-size:11px;font-weight:700;padding:1px 7px;cursor:pointer;color:#475569}
+.cps-unlock:hover{background:#f1f5f9}
+.cps-t tr.unlocked td{background:#fff7ed}
+.cps-in.dp{width:9.6em}
+.cps-split{display:flex;flex-direction:column;gap:6px;background:#f8fafc;border:1px dashed rgba(0,0,0,.18);border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:12.5px}
 .cps-del{border:0;background:none;color:rgba(0,0,0,.35);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}
 .cps-del:hover{background:#ffe4e6;color:#be123c}
 .cps-offer{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;background:#f1f5f9;border-radius:10px;padding:7px 10px;margin-top:6px;font-size:12.5px}
@@ -109,6 +121,11 @@ let cssDone = false;
 function injectCss() { if (cssDone) return; cssDone = true; const s = document.createElement("style"); s.dataset.cps = "1"; s.textContent = STYLE; document.head.appendChild(s); }
 
 const chip = (t, k = "quiet", attrs = "") => `<span class="cps-chip cps-c-${k}" ${attrs}>${t}</span>`;
+// 12/11 (Ashley): a small labelled burn-down meter (labor or housing): paid of planned, red past it
+function twoMeter(paid, plan, what) {
+  const p = Number(paid) || 0, pl = Number(plan) || 0, tot = Math.max(p, pl) || 1;
+  return `<span class="cps-two" title="${what}: $${Math.round(p).toLocaleString("en-US")} paid of $${Math.round(pl).toLocaleString("en-US")}"><span class="l">${what}</span><span class="cps-meter" style="flex:1;height:8px"><span class="cps-m-paid" style="width:${(Math.min(p, pl) / tot) * 100}%"></span><span class="cps-m-none" style="width:${(Math.max(0, pl - p) / tot) * 100}%"></span><span class="cps-m-over" style="width:${(Math.max(0, p - pl) / tot) * 100}%"></span></span></span>`;
+}
 const isPaid = (l) => l.state === "paid" || l.status === "paid";
 const isOpen = (l) => !l.locked && l.status !== "paid" && !(Number(l.paid) > 0.5);
 // a crew with payments still to make on the estimate (an offer matters for those)
@@ -138,7 +155,7 @@ function lineStatus(l, c) {
 
 export async function mountCrewPayStep(host, entityId, opts = {}) {
   injectCss();
-  const ui = { folds: {}, form: null, armed: null, msg: {} };
+  const ui = { folds: {}, form: null, armed: null, msg: {}, unlocked: {}, allCrews: {}, split: {} };
   const ctl = { data: null, summary: null, reload, host, jump };
   let busy = false;
 
@@ -170,7 +187,7 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
   // ── model: per crew company, across the counted estimates ──
   function rollup() {
     const by = new Map();
-    const get = (id, name) => { const k = String(id ?? "none"); if (!by.has(k)) by.set(k, { id, name: name || "No crew yet", sched: 0, acc: 0, sent: 0, none: 0, paid: 0, hz: 0 }); return by.get(k); };
+    const get = (id, name) => { const k = String(id ?? "none"); if (!by.has(k)) by.set(k, { id, name: name || "No crew yet", sched: 0, acc: 0, sent: 0, none: 0, paid: 0, hz: 0, labPaid: 0, hzPaid: 0, hzExtra: 0, over: 0 }); return by.get(k); };
     for (const e of counted()) {
       if (e.not_needed) continue;
       for (const l of e.lines || []) {
@@ -182,11 +199,16 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     }
     // older Drive-sheet schedules not tied to a current estimate: the crew's bills pay them too
     for (const s of (ctl.data?.other_schedules || [])) for (const l of s.lines || []) { const g = get(l.crew_id, l.crew_name), amt = Number(l.amount) || 0; g.sched += amt; g.acc += amt; g.hz += Number(l.housing) || 0; }
-    for (const a of (ctl.data?.actuals?.by_crew || [])) get(a.crew_id, a.crew_name).paid += Number(a.paid) || 0;
+    for (const a of (ctl.data?.actuals?.by_crew || [])) {
+      const g = get(a.crew_id, a.crew_name);
+      g.paid += Number(a.paid) || 0; g.over += Number(a.over) || 0;
+      g.labPaid += Number(a.labor_paid) || 0; g.hzPaid += Number(a.housing_counted) || 0; g.hzExtra += Number(a.housing_extra) || 0;
+    }
     return [...by.values()].filter((g) => g.sched > 0.5 || g.paid > 0.5).sort((x, y) => y.sched - x.sched);
   }
   function computeSummary(roll) {
-    const s = { labor: 0, housing: 0, otherSched: 0, total: 0, paid: 0, over: 0, accepted: 0, waiting: 0, notOffered: 0, offersWaiting: 0, crewAccepted: 0, staleOffers: 0, notAddingUp: 0, pendingLabor: Number(ctl.data?.summary?.pending_labor) || 0 };
+    const s = { labor: 0, housing: 0, otherSched: 0, total: 0, paid: 0, over: 0, accepted: 0, waiting: 0, notOffered: 0, offersWaiting: 0, crewAccepted: 0, staleOffers: 0, notAddingUp: 0, pendingLabor: Number(ctl.data?.summary?.pending_labor) || 0,
+      laborPaid: 0, housingPaid: 0, paidTotal: 0, contractLabor: Number(ctl.data?.summary?.contract_labor) || 0, overContract: 0, overText: "" };
     for (const e of counted()) {
       if (e.not_needed) continue;
       s.labor += Number(e.totals?.labor) || 0; s.housing += Number(e.totals?.housing) || 0;
@@ -202,10 +224,22 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     for (const g of roll) {
       let left = Math.min(g.paid, g.sched);
       const take = (v) => { const t = Math.min(v, left); left -= t; return v - t; };
-      s.paid += Math.min(g.paid, g.sched); s.over += Math.max(0, g.paid - g.sched);
+      s.paid += Math.min(g.paid, g.sched); s.over += Math.max(g.over, g.paid - g.sched, 0);
       s.accepted += take(g.acc); s.waiting += take(g.sent); s.notOffered += take(g.none);
+      s.laborPaid += g.labPaid; s.housingPaid += g.hzPaid; s.paidTotal += g.paid;
     }
-    for (const k of Object.keys(s)) s[k] = r2(s[k]);
+    // 12/11 (Ashley): crew labor paid beyond the accepted estimates' contract labor,
+    // and everything the crews were paid (older Drive schedules included) beyond
+    // the labor + housing on the accepted estimates: the step's meter shows it red
+    s.overContract = s.contractLabor > 0.5 ? Math.max(0, s.laborPaid - s.contractLabor) : 0;
+    s.planned = s.labor + s.housing;
+    s.paidAll = s.laborPaid + s.housingPaid;
+    const api0 = ctl.data?.summary || {};
+    s.over = Math.max(s.over, s.planned > 0.5 ? s.paidAll - s.planned : 0, s.overContract, Number(api0.over) || 0, 0);
+    s.overWhenPaid = Math.max(s.over, Number(api0.over_when_paid) || 0);   // once the lines not paid yet are paid
+    s.overTotal = s.over;   // everything the crews were paid (paidTotal) and the paid-over total, for Setup's step head
+    for (const k of Object.keys(s)) if (typeof s[k] === "number") s[k] = r2(s[k]);
+    s.overText = s.over > 0.5 ? `Paid over by ${money(s.over)}` : "";
     return s;
   }
 
@@ -216,13 +250,19 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       let left = Math.min(g.paid, g.sched);
       const take = (v) => { const t = Math.min(v, left); left -= t; return v - t; };
       const acc = take(g.acc), sent = take(g.sent), none = take(g.none);
-      const paid = Math.min(g.paid, g.sched), over = Math.max(0, g.paid - g.sched), tot = Math.max(g.sched, g.paid) || 1;
+      const paid = Math.min(g.paid, g.sched), over = Math.max(g.over, g.paid - g.sched, 0), tot = Math.max(g.sched, g.paid, paid + over) || 1;
       const seg = (v, c, t) => (v > 0.5 ? `<span class="${c}" style="width:${(v / tot) * 100}%" title="${esc(t)}"></span>` : "");
+      const labS = r2(g.sched - g.hz);
       return `<div class="cps-r1"><span class="n" title="${esc(g.name)}">${esc(g.name)}</span>
         <div class="cps-meter" aria-label="${esc(g.name)}: ${money(paid)} paid of ${money(g.sched)}">${seg(paid, "cps-m-paid", `${money(paid)} paid in QuickBooks`)}${seg(acc, "cps-m-acc", `${money(acc)} accepted, not paid yet`)}${seg(sent, "cps-m-sent", `${money(sent)} offered, no answer yet`)}${seg(none, "cps-m-none", `${money(none)} not offered yet`)}${seg(over, "cps-m-over", `${money(over)} paid over the schedule`)}</div>
-        <span class="cps-hint"><b style="color:#111827">${money(g.sched)}</b>${g.hz > 0.5 ? ` incl. ${money(g.hz)} housing` : ""} · ${money(g.paid)} paid${acc > 0.5 ? ` · ${money(acc)} accepted` : ""}${sent > 0.5 ? ` · ${money(sent)} waiting` : ""}${none > 0.5 ? ` · ${money(none)} not offered` : ""}${over > 0.5 ? ` · <b style="color:#be123c">${money(over)} over</b>` : ""}</span></div>`;
+        <span class="cps-hint"><b style="color:#111827">${money(g.sched)}</b>${g.hz > 0.5 ? ` incl. ${money(g.hz)} housing` : ""} · ${money(g.paid)} paid${acc > 0.5 ? ` · ${money(acc)} accepted` : ""}${sent > 0.5 ? ` · ${money(sent)} waiting` : ""}${none > 0.5 ? ` · ${money(none)} not offered` : ""}${over > 0.5 ? ` · ${chip(`Paid over by ${money(over)}`, "bad")}` : ""}</span></div>
+        ${g.hz > 0.5 || g.hzPaid > 0.5 ? `<div class="cps-r1 cps-sub2"><span class="cps-hint" style="padding-left:12px">labor / housing</span>
+          <div style="display:flex;gap:6px;align-items:center">${twoMeter(Math.min(g.labPaid, labS), labS, "labor")}${twoMeter(g.hzPaid, g.hz, "housing")}</div>
+          <span class="cps-hint">labor ${money(g.labPaid)} of ${money(labS)} · housing ${money(g.hzPaid)} of ${money(g.hz)}${g.hzExtra > 0.5 ? ` · ${money(g.hzExtra)} more housing billed: counted as a Lodging expense` : ""}</span></div>` : ""}`;
     }).join("");
-    return `<div><div class="cps-h"><b>By crew company</b><span class="cps-hint">labor + housing on the accepted estimates, and how much is paid, accepted, waiting on an answer or not offered yet</span></div>
+    const S = ctl.summary || {};
+    const banner = S.over > 0.5 ? `<div class="cps-hz" style="background:#ffe4e6;color:#9f1239"><b>${esc(S.overText)}</b><span>The crews have been paid ${money(S.paidAll)} for ${money(S.planned)} of crew labor${S.housing > 0.5 ? " + housing" : ""} on the accepted estimates${S.otherSched > 0.5 ? ` (${money(S.otherSched)} of it on older Drive schedules)` : ""}.${S.overWhenPaid > S.over + 0.5 ? ` The crew pay lines not paid yet would make it ${money(S.overWhenPaid)} over: check them before sending offers.` : ""}</span></div>` : "";
+    return `${banner}<div><div class="cps-h"><b>By crew company</b><span class="cps-hint">labor + housing on the accepted estimates, and how much is paid, accepted, waiting on an answer or not offered yet</span></div>
       <div class="cps-roll">${rows}</div>
       <div class="cps-key"><span><i class="cps-m-paid"></i>paid in QuickBooks</span><span><i class="cps-m-acc"></i>accepted, not paid</span><span><i class="cps-m-sent"></i>offered, no answer</span><span><i class="cps-m-none" style="background:#e5e7eb"></i>not offered yet</span><span><i class="cps-m-over"></i>paid over</span></div></div>`;
   }
@@ -246,25 +286,33 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
   function lineRow(e, l) {
     const c = crewOf(e, l.crew_id);
     const ro = closed() || e.status === "rejected";
-    const lk = !!l.locked || l.status === "paid";
-    const why = l.locked ? "Matched to a QuickBooks bill: only the note can change." : l.status === "paid" ? "Marked paid: only the note can change." : "";
+    const wasLocked = !!l.locked || l.status === "paid";
+    const unl = wasLocked && !!ui.unlocked[String(l.id)];
+    const lk = wasLocked && !unl;
+    const why = !wasLocked ? "" : unl ? "Unlocked: your changes are saved and logged." : l.locked && l.status !== "paid" ? "Matched to a QuickBooks bill: unlock it to change more than the note." : "Paid: unlock it to change its dates, amounts or crew.";
     const dis = ro || lk ? "disabled" : "";
     const id = esc(String(l.id)), k = esc(e.key);
+    // 12/11 (Ashley): the crews assigned on this job first (Crew company assigned
+    // step + the estimates' paid crews), the line's own crew, then "Other crew…"
     const cos = ctl.data.companies || [];
+    const mine = new Set((ctl.data.assigned_crews || []).map(String));
+    if (l.crew_id) mine.add(String(l.crew_id));
+    const full = !!ui.allCrews[String(l.id)] || !mine.size;
+    const shown = full ? cos : cos.filter((co) => mine.has(String(co.id)));
     const crewSel = `<select class="cps-in" data-cps-f="crew_id" data-k="${k}" data-l="${id}" ${dis} aria-label="Crew company">
-      ${l.crew_id ? "" : `<option value="">Pick a crew…</option>`}${cos.map((co) => `<option value="${co.id}" ${String(co.id) === String(l.crew_id) ? "selected" : ""}>${esc(co.name)}</option>`).join("")}</select>`;
+      ${l.crew_id ? "" : `<option value="">Pick a crew…</option>`}${shown.map((co) => `<option value="${co.id}" ${String(co.id) === String(l.crew_id) ? "selected" : ""}>${esc(co.name)}</option>`).join("")}${full ? "" : `<option value="__other">Other crew…</option>`}</select>`;
     const rs = (e.ranges || []).filter((r) => r.start);
     const rangeSel = `<select class="cps-in" data-cps-f="schedule_item_id" data-k="${k}" data-l="${id}" ${dis} aria-label="Date range">
       <option value="">${rs.length ? "Whole estimate" : "No dates yet"}</option>${rs.map((r) => `<option value="${r.id}" ${String(r.id) === String(l.schedule_item_id) ? "selected" : ""}>${esc(rangeLabel(r))}</option>`).join("")}</select>`;
-    const dt = (f, v) => `<input class="cps-in d" data-cps-f="${f}" data-date data-k="${k}" data-l="${id}" value="${mdy(v)}" placeholder="mm/dd/yy" inputmode="numeric" ${dis} aria-label="${f === "pay_date" ? "Pay date" : "Crew invoice date"}">`;
+    const dt = (f, v) => `<input type="date" class="cps-in dp" data-cps-f="${f}" data-dp data-k="${k}" data-l="${id}" value="${isoOf(v)}" ${dis} aria-label="${f === "pay_date" ? "Pay date" : "Crew invoice date"}">`;
     const amt = (f, v) => `<input class="cps-in n money" data-cps-f="${f}" data-num data-k="${k}" data-l="${id}" value="${v ? num2(v) : ""}" placeholder="${f === "housing" ? "–" : "0"}" ${dis} aria-label="${f === "labor" ? "Labor" : "Housing"}">`;
     const canDel = !ro && !lk && !(Number(l.paid) > 0.5);
-    return `<tr class="${lk ? "lock" : ""}" title="${esc(why)}" data-cps-row="${k}:${id}">
+    return `<tr class="${lk ? "lock" : unl ? "unlocked" : ""}" title="${esc(why)}" data-cps-row="${k}:${id}">
       <td>${crewSel}</td><td>${rangeSel}</td><td>${dt("send_invoice_date", l.send_invoice_date)}</td><td>${dt("pay_date", l.pay_date)}</td>
       <td class="n">${amt("labor", l.labor)}</td><td class="n">${amt("housing", l.housing)}</td>
       <td class="n" style="font-weight:800">${money(l.amount)}</td>
       <td style="min-width:130px"><input class="cps-in" data-cps-f="note" data-k="${k}" data-l="${id}" value="${esc(l.note || "")}" placeholder="—" ${ro ? "disabled" : ""} aria-label="Note"></td>
-      <td style="white-space:nowrap">${lineStatus(l, c)}${lk ? ` <span class="cps-sub" title="${esc(why)}">🔒</span>` : ""}</td>
+      <td style="white-space:nowrap">${lineStatus(l, c)}${wasLocked && !ro ? ` <button type="button" class="cps-unlock" data-cps-unlock="${id}" title="${esc(unl ? "Lock it again" : why)}">${unl ? "🔓 Lock" : "🔒 Unlock"}</button>` : lk ? ` <span class="cps-sub" title="${esc(why)}">🔒</span>` : ""}</td>
       <td class="n">${canDel ? `<button type="button" class="cps-del" data-cps-del="${id}" data-k="${k}" title="Remove this payment" aria-label="Remove this payment">✕</button>` : ""}</td></tr>`;
   }
 
@@ -352,11 +400,15 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const table = lines.length ? `<div class="cps-scroll"><table class="cps-t"><thead><tr><th>Crew</th><th>Dates</th><th>Crew invoice</th><th>Pay date</th><th class="n">Labor</th><th class="n">Housing</th><th class="n">Pay</th><th>Note</th><th>Status</th><th></th></tr></thead>
       <tbody>${lines.map((l) => lineRow(e, l)).join("")}${tot}</tbody></table></div>`
       : `<div class="cps-hint" style="padding:6px 0">No payments yet.${ro ? "" : ` “Fill from crew dates” builds them from the crews on this estimate's dates.`}</div>`;
+    // 12/11 (Ashley): labor and housing burn down separately (what the crew bills paid on these lines)
+    const meters = !pend && lines.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0 2px">
+      ${twoMeter(t.paid_labor, t.labor, "labor")}<span class="cps-hint">${money(t.paid_labor)} of ${money(t.labor)} labor paid</span>
+      ${Number(t.housing) > 0.5 ? `${twoMeter(t.paid_housing, t.housing, "housing")}<span class="cps-hint">${money(t.paid_housing)} of ${money(t.housing)} housing paid</span>` : ""}</div>` : "";
     const crews = (e.by_crew || []).filter((c) => c.lines || c.offer);
     const stubs = (e.by_crew || []).filter((c) => !c.lines && !c.offer);
     const offers = crews.map((c) => offerBar(e, c)).join("")
       + (stubs.length ? `<div class="cps-hint" style="margin-top:6px">Also on this estimate's dates, no payments yet: ${stubs.map((c) => esc(c.crew_name)).join(", ")}. ${ro ? "" : "Give them payments (Crew column) to send them an offer."}</div>` : "");
-    return `<div class="cps-blk ${pend || rej ? "quiet" : ""}" data-cps-est="${ek}">${head}<div class="cps-bb">${acts}${table}${offers || (lines.length ? "" : `<div class="cps-hint" style="margin-top:6px">No crew on this estimate's dates yet: pick one in the Crew step, or add a payment and pick its crew.</div>`)}</div></div>`;
+    return `<div class="cps-blk ${pend || rej ? "quiet" : ""}" data-cps-est="${ek}">${head}<div class="cps-bb">${splitHtml(e)}${acts}${table}${meters}${offers || (lines.length ? "" : `<div class="cps-hint" style="margin-top:6px">No crew on this estimate's dates yet: pick one in the Crew step, or add a payment and pick its crew.</div>`)}</div></div>`;
   }
 
   function zeroBlock(e) {
@@ -418,10 +470,43 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       </tbody></table></div></details>`;
   }
 
+  // an old "% split across crews" not converted yet: convert it into per-crew lines (preview first)
+  function splitHtml(e) {
+    const sp = e.old_split;
+    if (!sp || !sp.length) return "";
+    const st = ui.split[e.key] || {};
+    const pcts = sp.map((a) => `${esc(a.crew_name || "crew")} ${num2(a.pct)}%`).join(" · ");
+    let body = "";
+    if (st.plan) {
+      const P = st.plan;
+      body = `<div class="cps-scroll"><table class="cps-t"><thead><tr><th>Crew</th><th>Pay date</th><th class="n">Labor</th><th class="n">Housing</th><th>What happens</th></tr></thead><tbody>
+        ${(P.lines || []).map((l) => `<tr><td>${esc(l.crew)}</td><td>${l.pay_date ? fmtD(l.pay_date) : "—"}</td><td class="n">${money(l.labor)}</td><td class="n">${Number(l.housing) ? money(l.housing) : "–"}</td><td class="cps-hint">${l.action === "keep (paid)" ? "paid: stays with the crew that was paid" : l.action === "reuse" ? `this payment (was ${money(l.from_amount)})` : "new payment"}</td></tr>`).join("")}
+        </tbody></table></div>
+        <div class="cps-hint">Each crew ends at: ${Object.entries(P.result || {}).map(([n, v]) => `${esc(n)} ${money(v)}`).join(" · ") || "—"}${P.note ? ` · <b style="color:#92400e">${esc(P.note)}</b>` : ""}</div>
+        <div style="display:flex;gap:8px;align-items:center"><button type="button" class="cps-btn pri" data-cps-split="apply" data-k="${esc(e.key)}">Convert it</button><button type="button" class="cps-link" data-cps-split="cancel" data-k="${esc(e.key)}">Cancel</button><span class="cps-hint">The % split goes away; each payment keeps its dates. You can change any amount after.</span></div>`;
+    }
+    return `<div class="cps-split"><div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center">${chip(`Old split: ${pcts}`, "quiet")}
+      <span class="cps-hint">Crew pay lines replace the % split: give each crew its own payments.</span>
+      ${closed() || st.plan ? "" : `<button type="button" class="cps-btn" data-cps-split="plan" data-k="${esc(e.key)}">Convert to crew lines…</button>`}
+      ${st.msg ? `<span class="cps-msg ${st.bad ? "bad" : "ok"}">${esc(st.msg)}</span>` : ""}</div>${body}</div>`;
+  }
+  async function splitAct(b) {
+    const k = b.dataset.k, op = b.dataset.cpsSplit;
+    if (op === "cancel") { delete ui.split[k]; render(); return; }
+    b.disabled = true;
+    try {
+      if (op === "plan") { ui.split[k] = { plan: await api(`${base(k)}/split-plan`) }; ui.folds[k] = true; render(); return; }
+      const r = await call(`${base(k)}/split-convert`, "POST", {});
+      delete ui.split[k];
+      say(`e:${k}`, `Converted: ${r.lines} payment${r.lines === 1 ? "" : "s"} now have their own crew.`);
+      await reload("crew");
+    } catch (err) { ui.split[k] = { ...(ui.split[k] || {}), msg: `Couldn't ${op === "plan" ? "work it out" : "convert it"}: ${err?.message || "error"}`, bad: true }; render(); }
+  }
+
   function render() {
     const d = ctl.data;
     const roll = rollup();
-    ctl.summary = computeSummary(roll);
+    ctl.summary = computeSummary(roll);   // before rollHtml: its banner reads it
     const acc = counted();
     const pend = ests().filter((e) => e.status === "pending");
     const rej = ests().filter((e) => e.status === "rejected" && (e.lines || []).length);
@@ -456,8 +541,10 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const e = estByKey(k), l = e && (e.lines || []).find((x) => String(x.id) === String(lid));
     if (!l) return;
     let v = inp.value;
+    if (f === "crew_id" && v === "__other") { ui.allCrews[String(lid)] = true; render(); const sel = host.querySelector(`select[data-cps-f="crew_id"][data-l="${CSS.escape(String(lid))}"]`); if (sel) sel.focus(); return; }
     try {
-      if (inp.dataset.date !== undefined) v = parseDateInput(v);
+      if (inp.dataset.dp !== undefined) v = v || null;
+      else if (inp.dataset.date !== undefined) v = parseDateInput(v);
       else if (inp.dataset.num !== undefined) v = parseNumInput(v) ?? (f === "housing" ? 0 : null);
       else if (f === "crew_id" || f === "schedule_item_id") v = v ? Number(v) : null;
       else v = String(v).trim();
@@ -467,7 +554,7 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     if (f === "labor" && v == null) { say(`e:${k}`, "Labor needs an amount (0 is fine).", true); render(); return; }
     busy = true;
     try {
-      await call(`${base(k)}/lines/${enc(lid)}`, "PATCH", { [f]: v });
+      await call(`${base(k)}/lines/${enc(lid)}`, "PATCH", ui.unlocked[String(lid)] ? { [f]: v, unlock: true } : { [f]: v });
       delete ui.msg[`e:${k}`];
       await reload("crew");
     } catch (err) { say(`e:${k}`, `Couldn't save: ${err?.message || "error"}`, true); render(); }
@@ -477,6 +564,10 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
   async function act(t) {
     const fold = t.closest("[data-cps-fold]");
     if (fold && !t.closest("button,select,input,a")) { const k = fold.dataset.cpsFold, e = estByKey(k); const open = fold.getAttribute("aria-expanded") === "true"; ui.folds[k] = !open; if (e) render(); return; }
+    const un = t.closest("[data-cps-unlock]");
+    if (un) { const id = String(un.dataset.cpsUnlock); ui.unlocked[id] = !ui.unlocked[id]; render(); return; }
+    const sp = t.closest("[data-cps-split]");
+    if (sp) { await splitAct(sp); return; }
     const z = t.closest("[data-cps-zero]");
     if (z) { ui.folds[`z:${z.dataset.cpsZero}`] = true; ui.folds[z.dataset.cpsZero] = true; render(); return; }
     const hz = t.closest("[data-cps-hz]");

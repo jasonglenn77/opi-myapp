@@ -3,6 +3,8 @@
 //   Pay Fridays   crews down the side, every other Friday across: what was paid
 //                 and what is still to pay, expandable to each crew's jobs
 //   Jobs          one row per job: estimate, schedule, paid, left, next payment
+//   Pay runs      (12/11, feedback #51) each payday: who to pay, labor + housing,
+//                 by crew company and job, to approve or hold
 //   Paperwork     crew forms missing (kept apart from the money questions)
 //
 // A job opens in a side pane, READ-ONLY since 12/9: the app's crew payment
@@ -37,7 +39,23 @@ const DAY = 864e5;
 .cpr .cpo-due{position:absolute;top:-3px;bottom:-3px;width:2px;background:#1c2430;border-radius:1px}
 .cpr .cpo-lod{margin-top:8px;font-size:12.5px}
 .cpr .cpo-lod summary{cursor:pointer;padding:4px 0}
-.cpr .neg{color:var(--bad);font-weight:700}`;
+.cpr .neg{color:var(--bad);font-weight:700}
+.cpr .pr{padding:12px 14px;display:grid;gap:12px}
+.cpr .pr-day{border:1px solid var(--line);border-radius:12px;background:#fff}
+.cpr .pr-dh{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+.cpr .pr-dh b{font-size:14px}
+.cpr .pr-dh .r{margin-left:auto;font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+.cpr .pr-crew td{background:#f8fafc;font-weight:700}
+.cpr .pr table{width:100%;border-collapse:collapse;font-size:12.5px}
+.cpr .pr td,.cpr .pr th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.cpr .pr th{font-size:11px;color:var(--mut);font-weight:700;white-space:nowrap}
+.cpr .pr .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cpr .pr .act{white-space:nowrap;text-align:right}
+.cpr .pr .act .pd-btn{padding:2px 8px;font-size:12px}
+.cpr .pr-hold{display:flex;gap:6px;align-items:center;margin-top:4px}
+.cpr .pr-hold input{flex:1;min-width:140px}
+.cpr .pr-note{font-size:12px;color:var(--mut);padding:10px 14px 0}
+.cpr .pr .link{background:none;border:0;padding:0;color:#0369a1;text-decoration:underline;text-underline-offset:2px;cursor:pointer;font-weight:600;text-align:left}`;
   document.head.appendChild(s);
 })();
 const pd = (s) => { const [y, m, d] = String(s).slice(0, 10).split("-").map(Number); return new Date(y, m - 1, d); };
@@ -138,6 +156,7 @@ export async function crewPayPage(routeFn) {
       <select class="input cpr-sel" id="cpScope" aria-label="Which jobs"><option value="open">Open jobs</option><option value="recent">Open + finished in the last 90 days</option></select>
       <div class="tabs" role="tablist" aria-label="View">
         <button class="tab" role="tab" data-v="fri">Pay Fridays</button>
+        <button class="tab" role="tab" data-v="runs">Pay runs<span class="tab-n" id="cpRunsN"></span></button>
         <button class="tab" role="tab" data-v="jobs">Jobs</button>
         <button class="tab" role="tab" data-v="paper">Paperwork<span class="tab-n" id="cpPaperN"></span></button>
       </div>
@@ -145,7 +164,6 @@ export async function crewPayPage(routeFn) {
       <span class="cpr-right">
         <details class="cpr-more"><summary class="pd-btn">Key</summary><div class="cpr-menu" id="cpKey"></div></details>
         <details class="cpr-more"><summary class="pd-btn">More</summary><div class="cpr-menu cpr-links">
-          <a href="#/crew-payments/checks?tab=runs">Pay runs: approve or hold</a>
           <a href="#/crew-payments/checks?tab=issues">All checks (every job, <span id="cpOther"></span> outside these jobs)</a>
           <a href="#/crew-payments/checks?tab=forms">Crew forms on file</a>
         </div></details>
@@ -153,6 +171,7 @@ export async function crewPayPage(routeFn) {
     </div>
     <div class="cpr-main card" id="cpMain">
       <div class="cpr-view" id="vFri"></div>
+      <div class="cpr-view" id="vRuns" hidden></div>
       <div class="cpr-view" id="vJobs" hidden></div>
       <div class="cpr-view" id="vPaper" hidden></div>
       <aside class="cpr-pane" id="cpPane" aria-label="Job crew pay" aria-hidden="true"><div class="cpr-ph" id="cpPh"></div><div class="cpr-pb" id="cpPb"></div></aside>
@@ -455,6 +474,7 @@ export async function crewPayPage(routeFn) {
   async function refresh(msg) {
     st.extra = {};               // each job's extra detail is fetched again
     await load();
+    if (R) R = null;             // pay runs load again when shown
     chips(); renderView(); if (st.job) renderPane();
     if (msg) toast(msg);
   }
@@ -467,11 +487,74 @@ export async function crewPayPage(routeFn) {
     } catch (err) { toast(`Couldn't save: ${err?.message || err}`); }
   }
 
+  // ---------- Pay runs (12/11, feedback #51) ----------
+  // Each payday from the app's crew pay lines (/crew-payments: unpaid payments
+  // from a week back to six weeks ahead): crew company, then job and estimate,
+  // with labor + housing = what to send. Approve / Hold is a record for whoever
+  // runs payroll (financial sign-off); a hold note is typed in place.
+  let R = null, rAgain = null;
+  async function loadRuns() {
+    try {
+      R = await api("/crew-payments");
+      clearTimeout(rAgain);
+      if (R.snapshot?.refreshing) rAgain = setTimeout(() => { if (root.isConnected && st.v === "runs" && !st.holding) loadRuns(); }, 8000);
+    } catch (err) { R = { error: err?.message || String(err), runs: [] }; }
+    const n = (R.runs || []).length; const el = $("#cpRunsN"); if (el) el.textContent = n ? ` ${n}` : "";
+    if (st.v === "runs") renderRuns();
+  }
+  function renderRuns() {
+    const v = $("#vRuns");
+    if (!R) { v.innerHTML = `<div class="pr-note">Loading pay runs…</div>`; loadRuns(); return; }
+    if (R.error) { v.innerHTML = `<div class="pr-note neg">Couldn't load pay runs: ${esc(R.error)}</div>`; return; }
+    const sign = !!R.can_sign;
+    const q = st.q;
+    const rows = (R.runs || []).filter((r) => (!st.crew || r.crew === st.crew) && (!q || `${r.job} ${r.crew} ${r.pm || ""}`.toLowerCase().includes(q)));
+    const todayIso = iso(TODAY);
+    let h = `<div class="pr-note">Who to pay each payday, from the crew pay lines set up in Project Setup: labor plus the housing paid to the crew. ${sign ? "Approve or hold each payment; it's a record for whoever runs payroll (the app doesn't send money)." : "Approving or holding a payment needs sign-off access, which an admin can give from Users."}</div><div class="pr">`;
+    if (!rows.length) h += `<div class="note">No unpaid crew payments from last week to six weeks out${st.crew || q ? " with these filters" : ""}.</div>`;
+    const dates = [...new Set(rows.map((r) => r.date))];
+    for (const dt of dates) {
+      const g = rows.filter((r) => r.date === dt);
+      const lab = g.reduce((t, r) => t + (r.labor ?? r.amount), 0), hz = g.reduce((t, r) => t + (r.housing || 0), 0), tot = g.reduce((t, r) => t + r.amount, 0);
+      const ok = g.filter((r) => r.approval?.decision === "approved").length, held = g.filter((r) => r.approval?.decision === "hold").length;
+      h += `<section class="pr-day"><div class="pr-dh"><b>${mdy(pd(dt))}</b>${dt < todayIso ? `<span class="pill p-look">Date passed, no matching payment yet</span>` : ""}
+        <span class="r">${g.length} payment${g.length === 1 ? "" : "s"} · labor ${money(lab)}${hz ? ` + housing ${money(hz)}` : ""} = <b>${money(tot)}</b> · ${ok} approved${held ? ` · ${held} on hold` : ""}</span>
+        ${sign ? `<button class="pd-btn" type="button" data-rall="${esc(dt)}">Approve all without a flag</button>` : ""}</div>
+        <div class="ox"><table><thead><tr><th>Crew · job</th><th>Estimate</th><th class="n">Labor</th><th class="n">Housing</th><th class="n">Total</th><th>Check</th><th></th></tr></thead><tbody>`;
+      for (const c of [...new Set(g.map((r) => r.crew))].sort()) {
+        const cg = g.filter((r) => r.crew === c);
+        const cl = cg.reduce((t, r) => t + (r.labor ?? r.amount), 0), ch = cg.reduce((t, r) => t + (r.housing || 0), 0), ct = cg.reduce((t, r) => t + r.amount, 0);
+        h += `<tr class="pr-crew"><td>${esc(c)}</td><td class="faint">${cg.length} payment${cg.length === 1 ? "" : "s"}</td><td class="n">${money(cl)}</td><td class="n">${ch ? money(ch) : "—"}</td><td class="n">${money(ct)}</td><td colspan="2"></td></tr>`;
+        for (const r of cg) {
+          const after = r.paid_on_job + r.amount, over = r.budget > 0 && after > r.budget * 1.1, a = r.approval;
+          h += `<tr><td style="padding-left:20px"><button type="button" class="link" data-job="${esc(r.entity_id)}" data-jc="${esc(r.crew)}">${esc(r.job)}</button>${r.note ? `<div class="faint">${esc(r.note)}</div>` : ""}</td>
+            <td>${r.estimate ? `#${esc(r.estimate)}` : '<span class="faint">—</span>'}</td>
+            <td class="n">${money(r.labor ?? r.amount)}</td><td class="n">${r.housing ? money(r.housing) : '<span class="faint">—</span>'}</td><td class="n"><b>${money(r.amount)}</b></td>
+            <td>${over ? `<span class="pill p-over" title="Paid so far plus this payment is ${money(after)}, more than 10% over the ${money(r.budget)} labor + housing budget">Over budget if paid</span>` : ""}${r.approval_lapsed ? `<span class="pill p-look">Changed since approved</span>` : ""}
+              ${a ? `<div><span class="st ${a.decision === "hold" ? "st-more" : "st-paid"}">${a.decision === "hold" ? "On hold" : "Approved"}</span> <span class="faint">${esc(a.by || "")}${a.note ? ` · ${esc(a.note)}` : ""}</span></div>` : ""}
+              ${st.holding === r.id ? `<form class="pr-hold" data-rhold="${r.id}"><input class="input text-sm" name="note" maxlength="300" placeholder="Why is it on hold?" required><button class="pd-btn" type="submit">Hold</button><button class="pd-btn" type="button" data-rcancel>Cancel</button></form>` : ""}</td>
+            <td class="act">${sign ? (a ? `<button class="pd-btn" type="button" data-rappr="clear" data-id="${r.id}">Undo</button>` : `<button class="pd-btn" type="button" data-rappr="approved" data-id="${r.id}">Approve</button> <button class="pd-btn" type="button" data-rappr="hold" data-id="${r.id}">Hold</button>`) : ""}</td></tr>`;
+        }
+      }
+      h += `</tbody></table></div></section>`;
+    }
+    v.innerHTML = h + `</div>`;
+    if (st.holding) v.querySelector(`form[data-rhold] input`)?.focus();
+  }
+  async function approveRuns(ids, decision, note) {
+    try {
+      await api("/crew-payments/approval", { method: "POST", body: JSON.stringify({ ids, decision, note }) });
+      st.holding = null;
+      await loadRuns();
+      toast(decision === "approved" ? `Approved ${ids.length === 1 ? "" : `${ids.length} payments`}`.trim() : decision === "hold" ? "Put on hold" : "Cleared");
+    } catch (err) { toast(`Couldn't save: ${err?.message || err}`); }
+  }
+
   // ---------- render + events ----------
   function renderView() {
-    $("#vFri").hidden = st.v !== "fri"; $("#vJobs").hidden = st.v !== "jobs"; $("#vPaper").hidden = st.v !== "paper";
+    $("#vFri").hidden = st.v !== "fri"; $("#vRuns").hidden = st.v !== "runs"; $("#vJobs").hidden = st.v !== "jobs"; $("#vPaper").hidden = st.v !== "paper";
     root.querySelectorAll("[data-v]").forEach((x) => x.setAttribute("aria-selected", String(x.dataset.v === st.v)));
-    if (st.v === "fri") renderFri(); else if (st.v === "jobs") renderJobs(); else renderPaper();
+    if (st.v === "fri") renderFri(); else if (st.v === "runs") renderRuns(); else if (st.v === "jobs") renderJobs(); else renderPaper();
   }
   function render() { chips(); renderView(); }
 
@@ -485,6 +568,36 @@ export async function crewPayPage(routeFn) {
     const cr = ev.target.closest("[data-crew]"); if (cr) { const c = cr.dataset.crew; st.open.has(c) ? st.open.delete(c) : st.open.add(c); renderFri(); return; }
     const cc = ev.target.closest("[data-crewcell]"); if (cc) { st.open.add(cc.dataset.crewcell); renderFri(); return; }
     const jb = ev.target.closest("[data-job]"); if (jb) openJob(jb.dataset.job, jb.dataset.jc, jb.dataset.k != null ? +jb.dataset.k : null);
+  });
+  on($("#vRuns"), "click", (ev) => {
+    const ap = ev.target.closest("[data-rappr]");
+    if (ap) {
+      const id = Number(ap.dataset.id);
+      if (ap.dataset.rappr === "clear") { approveRuns([id], null, null); return; }
+      if (ap.dataset.rappr === "hold") { st.holding = id; renderRuns(); return; }
+      approveRuns([id], "approved", null); return;
+    }
+    if (ev.target.closest("[data-rcancel]")) { st.holding = null; renderRuns(); return; }
+    const all = ev.target.closest("[data-rall]");
+    if (all) {
+      const dt = all.dataset.rall;
+      const ids = (R.runs || []).filter((r) => r.date === dt && (!st.crew || r.crew === st.crew) && !r.approval && !(r.budget > 0 && r.paid_on_job + r.amount > r.budget * 1.1)).map((r) => r.id);
+      if (!ids.length) { toast("Nothing to approve: every payment there is decided or flagged."); return; }
+      if (all.dataset.sure !== "1") { all.dataset.sure = "1"; all.textContent = `Approve ${ids.length} payment${ids.length === 1 ? "" : "s"}? Click again`; setTimeout(() => { if (all.isConnected) { all.dataset.sure = ""; all.textContent = "Approve all without a flag"; } }, 4000); return; }
+      approveRuns(ids, "approved", null); return;
+    }
+    const jb = ev.target.closest("[data-job]");
+    if (jb) {
+      const e = jb.dataset.job;
+      if (J[e]) openJob(e, jb.dataset.jc);       // a job outside the page's scope opens its crew pay in Setup
+      else openSetupOverlay({ qboId: e, name: jb.textContent.trim(), moneyTab: "crew", onClose: (changed) => { if (changed) refresh(); } });
+    }
+  });
+  on($("#vRuns"), "submit", (ev) => {
+    const f = ev.target.closest("[data-rhold]"); if (!f) return;
+    ev.preventDefault();
+    const note = String(new FormData(f).get("note") || "").trim(); if (!note) return;
+    approveRuns([Number(f.dataset.rhold)], "hold", note);
   });
   on($("#vJobs"), "click", (ev) => {
     const x = ev.target.closest("[data-xj]"); if (x) { const k = "job:" + x.dataset.xj; st.open.has(k) ? st.open.delete(k) : st.open.add(k); renderJobs(); return; }

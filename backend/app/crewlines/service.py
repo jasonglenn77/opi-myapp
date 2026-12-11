@@ -546,6 +546,32 @@ def bundle(conn, eid):
                       "totals": {"labor": round(sum(x["labor"] for x in lines), 2),
                                  "housing": round(sum(x["housing"] for x in lines), 2)}})
     actuals = burn_down(counted_lines, bills, idx)
+    for e in out_ests:      # what the crew bills paid on the estimate's lines (labor / housing)
+        ls_ = e["lines"]
+        e["totals"]["paid_labor"] = round(sum(x.get("paid_labor", 0.0) for x in ls_), 2)
+        e["totals"]["paid_housing"] = round(sum(x.get("paid_housing", 0.0) for x in ls_), 2)
+    # old "% split across crews" rows not converted yet (read-only; Convert to crew lines)
+    splits = defaultdict(list)
+    for a in conn.execute(text("""SELECT a.estimate_qbo_id, a.company_crew_id, a.pct FROM project_estimate_crew_allocations a
+                                  WHERE a.entity_id = :e ORDER BY a.sort_order, a.id"""), {"e": str(eid)}).mappings():
+        splits[str(a["estimate_qbo_id"])].append({"crew_id": int(a["company_crew_id"]),
+                                                  "crew_name": (idx.get(int(a["company_crew_id"])) or {}).get("company"),
+                                                  "pct": float(a["pct"])})
+    for e in out_ests:
+        e["old_split"] = splits.get(str(e["estimate_qbo_id"])) if e["estimate_qbo_id"] else None
+    # the crew companies on this job (Crew company assigned step + each estimate's paid crew)
+    assigned = []
+    def _add(cid):
+        if cid and cid not in assigned:
+            assigned.append(cid)
+    for rs_ in rng.values():
+        for r in rs_:
+            for c in r["crews"]:
+                _add(c["company_id"])
+    for e in ests:
+        _add(company_of(conn, e.get("header_crew_id"), idx) if e.get("header_crew_id") else None)
+    for s in sch.values():
+        _add(company_of(conn, s.get("crew_id"), idx) if s.get("crew_id") else None)
     # summary: paid / accepted-not-paid / not offered, over the counted lines
     paid = accepted = not_offered = 0.0
     st_by = {}
@@ -563,17 +589,35 @@ def bundle(conn, eid):
         else:
             not_offered += rest
     accepted_ests = [e for e in out_ests if e["counted"]]
+    # 12/11 (Ashley, 7769): the job-level paid-over. `over_crew` is labor paid past a
+    # crew's own lines; `over` also counts everything the crews were paid (older Drive
+    # schedules included) past the labor + housing on the accepted estimates, and crew
+    # labor paid past their contract labor. `over_when_paid` adds the lines not paid yet.
+    contract_labor = round(sum(e["contract_labor"] for e in accepted_ests), 2)
+    planned = round(sum(e["totals"]["labor"] + e["totals"]["housing"] for e in accepted_ests), 2)
+    labor_paid = round(sum(g["labor_paid"] for g in actuals["by_crew"]), 2)
+    housing_paid = round(sum(g["housing_counted"] for g in actuals["by_crew"]), 2)
+    over_crew = round(sum(g["over"] for g in actuals["by_crew"]), 2)
+    over_contract = round(max(0.0, labor_paid - contract_labor), 2) if contract_labor > EPS else 0.0
+    paid_all = round(labor_paid + housing_paid, 2)
+    over = round(max(over_crew, paid_all - planned if planned > EPS else 0.0, over_contract, 0.0), 2)
+    over_when_paid = round(max(over, paid_all + accepted + not_offered - planned if planned > EPS else 0.0, 0.0), 2)
     return {
         "entity_id": str(eid),
         "companies": companies(conn),
+        "assigned_crews": assigned,
         "estimates": out_ests,
         "other_schedules": other,
         "actuals": actuals,
-        "summary": {"contract_labor": round(sum(e["contract_labor"] for e in accepted_ests), 2),
+        "summary": {"contract_labor": contract_labor, "planned": planned,
                     "labor": round(sum(e["totals"]["labor"] for e in accepted_ests), 2),
                     "housing": round(sum(e["totals"]["housing"] for e in accepted_ests), 2),
                     "paid": round(paid, 2), "accepted_not_paid": round(accepted, 2),
                     "not_offered": round(not_offered, 2),
+                    "over": over, "over_crew": over_crew, "over_contract": over_contract, "over_when_paid": over_when_paid,
+                    "paid_all": paid_all, "paid_total": round(sum(g["paid"] for g in actuals["by_crew"]), 2),
+                    "labor_paid": labor_paid, "housing_paid": housing_paid,
+                    "housing_extra": round(sum(g["housing_extra"] for g in actuals["by_crew"]), 2),
                     "pending_labor": round(sum(e["contract_labor"] for e in out_ests if e["status"] == "pending"), 2)},
     }
 
@@ -592,14 +636,21 @@ def paid_map(conn, eid):
 
 
 def burn_down(counted_lines, bills, idx):
-    """Each crew company's bills (labor + its own lodging) pay its lines off across
-    the job, earliest pay date first. Sets line["paid"] and line["state"]."""
-    paid_by = defaultdict(float)
+    """Each crew company's bills pay its lines off across the job, earliest pay
+    date first (12/11 Ashley: labor and housing burn down separately):
+      * Contract Labor bills pay the lines' labor; labor paid beyond all of it
+        covers housing still unpaid (a crew billed housing as labor), the rest is
+        "over" (paid over the schedule);
+      * the crew's own Lodging lines (and old "Contract Labor - Housing" lines) pay
+        the lines' housing, up to the housing on its lines; beyond that it is a
+        Lodging expense (housing_extra), never crew "over".
+    Sets line["paid"], line["paid_labor"], line["paid_housing"] and line["state"]."""
+    lab_by, hz_by = defaultdict(float), defaultdict(float)
     bills_by = defaultdict(list)
     other = []
     for b in bills:
         if b["company_id"]:
-            paid_by[b["company_id"]] += b["amount"]
+            (hz_by if b["kind"] == "housing" else lab_by)[b["company_id"]] += b["amount"]
             bills_by[b["company_id"]].append(b)
         else:
             other.append(b)
@@ -607,22 +658,37 @@ def burn_down(counted_lines, bills, idx):
     for x, _k in counted_lines:
         sched_by[x["crew_id"]].append(x)
     crews_out = []
-    for cid in set(sched_by) | set(paid_by):
+    for cid in set(sched_by) | set(lab_by) | set(hz_by):
         mine = sorted(sched_by.get(cid, []), key=lambda x: (x["pay_date"] or "9999", x["seq"] or 0, str(x["id"])))
-        pool = round(paid_by.get(cid, 0.0), 2)
+        lpool, hpool = round(lab_by.get(cid, 0.0), 2), round(hz_by.get(cid, 0.0), 2)
         for x in mine:
-            cov = round(min(x["amount"], max(0.0, pool)), 2)
-            pool = round(pool - cov, 2)
+            lab = max(0.0, round(float(x["amount"] or 0) - float(x["housing"] or 0), 2))
+            hz = max(0.0, round(float(x["housing"] or 0), 2))
+            pl = round(min(lab, max(0.0, lpool)), 2); lpool = round(lpool - pl, 2)
+            ph = round(min(hz, max(0.0, hpool)), 2); hpool = round(hpool - ph, 2)
+            x["paid_labor"], x["paid_housing"] = pl, ph
+        for x in mine:      # labor paid beyond every line's labor covers unpaid housing
+            gap = round(max(0.0, float(x["housing"] or 0)) - x["paid_housing"], 2)
+            if gap > EPS and lpool > EPS:
+                t = round(min(gap, lpool), 2); lpool = round(lpool - t, 2)
+                x["paid_housing"] = round(x["paid_housing"] + t, 2)
+        for x in mine:
+            cov = round(x["paid_labor"] + x["paid_housing"], 2)
             x["paid"] = cov
             x["state"] = "paid" if cov >= x["amount"] - EPS and x["amount"] > EPS else ("partial" if cov > EPS else "scheduled")
         sched = round(sum(x["amount"] for x in mine), 2)
-        got = round(paid_by.get(cid, 0.0), 2)
+        hz_sched = round(sum(max(0.0, float(x["housing"] or 0)) for x in mine), 2)
+        lab_sched = round(sched - hz_sched, 2)
+        lab_paid, hz_paid = round(lab_by.get(cid, 0.0), 2), round(hz_by.get(cid, 0.0), 2)
+        hz_counted = round(min(hz_paid, hz_sched), 2)
+        got = round(sum(x["paid"] for x in mine) + max(0.0, lpool), 2)     # what counts as crew pay
         c = idx.get(cid) if cid else None
         crews_out.append({"crew_id": cid, "crew_name": (c or {}).get("company") or "No crew set",
-                          "scheduled": sched, "paid": got, "left": round(max(0.0, sched - got), 2),
-                          "over": round(max(0.0, got - sched), 2),
-                          "labor_paid": round(sum(b["amount"] for b in bills_by.get(cid, []) if b["kind"] == "labor"), 2),
-                          "housing_paid": round(sum(b["amount"] for b in bills_by.get(cid, []) if b["kind"] == "housing"), 2),
+                          "scheduled": sched, "labor_scheduled": lab_sched, "housing_scheduled": hz_sched,
+                          "paid": got, "left": round(max(0.0, sched - got), 2),
+                          "over": round(max(0.0, lpool), 2),
+                          "labor_paid": lab_paid, "housing_paid": hz_paid, "housing_counted": hz_counted,
+                          "housing_extra": round(max(0.0, hpool), 2),
                           "bills": bills_by.get(cid, [])})
     crews_out.sort(key=lambda g: -(g["scheduled"] or g["paid"]))
     return {"by_crew": crews_out,
@@ -715,3 +781,111 @@ def build_fill(conn, eid, est, labor_total, keep_after=None, lead=7, fallback_cr
                     "pay_date": u["pay"].isoformat(), "send_invoice_date": (u["pay"] - timedelta(days=lead)).isoformat(),
                     "labor": amt, "note": f"{span} · {len(u['days'])} day{'s' if len(u['days']) != 1 else ''}"})
     return out
+
+
+# ── old "% split across crews" → per-crew lines (12/11, Ashley) ──────────────
+
+def _shares(amount, weights):
+    amount = round(float(amount), 2)
+    tot = sum(weights)
+    out, acc = [], 0.0
+    for i, w in enumerate(weights):
+        if i < len(weights) - 1:
+            s = round(amount * w / tot, 2) if tot > EPS else 0.0
+            acc = round(acc + s, 2)
+        else:
+            s = round(amount - acc, 2)
+        out.append(s)
+    return out
+
+
+def split_plan(conn, eid, q):
+    """What converting one estimate's % split into per-crew lines would do (no
+    writes). Paid / QuickBooks-linked lines stay whole on the crew whose bill
+    paid them; every open line is shared so each crew ends at its % of the labor.
+    {allocs, schedule_id, labor, target{name: $}, lines:[{row, action, crew_id, crew, pay_date,
+     send_invoice_date, labor, housing, status, note, from_amount}], result{name: $}, note}"""
+    allocs = [{"company": int(a["company_crew_id"]), "name": a["name"], "pct": float(a["pct"])}
+              for a in conn.execute(text("""SELECT a.company_crew_id, a.pct, w.name FROM project_estimate_crew_allocations a
+                                            JOIN work_crews w ON w.id = a.company_crew_id
+                                            WHERE a.entity_id = :e AND a.estimate_qbo_id = :q ORDER BY a.sort_order, a.id"""),
+                                       {"e": str(eid), "q": str(q)}).mappings()]
+    item = {"allocs": allocs, "schedule_id": None, "lines": [], "note": "", "labor": 0.0, "target": {}, "result": {}}
+    if not allocs:
+        item["note"] = "This estimate has no % split."
+        return item
+    s = conn.execute(text("SELECT id, crew_id FROM project_payment_schedules WHERE entity_id = :e AND estimate_qbo_id = :q"),
+                     {"e": str(eid), "q": str(q)}).mappings().first()
+    if not s:
+        item["note"] = "No payments yet: only the % split is removed."
+        return item
+    item["schedule_id"] = int(s["id"])
+    ins = [dict(r) for r in conn.execute(text("""
+        SELECT i.id, i.seq, i.pay_date, i.send_invoice_date, i.amount, COALESCE(i.housing, 0) housing, i.status, i.qbo_txn_id, i.note,
+               (SELECT COALESCE(w.parent_id, w.id) FROM qbo_transactions t JOIN work_crews w ON w.vendor_qbo_id = t.vendor_qbo_id
+                 WHERE t.qbo_id = i.qbo_txn_id AND t.entity_type = 'Bill' ORDER BY w.parent_id IS NULL DESC LIMIT 1) bill_company
+        FROM project_payment_installments i WHERE i.schedule_id = :s ORDER BY i.seq, i.id"""), {"s": s["id"]}).mappings()]
+    labor = round(sum(float(i["amount"]) - float(i["housing"]) for i in ins), 2)
+    comps = [a["company"] for a in allocs]
+    names = {a["company"]: a["name"] for a in allocs}
+    target = dict(zip(comps, _shares(labor, [a["pct"] for a in allocs])))
+    left = dict(target)
+    sched_co = None
+    if s["crew_id"]:
+        sched_co = company_of(conn, s["crew_id"])
+    paid = [i for i in ins if i["status"] == "paid" or i["qbo_txn_id"]]
+    open_ = [i for i in ins if i not in paid]
+    for i in paid:
+        c = i["bill_company"] if i["bill_company"] in left else (sched_co if sched_co in left else comps[0])
+        lab = round(float(i["amount"]) - float(i["housing"]), 2)
+        left[c] = round(left[c] - lab, 2)
+        item["lines"].append({"row": int(i["id"]), "action": "keep (paid)", "crew_id": c, "crew": names[c],
+                              "pay_date": _iso(i["pay_date"]), "send_invoice_date": _iso(i["send_invoice_date"]),
+                              "labor": lab, "housing": float(i["housing"]), "status": i["status"], "note": i["note"],
+                              "from_amount": float(i["amount"])})
+    over = {c: -v for c, v in left.items() if v < -EPS}
+    if over:
+        item["note"] = "Paid payments are more than a crew's share: " + ", ".join(f"{names[c]} by ${v:,.2f}" for c, v in over.items())
+    w = [max(0.0, left[c]) for c in comps]
+    if sum(w) <= EPS:
+        w = [a["pct"] for a in allocs]
+    for i in open_:
+        lab = round(float(i["amount"]) - float(i["housing"]), 2)
+        first = True
+        for c, amt in zip(comps, _shares(lab, w)):
+            if amt <= EPS and not first:
+                continue
+            item["lines"].append({"row": int(i["id"]) if first else None, "action": "reuse" if first else "new", "crew_id": c,
+                                  "crew": names[c], "pay_date": _iso(i["pay_date"]), "send_invoice_date": _iso(i["send_invoice_date"]),
+                                  "labor": amt, "housing": float(i["housing"]) if first else 0.0, "status": i["status"] or "pending",
+                                  "note": i["note"], "from_amount": float(i["amount"]), "schedule_item_id": None})
+            first = False
+    item["labor"] = labor
+    item["target"] = {names[c]: target[c] for c in comps}
+    tot = {}
+    for l in item["lines"]:
+        tot[l["crew"]] = round(tot.get(l["crew"], 0) + l["labor"], 2)
+    item["result"] = tot
+    return item
+
+
+def split_apply(conn, eid, q, item):
+    """Write a split_plan: the % rows go, each line gets its crew."""
+    sid = item.get("schedule_id")
+    if sid:
+        seq = conn.execute(text("SELECT COALESCE(MAX(seq), 0) FROM project_payment_installments WHERE schedule_id = :s"),
+                           {"s": sid}).scalar() or 0
+        for l in item["lines"]:
+            if l["row"] is not None:
+                conn.execute(text("""UPDATE project_payment_installments SET crew_id = :c, amount = :a, edited = 1, amount_edited = 1
+                                     WHERE id = :i AND schedule_id = :s"""),
+                             {"c": l["crew_id"], "a": round(l["labor"] + l["housing"], 2), "i": l["row"], "s": sid})
+            else:
+                seq += 1
+                conn.execute(text("""INSERT INTO project_payment_installments (schedule_id, crew_id, seq, pay_date, send_invoice_date,
+                                         amount, status, note, edited, amount_edited)
+                                     VALUES (:s, :c, :seq, :pd, :inv, :a, :st, :nt, 1, 1)"""),
+                             {"s": sid, "c": l["crew_id"], "seq": seq, "pd": l["pay_date"], "inv": l["send_invoice_date"],
+                              "a": l["labor"], "st": l["status"] or "pending", "nt": l["note"]})
+    conn.execute(text("DELETE FROM project_estimate_crew_allocations WHERE entity_id = :e AND estimate_qbo_id = :q"),
+                 {"e": str(eid), "q": str(q)})

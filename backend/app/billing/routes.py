@@ -2078,6 +2078,29 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
          "actuals": cat_acts.get(c, [])}
         for c in sorted(set(cat_est) | set(cat_act))
     ]
+    # 12/11 (owner + Ashley): housing paid to crews comes out of the one Lodging
+    # budget. The planned rows above stay the hotel plan (budget less the crew
+    # housing, so Cash Flow counts each dollar once); this says how the whole
+    # budget is used: hotels OPI books, housing paid to crews, housing still
+    # committed to crews (on unpaid crew pay lines), and what's left.
+    lod = next((x for x in by_category if x["category"] == "Lodging"), None)
+    try:
+        from app.crewlines.service import counted_housing
+        hz_sched = round(counted_housing(conn, entity_id), 2)
+    except Exception:  # noqa: BLE001
+        hz_sched = 0.0
+    hz_paid = round(sum(float(a.get("crew_housing") or 0) for a in actuals), 2)
+    if lod is not None and (hz_sched > EPS or hz_paid > EPS):
+        from app.expenses.routes import _estimate_costs_by_category
+        full = round(float((_estimate_costs_by_category(conn, entity_id, net_housing=False) or {}).get("Lodging") or 0), 2)
+        hotel = round(float(lod["actual"] or 0), 2)
+        crew_part = max(hz_sched, hz_paid)
+        hotel_plan = round(sum(float(r["amount"] or 0) for r in inst_by_cat.get("Lodging", [])), 2)
+        lod["housing"] = {"budget": full, "hotel_actual": hotel, "hotel_planned": hotel_plan,
+                          "crew_scheduled": hz_sched, "crew_paid": hz_paid,
+                          "crew_committed": round(max(0.0, hz_sched - hz_paid), 2),
+                          "left": round(max(0.0, full - hotel - crew_part), 2),
+                          "over": round(max(0.0, hotel + crew_part - full), 2) if full > EPS else 0.0}
     return {
         "estimate_total": estimate_total,
         "spent_qbo": round(spent, 2),

@@ -62,22 +62,26 @@ def _crew_covered(conn):
     if not got:
         return set(), {}
     rows = got[0].get("rows", [])
-    paid_by_sched = {}
-    for r in rows:
-        ids = [s["id"] for s in r.get("schedules") or []]
-        for sid in ids:
-            paid_by_sched[sid] = (tuple(ids), float(r.get("paid") or 0))
+    # 12/11 (crew pay lines): one estimate's schedule can pay several crews, so a
+    # crew's bills burn down only the lines that pay that crew (a line's own crew,
+    # else the schedule's), by the crew company key the snapshot uses ("c<id>")
+    comp = {r[0]: (r[1] or r[0]) for r in conn.execute(text("SELECT id, parent_id FROM work_crews")).all()}
     insts = defaultdict(list)
-    for i in conn.execute(text("""SELECT id, schedule_id, pay_date, amount, status FROM project_payment_installments
-                                  WHERE amount <> 0 ORDER BY pay_date, seq, id""")).mappings():
+    for i in conn.execute(text("""SELECT i.id, i.schedule_id, i.pay_date, i.amount, i.status, COALESCE(i.crew_id, s.crew_id) AS crew_id
+                                  FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
+                                  WHERE i.amount <> 0 ORDER BY i.pay_date, i.seq, i.id""")).mappings():
         insts[i["schedule_id"]].append(i)
+    key_of = lambda i: f"c{comp.get(i['crew_id'], i['crew_id'])}" if i["crew_id"] else "none"
     covered, done = set(), set()
-    for sid, (group, paid) in paid_by_sched.items():
-        if group in done:
+    for r in rows:
+        group = tuple(s["id"] for s in r.get("schedules") or [])
+        ck = r.get("crew_key")
+        if not group or (group, ck) in done:
             continue
-        done.add(group)
-        left = paid
-        rows_ = sorted((i for g in group for i in insts.get(g, [])), key=lambda i: (i["pay_date"] or date.max, i["id"]))
+        done.add((group, ck))
+        left = float(r.get("paid") or 0)
+        rows_ = sorted((i for g in group for i in insts.get(g, []) if ck is None or key_of(i) == ck),
+                       key=lambda i: (i["pay_date"] or date.max, i["id"]))
         for i in rows_:
             amt = float(i["amount"] or 0)
             if i["status"] == "paid":
@@ -151,12 +155,17 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
         # Crew pay
         covered, _ = _crew_covered(conn)
         for r in conn.execute(text("""
-            SELECT i.id, i.pay_date, i.amount, i.note, i.send_invoice_date, s.entity_id,
+            SELECT i.id, i.pay_date, i.amount, i.housing, i.note, i.send_invoice_date, s.entity_id,
+                   s.estimate_qbo_id, s.estimate_doc_number,
                    COALESCE(i.crew_id, s.crew_id) AS crew_id   -- 12/11: a line can name its own crew
             FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
             WHERE i.status <> 'paid' AND i.amount > 0
         """)).mappings():
             if r["id"] in covered:
+                continue
+            # 12/11 (T148): a Pending or Rejected estimate's crew pay isn't owed yet
+            # (schedules with no estimate, e.g. a Drive sheet's, still count)
+            if r["estimate_qbo_id"] and str(r["estimate_qbo_id"]) not in accepted:
                 continue
             p = P.get(str(r["entity_id"]))
             if not p or p["status"] == "canceled":
@@ -165,10 +174,12 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
             state = "no_date" if not when else ("overdue" if when < today else "upcoming")
             if not ((when and s <= when <= e) or (state in ("overdue", "no_date") and (when is None or when >= back))):
                 continue
+            hz = round(float(r["housing"] or 0), 2)
             items.append({"type": "crew", "id": r["id"], "date": _d(when), "due": None, "state": state, "what": "Pay crew",
                           "label": r["note"] or "Crew payment", "amount": round(float(r["amount"]), 2),
+                          "labor": round(float(r["amount"]) - hz, 2), "housing": hz,
                           "entity_id": str(r["entity_id"]), "job": p["display_name"], "pm": p["pms"],
-                          "crew": crews.get(r["crew_id"]) or "No crew set", "ref": None, "pid": p["pid"]})
+                          "crew": crews.get(r["crew_id"]) or "No crew set", "ref": r["estimate_doc_number"], "pid": p["pid"]})
 
         # Planned expenses (no overdue: these are forecasts, paid through bills)
         for r in conn.execute(text("""

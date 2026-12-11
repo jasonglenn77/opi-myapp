@@ -202,7 +202,9 @@ export async function payDatesPage(routeFn) {
 
   // ---------- one line (shared by both views) ----------
   function lineHtml(i, { showJob = false, hl = false } = {}) {
-    const meta = [showJob ? i.pm : null, i.crew, i.ref ? `Est. ${i.ref}` : null, i.due && i.type === "invoice" ? `due ${md(i.due)}` : null].filter(Boolean).join(" · ");
+    // 12/11: a crew payment that includes housing says so (labor + housing = what's sent)
+    const hz = i.type === "crew" && i.housing > 0.5 ? `labor ${money0(i.labor ?? (i.amount - i.housing))} + housing ${money0(i.housing)}` : null;
+    const meta = [showJob ? i.pm : null, i.crew, i.ref ? `Est. ${i.ref}` : null, hz, i.due && i.type === "invoice" ? `due ${md(i.due)}` : null].filter(Boolean).join(" · ");
     return `<div class="ipd-ln${hl ? " hl" : ""}${lateOf(i) ? " lt" : ""}" data-type="${i.type}" data-id="${i.id}">
       <div class="d"><span class="dt">${i.date ? mdy(i.date) : "No date"}</span></div>
       <div class="m">

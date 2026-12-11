@@ -575,9 +575,12 @@ def _extras(conn):
         SELECT project_qbo_id, category, SUM(amount) FROM receipts
         WHERE qbo_line_id IS NULL AND project_qbo_id IS NOT NULL GROUP BY project_qbo_id, category""")).all():
         out["unbilled"][str(e)][RECEIPT_CATEGORY.get(cat, "Other")] += float(amt or 0)
+    # 12/11: a schedule on a Pending or Rejected estimate isn't crew pay (as in Billing
+    # and the Cash Flow forecast); schedules with no QuickBooks estimate still count
     for e, total, lodging in conn.execute(text("""
         SELECT s.entity_id, SUM(i.amount), MAX(s.lodging_included)
         FROM project_payment_schedules s JOIN project_payment_installments i ON i.schedule_id = s.id
+        WHERE """ + NOT_COUNTED_SQL + """
         GROUP BY s.id, s.entity_id""")).all():
         cur = out["crew_sched"].setdefault(str(e), {"total": 0.0, "lodging": 0.0})
         cur["total"] = round(cur["total"] + float(total or 0), 2)
@@ -586,6 +589,14 @@ def _extras(conn):
         SELECT entity_id, at FROM project_closeout_steps WHERE step_key = 'margin' AND status = 'done'""")).all():
         out["closed_out"][str(e)] = str(at)[:10] if at else True
     return out
+
+
+# a payment schedule (alias s) whose estimate's latest QuickBooks copy is Pending or
+# Rejected: not crew pay yet (billing.routes NOT_COUNTED)
+NOT_COUNTED_SQL = """NOT EXISTS (SELECT 1 FROM qbo_transactions t WHERE t.id = (
+                SELECT MAX(t2.id) FROM qbo_transactions t2 WHERE t2.entity_type = 'Estimate'
+                AND t2.customer_qbo_id = s.entity_id AND t2.qbo_id = s.estimate_qbo_id)
+              AND t.txn_status IN ('Pending', 'Rejected'))"""
 
 
 def track(j, today=None):

@@ -186,7 +186,12 @@ def build():
         e = str(s["entity_id"])
         c = co.get(s["crew_id"]) if s["crew_id"] else None
         crew0 = c["name"] if c else "No crew set"
-        rows = insts.get(s["id"], [])
+        # 12/11 (T148): a Pending or Rejected estimate's payments aren't owed: they
+        # stay out of the pay Fridays, the pay runs and every total (the schedule
+        # itself still lists, marked not counted)
+        est_st = ((est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status") or "").lower()
+        counted = est_st not in ("pending", "rejected")
+        rows = insts.get(s["id"], []) if counted else []
         # 12/11 (crew pay lines): a line naming its own crew counts for that crew;
         # one estimate's schedule then shows once per crew it pays
         parts = {}
@@ -208,6 +213,7 @@ def build():
                             "lead": int(s["invoice_lead_days"] or 7),
                             "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in prow), 2),
                             "est_status": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status", ""),
+                            "counted": counted,
                             "est_total": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("total")})
     cyc = Cycle([l["d"] for l in lines])
     k_now = cyc.k(today)

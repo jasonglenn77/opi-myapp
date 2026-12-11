@@ -67,6 +67,7 @@ class LineIn(BaseModel):
     housing: Optional[float] = None
     note: Optional[str] = None
     status: Optional[str] = None          # pending | paid (a payment made outside QuickBooks' match)
+    unlock: Optional[bool] = None         # 12/11 Ashley: change a paid / QuickBooks-matched line on purpose
 
 
 def _check_line(conn, eid, body, idx):
@@ -160,7 +161,8 @@ def add_line(eid: str, key: str, body: LineIn, user=Depends(get_current_user)):
 @router.patch("/project/{eid}/estimate/{key}/lines/{lid}")
 def edit_line(eid: str, key: str, lid: str, body: LineIn, user=Depends(get_current_user)):
     _require(user)
-    given = body.model_fields_set
+    given = set(body.model_fields_set) - {"unlock"}
+    unlocked = bool(body.unlock)
     with engine.begin() as conn:
         idx = S.crew_index(conn)
         est = _est(conn, eid, key)
@@ -169,10 +171,10 @@ def edit_line(eid: str, key: str, lid: str, body: LineIn, user=Depends(get_curre
             if not lid.isdigit():
                 _bad("Line not found", 404)
             before = _inst(conn, int(lid), eid, est["estimate_qbo_id"])
-            if before["qbo_txn_id"] and set(given) - {"note"}:
-                _bad("This line is matched to a QuickBooks bill: only its note can change.")
-            if before["status"] == "paid" and set(given) - {"note", "status"}:
-                _bad("A paid line keeps its amount, crew and date: mark it unpaid first to change them.")
+            if not unlocked and before["qbo_txn_id"] and set(given) - {"note"}:
+                _bad("This line is matched to a QuickBooks bill: unlock it to change more than its note.")
+            if not unlocked and before["status"] == "paid" and set(given) - {"note", "status"}:
+                _bad("A paid line keeps its amount, crew and date: unlock it to change them.")
             sets, p = [], {"i": int(lid)}
             if "crew_id" in given:
                 sets.append("crew_id = :c"); p["c"] = S.company_of(conn, body.crew_id, idx) if body.crew_id else None
@@ -220,6 +222,9 @@ def edit_line(eid: str, key: str, lid: str, body: LineIn, user=Depends(get_curre
             after = dict(conn.execute(text("SELECT * FROM project_payment_installments WHERE id = :i"), {"i": int(lid)}).mappings().first())
             detail = {"entity_id": eid, "estimate": est["doc_number"], "schedule_id": before["schedule_id"],
                       "before": _row_out({k: before[k] for k in after}), "after": _row_out(after)}
+            if unlocked:
+                detail["unlocked"] = True
+                detail["was_locked"] = bool(before["status"] == "paid" or before["qbo_txn_id"] or before.get("sheet_paid"))
             target = ("crew_payment", int(lid))
         else:
             p0 = S.plan_for(conn, eid, est)
@@ -249,7 +254,8 @@ def edit_line(eid: str, key: str, lid: str, body: LineIn, user=Depends(get_curre
             detail = {"entity_id": eid, "estimate": est["doc_number"], "plan_id": pid, "row": k, "before": before,
                       "after": r, "pending": True}
             target = ("pending_co_plan", pid)
-    record_audit(user, "crew_line.update", target[0], target[1], f"{est['doc_number'] or key}", detail)
+    record_audit(user, "crew_line.unlocked_update" if unlocked and est["status"] == "accepted" else "crew_line.update",
+                 target[0], target[1], f"{est['doc_number'] or key}", detail)
     _touch_forecast()
     return {"ok": True}
 
@@ -653,3 +659,38 @@ def accept_offer(offer_id: int, body: Optional[AcceptIn] = None, user=Depends(ge
         return OR.approve(offer_id, OR.ApproveIn(note=body.note), user=user)
     return OR.respond(offer_id, OR.OfferResponse(status="accepted", via=body.via or "other", accepted_date=body.accepted_date,
                                                  note=body.note, proof_document_id=body.proof_document_id), user=user)
+
+
+# ── old % split → per-crew lines ─────────────────────────────────────────────
+
+@router.get("/project/{eid}/estimate/{key}/split-plan")
+def split_plan(eid: str, key: str, user=Depends(get_current_user)):
+    """What "Convert to crew lines" would do (nothing is written)."""
+    _require(user)
+    with engine.connect() as conn:
+        est = _est(conn, eid, key)
+        if not est["estimate_qbo_id"]:
+            _bad("Only a QuickBooks estimate can have a % split")
+        return S.split_plan(conn, eid, est["estimate_qbo_id"])
+
+
+@router.post("/project/{eid}/estimate/{key}/split-convert")
+def split_convert(eid: str, key: str, user=Depends(get_current_user)):
+    """Convert the estimate's % split into per-crew lines and drop the % rows."""
+    _require(user)
+    with engine.begin() as conn:
+        est = _est(conn, eid, key)
+        if not est["estimate_qbo_id"]:
+            _bad("Only a QuickBooks estimate can have a % split")
+        item = S.split_plan(conn, eid, est["estimate_qbo_id"])
+        if not item["allocs"]:
+            _bad("This estimate has no % split left to convert")
+        before = [_row_out(dict(r)) for r in conn.execute(text(
+            "SELECT * FROM project_payment_installments WHERE schedule_id = :s ORDER BY seq, id"),
+            {"s": item["schedule_id"]}).mappings()] if item["schedule_id"] else []
+        S.split_apply(conn, eid, est["estimate_qbo_id"], item)
+    record_audit(user, "crew_split.converted", "payment_schedule", item["schedule_id"], f"{est['doc_number'] or key}",
+                 {"entity_id": eid, "estimate": est["doc_number"], "allocs": item["allocs"], "lines": item["lines"],
+                  "before": before, "note": item["note"]})
+    _touch_forecast()
+    return {"ok": True, "lines": len(item["lines"]), "result": item["result"]}

@@ -913,7 +913,7 @@ function render(container, qboId, D, parts, ui, opts) {
     return all.map((c) => expSection(c, M.rows.filter((r) => r.key.startsWith(`exp:${c.category}:`)), recs, all.length)).join("");
   }
   function expActs(c, recs) {
-    const q = (c.actuals || []).map((x) => ({ date: x.date, who: x.vendor, item: x.source_item && x.source_item !== c.category ? x.source_item : "", doc: x.doc, amount: Number(x.amount) || 0, src: x.type || "QuickBooks" }));
+    const q = (c.actuals || []).map((x) => ({ date: x.date, who: x.vendor, item: Number(x.crew_housing) > 0 ? `Housing paid to the crew${Number(x.amount) > 0.5 ? ` (${money(x.crew_housing)}; ${money(x.amount)} more counts as a hotel)` : ""}` : (x.source_item && x.source_item !== c.category ? x.source_item : ""), doc: x.doc, amount: (Number(x.amount) || 0) + (Number(x.crew_housing) || 0), src: x.type || "QuickBooks" }));
     const r = recs.filter((x) => x.type === c.category).map((x) => ({ date: x.date, who: x.vendor, item: "", doc: "", amount: x.amount, src: "Receipt", rec: true }));
     return q.concat(r).sort((x, y) => String(x.date || "").localeCompare(String(y.date || "")));
   }
@@ -933,7 +933,22 @@ function render(container, qboId, D, parts, ui, opts) {
     const target = planned || Number(c.estimated) || 0;
     const bad = rows.some((r) => r.check && r.check.includes("sp-bad"));
     const open = secOpen(key, nCats <= 3 || bad || rows.some((r) => r.cells.some((x) => !x.paid)));
-    const head = secHead(key, open, `<span class="t">${esc(c.category)}</span>
+    // 12/11 (owner + Ashley): Lodging is one budget. Housing paid to the crews
+    // comes out of it too: hotels OPI books + housing paid to crews + housing
+    // still committed to crews (unpaid crew pay lines) burn it down together.
+    const H = c.category === "Lodging" && c.housing ? c.housing : null;
+    const hzMeter = H ? (() => {
+      const hotel = r2(spent), paidC = Number(H.crew_paid) || 0, comm = Number(H.crew_committed) || 0, bud = Number(H.budget) || 0;
+      const used = hotel + paidC + comm, tot = Math.max(bud, used) || 1;
+      const seg = (v, cls, t) => (v > 0.5 ? `<span class="${cls}" style="width:${(Math.min(v, tot) / tot) * 100}%" title="${esc(t)}"></span>` : "");
+      const over = Math.max(0, used - bud);
+      return `<span class="sp-mini" style="width:120px" title="${esc(`${money(bud)} Lodging budget`)}">${seg(Math.max(0, hotel - over), "sp-m-g", `${money(hotel)} hotels OPI booked`)}${seg(paidC, "sp-m-acc", `${money(paidC)} housing paid to crews`)}${seg(comm, "sp-m-lb", `${money(comm)} housing committed to crews, not paid yet`)}${seg(Math.max(0, bud - used), "sp-m-no", `${money(Math.max(0, bud - used))} left`)}${seg(over, "sp-m-r", `${money(over)} over the budget`)}</span>`;
+    })() : "";
+    const head = H ? secHead(key, open, `<span class="t">${esc(c.category)}</span>
+      <span class="sp-hint">budget ${money(H.budget)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>
+      <span class="m">${hzMeter}<span class="sp-hint">hotels <b style="color:#111827">${money(spent)}</b> · housing paid to crews <b style="color:#111827">${money(H.crew_paid)}</b>${Number(H.crew_committed) > 0.5 ? ` · committed to crews ${money(H.crew_committed)}` : ""} · ${Number(H.over) > 0.5 ? `<span style="color:#be123c;font-weight:700">${money(H.over)} over</span>` : `${money(H.left)} left`}</span>${rows.map((r) => r.check || "").join("")}</span>`,
+      open ? "Fold this expense type away" : "Open its planned rows and what QuickBooks has")
+      : secHead(key, open, `<span class="t">${esc(c.category)}</span>
       <span class="sp-hint">est. ${money(c.estimated)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>
       <span class="m">${miniMeter(spent, target, `${money(spent)} spent of ${money(target)} planned`)}<span class="sp-hint"><b style="color:#111827">${money(spent)}</b> spent of ${money(target)} planned${spent > target + 0.5 && target ? ` · <span style="color:#be123c;font-weight:700">${money(spent - target)} over</span>` : ""}</span>${rows.map((r) => r.check || "").join("")}</span>`,
       open ? "Fold this expense type away" : "Open its planned rows and what QuickBooks has");
@@ -952,8 +967,15 @@ function render(container, qboId, D, parts, ui, opts) {
     const adds = rows.map((r) => (r.add ? `<span>${multi ? `${r.eq ? `#${esc((r.label.match(/#([^<]+)<\/button>/) || [])[1] || "")}` : "Whole job"}: ` : ""}${r.add}</span>` : "")).filter(Boolean).join(" · ");
     return `<div class="sp-es open">${head}<div class="sp-es-b">
       ${adds ? `<div class="sp-acts">${adds}</div>` : ""}
-      <div class="sp-blk"><div class="sp-blk-h"><b>Planned</b><span class="sp-hint">${planned ? `${money(planned)} in ${cells.length} row${cells.length === 1 ? "" : "s"}` : "nothing planned"}</span></div>${plan}</div>
-      <details class="sp-acts-d" style="margin-top:10px" data-sp-dfold="expact:${esc(c.category)}"${ui.folds[`expact:${c.category}`] ? " open" : ""}><summary><span class="car">▸</span>Actual: ${money(c.actual)} in QuickBooks${recSum ? ` + ${money(recSum)} receipts` : ""} <span style="color:rgba(0,0,0,.35)">(${acts.length})</span></summary>${expActTable(acts, `expa:${c.category}`)}</details>
+      ${H ? `<div class="sp-blk"><div class="sp-blk-h"><b>Lodging budget ${money(H.budget)}</b><span class="sp-hint">one budget for hotels OPI books and housing paid to the crews with their payments (Crew pay)</span></div>
+        <div class="sp-win"><table class="sp-tbl"><tbody>
+          <tr><td>Hotels OPI books (planned rows below)</td><td class="n">${money(H.hotel_planned)} planned</td><td class="n"><b>${money(spent)}</b> paid</td></tr>
+          <tr><td>Housing paid to crews (the crew's own Lodging lines in QuickBooks)</td><td class="n">${money(H.crew_scheduled)} on crew pay lines</td><td class="n"><b>${money(H.crew_paid)}</b> paid</td></tr>
+          ${Number(H.crew_committed) > 0.5 ? `<tr><td>Housing committed to crews, not paid yet</td><td class="n"></td><td class="n">${money(H.crew_committed)}</td></tr>` : ""}
+          <tr class="sp-tot"><td>${Number(H.over) > 0.5 ? "Over the budget" : "Left"}</td><td></td><td class="n" style="${Number(H.over) > 0.5 ? "color:#be123c" : ""}">${money(Number(H.over) > 0.5 ? H.over : H.left)}</td></tr>
+        </tbody></table></div></div>` : ""}
+      <div class="sp-blk"><div class="sp-blk-h"><b>${H ? "Hotel plan (OPI books it)" : "Planned"}</b><span class="sp-hint">${planned ? `${money(planned)} in ${cells.length} row${cells.length === 1 ? "" : "s"}` : "nothing planned"}${H ? " · the budget less the housing on crew pay lines" : ""}</span></div>${plan}</div>
+      <details class="sp-acts-d" style="margin-top:10px" data-sp-dfold="expact:${esc(c.category)}"${ui.folds[`expact:${c.category}`] ? " open" : ""}><summary><span class="car">▸</span>Actual: ${money(c.actual)} in QuickBooks${H && Number(H.crew_paid) > 0.5 ? ` + ${money(H.crew_paid)} housing paid to crews` : ""}${recSum ? ` + ${money(recSum)} receipts` : ""} <span style="color:rgba(0,0,0,.35)">(${acts.length})</span></summary>${expActTable(acts, `expa:${c.category}`)}</details>
     </div></div>`;
   }
 

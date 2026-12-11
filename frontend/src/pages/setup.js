@@ -288,6 +288,52 @@ export async function setupPage(routeFn) {
     }).join("");
   }
 
+  // 12/11 (Ashley): the search box's ✕ and Enter
+  function clearSearch() {
+    st.q = ""; st.find = null; clearTimeout(st.findT);
+    const q = document.getElementById("suQ"); if (q) { q.value = ""; q.focus(); }
+    const x = root.querySelector("[data-qclear]"); if (x) x.hidden = true;
+    refreshList();
+  }
+  // the project number a job or found row starts with ("7769 - MAT …" → "7769")
+  const numOf = (name) => { const m = String(name || "").trim().match(/^([0-9][0-9.]*)\b/); return m ? m[1] : ""; };
+  // opens a job; a different tab first when this one doesn't show it
+  function selectJob(key) {
+    st.sel = key; st.open = true;
+    if (!visible().some((j) => j.key === key)) {
+      const j = st.jobs.find((x) => x.key === key);
+      st.kpi = null; st.pm = ""; st.view = j && j.off_list ? "ended" : "all";
+      remember(); render();
+    } else { remember(); root.classList.add("su-open"); refreshList(); renderDetail(); }
+    const el = document.querySelector(`.su-job[data-key="${CSS.escape(key)}"]`);
+    if (el) el.scrollIntoView({ block: "center" });
+    if (isPhone()) window.scrollTo(0, 0);
+  }
+  async function goToSearch() {
+    const q = st.q.trim(); if (!q) return;
+    const ql = q.toLowerCase();
+    // 1) a job on the lists with that project or quote number (any tab)
+    const exact = st.jobs.find((j) => numOf(j.project_name) === q || numOf(j.title) === q || String(j.quote_number || "") === q);
+    let pick = exact;
+    // 2) else the only job the search shows in this tab
+    if (!pick) { const vis = visible(); if (vis.length === 1) pick = vis[0]; }
+    if (pick) { selectJob(pick.key); return; }
+    // 3) else ended / closed projects: the matching number, or the only result
+    try {
+      const r = await api(`/setup/find?q=${encodeURIComponent(q)}`);
+      const rows = r.projects || [];
+      const f = rows.find((p) => String(p.number || numOf(p.name)) === q) || (rows.length === 1 ? rows[0] : null)
+        || rows.find((p) => String(p.name || "").toLowerCase().startsWith(ql));
+      if (!f) { toast(rows.length ? `${rows.length} projects match “${q}”: pick one in the list.` : `No project matches “${q}”.`); st.find = { q, rows }; refreshList(); return; }
+      const onList = st.jobs.find((j) => j.key === f.key);
+      if (!onList) {
+        const row = await api(`/setup/job/${encodeURIComponent(f.key)}`);
+        st.jobs = [{ ...row, off_list: true }, ...st.jobs.filter((x) => x.key !== f.key)];
+      }
+      selectJob(f.key);
+    } catch (err) { toast(`Couldn't open it: ${err?.message || err}`); }
+  }
+
   function render(keepDetail) {
     const pms = [...new Set(st.jobs.flatMap((j) => j.pms || []))].sort();
     const counts = Object.fromEntries(VIEWS.map(([k]) => [k, visible(k, false).length]));
@@ -297,7 +343,7 @@ export async function setupPage(routeFn) {
       ${kpis()}
       <div class="su-bar-row">
         <div class="tabs" role="tablist">${VIEWS.map(([k, l]) => `<button role="tab" class="tab" data-view="${k}" aria-selected="${st.view === k}">${l} <span class="tab-n">${counts[k]}</span></button>`).join("")}</div>
-        <input id="suQ" class="input text-sm su-q" placeholder="Search job, quote # or dealer" value="${escapeHtml(st.q)}">
+        <span class="su-qwrap"><input id="suQ" class="input text-sm su-q" placeholder="Search job, quote # or dealer" value="${escapeHtml(st.q)}" aria-label="Search projects (Enter opens a project number)"><button type="button" class="su-qx" data-qclear aria-label="Clear the search" title="Clear the search" ${st.q ? "" : "hidden"}>✕</button></span>
         ${st.kpi ? `<button type="button" class="su-filter" data-clearkpi>Showing: ${escapeHtml(KPI[st.kpi][0])} <span aria-hidden="true">✕</span></button>` : ""}
         <select id="suPm" class="input text-sm su-pm"><option value="">All PMs</option>${pms.map((p) => `<option${p === st.pm ? " selected" : ""}>${escapeHtml(p)}</option>`).join("")}</select>
         <span class="su-b151"><button type="button" class="pd-btn" id="suB151" ${b151.busy ? "disabled" : ""} title="Re-read the B151 Rolling Revenue tab from Google Drive now, so a job just marked 100% Won shows up here without waiting for tonight's update. (New QuickBooks projects still arrive with the nightly QuickBooks sync.)">${b151.busy ? "Reading the B151…" : "↻ Refresh from B151"}</button><span class="su-b151-txt" id="suB151Txt">${b151Line()}</span></span>
@@ -541,6 +587,15 @@ export async function setupPage(routeFn) {
 #suDetail .su3-pkg-s{font-size:12px;color:rgba(0,0,0,.6);margin-top:2px}
 #suDetail .su3-more{border:1px solid rgba(0,0,0,.1);border-radius:10px;padding:7px 10px}
 #suDetail .su3-more > summary{cursor:pointer;font-size:13px;font-weight:700}
+#suDetail [data-sphead] .sp-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;flex:1 1 100%;box-sizing:border-box}
+@media (min-width:1700px){#suDetail [data-sphead] .sp-tiles{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media (max-width:560px){#suDetail [data-sphead] .sp-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#suDetail [data-sphead] .sp-tile{min-width:0}
+#suDetail [data-su-crews] .c{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.su-qwrap{position:relative;display:inline-flex;align-items:center;max-width:240px;flex:0 1 240px}
+.su-qwrap .su-q{width:100%;max-width:none;padding-right:28px}
+.su-qx{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:rgba(0,0,0,.45);font-size:13px;line-height:1;padding:4px;border-radius:6px;cursor:pointer}
+.su-qx:hover{color:#111827;background:#f1f5f9}
 .su-findh{padding:10px 12px 4px;font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:rgba(0,0,0,.5);border-top:1px solid rgba(0,0,0,.1)}
 #suDetail .su3-h{display:flex;align-items:center;gap:8px;margin:14px 0 6px;font-size:13.5px;font-weight:800;color:#111827}
 #suDetail .su3-n{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:999px;background:#1f3a5f;color:#fff;font-size:11px;font-weight:800}
@@ -691,7 +746,7 @@ export async function setupPage(routeFn) {
       slots: { needs: box.querySelector("[data-needs]"), ...D.slotEls },
       internalId: j.project_internal_id, oldView: () => switchView(true),
       onJump: (go) => jumpSection(go),
-      onRender: (d) => paintMeters(d),
+      onRender: (d) => { paintMeters(d); paintCrewsTile(d, j); },
       onChange: (kind) => {
         // an offer or "Set crew for all" in the panel: the editors and steps follow
         if (kind === "assign") { onAssignChange(D?.j || j, ["panel"]); return; }
@@ -843,9 +898,19 @@ export async function setupPage(routeFn) {
     let pl = Math.min(paid, sched);
     const take = (v) => { const t = Math.min(v, pl); pl -= t; return v - t; };
     let a2 = take(accd), s2 = take(sent), n2 = take(none);
-    if (cs) { lab = cs.labor; hz = cs.housing; sched = cs.total; paid = cs.paid + cs.over; a2 = cs.accepted; s2 = cs.waiting; n2 = cs.notOffered; }
-    D.extra.crew_schedule = sched > 0.5 || paid > 0.5 ? row(bar([[Math.min(paid, sched), "g", "paid in QuickBooks"], [a2, "b", "accepted, not paid"], [s2, "lb", "offered, no answer"], [n2, "n", "not offered yet"], [Math.max(0, paid - sched), "r", "paid over the schedule"]], Math.max(sched, paid)),
-      `${money0(lab)} labor${hz ? ` + ${money0(hz)} housing` : ""} · paid ${money0(paid)}${a2 > 0.5 ? ` · accepted ${money0(a2)}` : ""}${s2 > 0.5 ? ` · waiting ${money0(s2)}` : ""}${n2 > 0.5 ? ` · not offered ${money0(n2)}` : ""}${cs && cs.offersWaiting ? ` · <b style="color:#92400e">${cs.offersWaiting} offer${cs.offersWaiting === 1 ? "" : "s"} waiting for an answer</b>` : ""}${cs && cs.crewAccepted ? ` · <b style="color:#be123c">${cs.crewAccepted} to approve</b>` : ""}`) : "";
+    // 12/11 (Ashley, 7769): paid over shows red. The module's `over` is paid past
+    // a crew's own lines; a newer `paidTotal`/`overTotal`, if present, wins.
+    let crewOver = 0;
+    if (cs) {
+      lab = cs.labor; hz = cs.housing; sched = cs.total; a2 = cs.accepted; s2 = cs.waiting; n2 = cs.notOffered;
+      paid = Number(cs.paidTotal ?? cs.paidAll ?? cs.paid) || 0;   // paidAll: everything the crews were paid
+      crewOver = Number(cs.over) || 0;
+    }
+    const overAll = Math.max(0, paid - sched, cs ? crewOver : 0);   // the module's `over` is the job's paid-over total
+    // the over segment keeps a visible width (a few % of a big job is a sliver)
+    const overSeg = overAll > 0.5 ? Math.max(overAll, Math.max(sched, paid) * 0.04) : 0;
+    D.extra.crew_schedule = sched > 0.5 || paid > 0.5 ? row(bar([[Math.min(paid, sched) - (overSeg - overAll), "g", "paid in QuickBooks"], [a2, "b", "accepted, not paid"], [s2, "lb", "offered, no answer"], [n2, "n", "not offered yet"], [overSeg, "r", `paid over the schedule by ${money0(overAll)}`]], Math.max(sched, paid)),
+      `${money0(lab)} labor${hz ? ` + ${money0(hz)} housing` : ""} · paid ${money0(paid)}${overAll > 0.5 ? ` · <b style="color:#be123c">paid over by ${money0(overAll)}</b>` : (crewOver > 0.5 ? ` · <b style="color:#b45309">${money0(crewOver)} paid past a crew's own payments</b>` : "")}${a2 > 0.5 ? ` · accepted ${money0(a2)}` : ""}${s2 > 0.5 ? ` · waiting ${money0(s2)}` : ""}${n2 > 0.5 ? ` · not offered ${money0(n2)}` : ""}${cs && cs.offersWaiting ? ` · <b style="color:#92400e">${cs.offersWaiting} offer${cs.offersWaiting === 1 ? "" : "s"} waiting for an answer</b>` : ""}${cs && cs.crewAccepted ? ` · <b style="color:#be123c">${cs.crewAccepted} to approve</b>` : ""}`) : "";
     const cats = (b.expenses && b.expenses.by_category) || [];
     const planned = cats.reduce((s, c) => s + (c.weekly || []).reduce((x, w) => x + (Number(w.amount) || 0), 0), 0);
     const actual = cats.reduce((s, c) => s + (Number(c.actual) || 0), 0);
@@ -857,6 +922,37 @@ export async function setupPage(routeFn) {
   // 12/11 (mock): the timeline. One lane per package with a bar per date range
   // (labels inside), days-off ticks, the overage hatched after the job's last day,
   // a "Whole job" lane and a date axis (weekly ticks, monthly on long jobs).
+  // 12/11 (Ashley): a "Crews" tile in the head: the crew companies on the job
+  // (on its date ranges, or paid on an accepted estimate's crew pay lines).
+  // The head belongs to the schedule panel, so the tile is added after each draw.
+  function paintCrewsTile(d, j) {
+    const head = document.querySelector("#suDetail [data-sphead] .sp-tiles");
+    if (!head || !D || !D.j || D.j.key !== j.key) return;
+    const gen = String(d && d.gen || 0);
+    const draw = () => {
+      const t = head.querySelector("[data-su-crews]") || head.appendChild(Object.assign(document.createElement("div"), { className: "sp-tile" }));
+      t.setAttribute("data-su-crews", "");
+      const cr = D.crews;
+      if (!cr) { t.innerHTML = `<div class="l">Crews</div><div class="v">…</div>`; return; }
+      const names = cr.names;
+      t.title = names.length ? `Crew companies on this job: ${names.join(", ")}` : "No crew company on this job's dates or crew pay yet";
+      t.innerHTML = `<div class="l">Crews</div><div class="v">${names.length || "—"}</div><div class="c" style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${names.length ? escapeHtml(names.join(", ")) : "none assigned yet"}</div>`;
+    };
+    draw();
+    if (D.crewsGen === gen) return;
+    D.crewsGen = gen;
+    api(`/crew-lines/project/${encodeURIComponent(j.project_qbo_id)}`).then((cl) => {
+      if (!D || !D.j || D.j.key !== j.key) return;
+      const by = new Map();
+      for (const e of (cl && cl.estimates) || []) {
+        if (e.counted === false || e.status === "rejected" || e.status === "pending") continue;
+        for (const r of e.ranges || []) for (const c of r.crews || []) if (c.company_id) by.set(String(c.company_id), c.name || `Crew ${c.company_id}`);
+        for (const l of e.lines || []) if (l.crew_id && (Number(l.amount) || 0) > 0) by.set(String(l.crew_id), l.crew_name || `Crew ${l.crew_id}`);
+      }
+      D.crews = { names: [...by.values()].sort((a, b) => a.localeCompare(b)) };
+      draw();
+    }).catch(() => { D.crews = { names: [] }; draw(); });
+  }
   async function loadPkgSum(j, el) {
     if (!el || !j.project_qbo_id) return;
     let pk, bn;
@@ -2465,6 +2561,7 @@ export async function setupPage(routeFn) {
       fitSel(); render();
       return;
     }
+    if (e.target.closest("[data-qclear]")) { clearSearch(); return; }
     const fd = e.target.closest("[data-find]");
     if (fd) { openFound(fd.dataset.find, fd); return; }
     const job = e.target.closest(".su-job");
@@ -2478,7 +2575,15 @@ export async function setupPage(routeFn) {
     }
   });
   root.addEventListener("input", (e) => {
-    if (e.target.id === "suQ") { st.q = e.target.value; refreshList(); clearTimeout(st.findT); st.findT = setTimeout(runFind, 300); }
+    if (e.target.id === "suQ") {
+      st.q = e.target.value; refreshList(); clearTimeout(st.findT); st.findT = setTimeout(runFind, 300);
+      const x = root.querySelector("[data-qclear]"); if (x) x.hidden = !st.q;
+    }
+  });
+  // 12/11 (Ashley): Enter on a project number (or the only match) opens it
+  root.addEventListener("keydown", (e) => {
+    if (e.target.id === "suQ" && e.key === "Enter") { e.preventDefault(); goToSearch(); }
+    else if (e.target.id === "suQ" && e.key === "Escape" && st.q) { e.preventDefault(); clearSearch(); }
   });
   root.addEventListener("change", (e) => {
     if (e.target.id === "suPm") { st.pm = e.target.value; if (fitSel()) renderDetail(); refreshList(); }

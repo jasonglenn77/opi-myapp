@@ -39,6 +39,7 @@ from app import snapshots
 router = APIRouter(prefix="/api/closeout", tags=["closeout"])
 CAP = "page.assignment"
 from app.projects import books as BK
+from app.jobcost.service import NOT_COUNTED_SQL   # 12/11: pending/rejected estimates' crew schedules don't count
 CUTOVER = BK.CUTOVER          # jobs ending from here on are the current closeout work (books open until closed out)
 TOL = 1.0               # dollars
 
@@ -183,6 +184,7 @@ def _gather(conn, ids=None, finished_only=None):
             SELECT s.entity_id, SUM(i.amount) FROM project_payment_schedules s
             JOIN project_payment_installments i ON i.schedule_id = s.id
             WHERE s.entity_id IN :ids AND COALESCE(s.source, 'app') <> 'sheet_covered'
+              AND """ + NOT_COUNTED_SQL + """
             GROUP BY s.entity_id""", "ids"), {"ids": rest}).all():
             e = str(r[0])
             d["crew_sched"][e] = _f(r[1])
@@ -860,6 +862,7 @@ def _det_crew(conn, e, money):
             SELECT s.crew_id, SUM(i.amount) FROM project_payment_schedules s
             JOIN project_payment_installments i ON i.schedule_id = s.id
             WHERE s.entity_id = :e AND COALESCE(s.source, 'app') <> 'sheet_covered'
+              AND """ + NOT_COUNTED_SQL + """
             GROUP BY s.crew_id"""), {"e": e}).all():
             name = (co.get(r[0]) or {}).get("name") or "Crew (not set)"
             deal[name]["scheduled"] += _f(r[1])

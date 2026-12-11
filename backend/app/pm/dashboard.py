@@ -104,6 +104,8 @@ def build():
             WHERE s.entity_id IN :e AND i.pay_date BETWEEN :t AND :t2
               AND COALESCE(i.status, '') NOT IN ('paid', 'canceled')
               AND COALESCE(s.source, '') <> 'sheet_covered'
+              AND COALESCE((SELECT t.txn_status FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.qbo_id = s.estimate_qbo_id
+                            ORDER BY t.id DESC LIMIT 1), '') NOT IN ('Pending', 'Rejected')   -- 12/11 (T148): not owed until accepted
             GROUP BY s.entity_id, i.pay_date""", "e"),
                 {"e": eids, "t": today, "t2": today + timedelta(days=70)}).mappings():
             if r["amt"]:

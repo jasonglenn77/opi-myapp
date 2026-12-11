@@ -222,11 +222,17 @@ def _gather(conn, opp_ids=None, extra_eids=None):
     d["est_crews"] = {}
     for r in conn.execute(_q("""
         WITH latest AS (
-          SELECT customer_qbo_id AS e, qbo_id, doc_number, txn_status AS st,
+          SELECT id, customer_qbo_id AS e, qbo_id, doc_number, txn_status AS st,
                  ROW_NUMBER() OVER (PARTITION BY customer_qbo_id, COALESCE(doc_number, qbo_id) ORDER BY id DESC) AS rn
           FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :eids)
         SELECT l.e, l.qbo_id, l.doc_number, b.crew_id, COALESCE(pc.name, wc.name) AS crew,
-               COALESCE(b.pass_through, 0) AS pass_through
+               COALESCE(b.pass_through, 0) AS pass_through,
+               (SELECT COALESCE(SUM(CASE WHEN sl.item_name LIKE 'Contract Labor%'
+                                         THEN COALESCE(sl.cost_amount, sl.amount) ELSE 0 END), 0)
+                FROM qbo_sales_transaction_lines sl WHERE sl.transaction_id = l.id) AS labor,
+               (SELECT COALESCE(SUM(i.amount), 0) FROM project_payment_schedules ps
+                JOIN project_payment_installments i ON i.schedule_id = ps.id
+                WHERE ps.entity_id = l.e AND ps.estimate_qbo_id = l.qbo_id) AS crew_pay
         FROM latest l
         LEFT JOIN project_estimate_billing b ON b.entity_id = l.e AND b.estimate_qbo_id = l.qbo_id
         LEFT JOIN work_crews wc ON wc.id = b.crew_id
@@ -234,6 +240,13 @@ def _gather(conn, opp_ids=None, extra_eids=None):
         WHERE l.rn = 1 AND l.st IN ('Accepted', 'Converted', 'Closed')
         ORDER BY l.e, l.doc_number""", "eids"), {"eids": eids}).mappings():
         d["est_crews"].setdefault(str(r["e"]), []).append(dict(r))
+    # 12/11: crew pay anywhere on the job (older Drive schedules included; not on a
+    # Pending/Rejected estimate): a job with some isn't "no crew needed"
+    from app.jobcost.service import NOT_COUNTED_SQL
+    d["crew_pay_any"] = {str(r[0]): float(r[1] or 0) for r in conn.execute(_q("""
+        SELECT s.entity_id, SUM(i.amount) FROM project_payment_schedules s
+        JOIN project_payment_installments i ON i.schedule_id = s.id
+        WHERE s.entity_id IN :eids AND """ + NOT_COUNTED_SQL + """ GROUP BY s.entity_id""", "eids"), {"eids": eids}).all()}
     d["invoices"] = {r["e"]: dict(r) for r in conn.execute(_q("""
         SELECT customer_qbo_id AS e, COUNT(*) AS n, MIN(txn_date) AS first_date,
                SUBSTRING_INDEX(GROUP_CONCAT(total_amt ORDER BY txn_date, id), ',', 1) AS first_amount
@@ -408,6 +421,15 @@ def _steps(o, d, today):
     ec = d.get("est_crews", {}).get(str(eid), []) if eid else []
     all_pt = bool(ec) and all(str(r["qbo_id"]) in ptset for r in ec)
     PT_NOTE = "Pass-through: billed when the customer asks and paid straight back out"
+    # 2026-12-11 (owner): an accepted estimate with no contract labor needs no crew,
+    # crew pay or offer (like a pass-through, but its other steps still count), unless
+    # crew pay lines were put on it anyway (as the Crew pay step: not needed = no labor, no lines)
+    nolab = {str(r["qbo_id"]) for r in ec if float(r.get("labor") or 0) <= 0.005 and float(r.get("crew_pay") or 0) <= 0.005}
+    if ec and all(str(r["qbo_id"]) in (ptset | nolab) for r in ec) and d.get("crew_pay_any", {}).get(str(eid), 0.0) > 0.005:
+        nolab = set()           # crew pay on the job anyway (an older Drive schedule): it still needs its crew
+    crewless = ptset | nolab
+    no_crew = bool(ec) and not all_pt and all(str(r["qbo_id"]) in crewless for r in ec)
+    NL_NOTE = "No contract labor on the accepted estimates: no crew, crew pay or offer needed"
     fi_rows = d.get("first_inv", {}).get(str(eid), []) if eid else []
     fi_rows = [dict(r, need="not_needed") if str(r["qbo_id"]) in ptset else r for r in fi_rows]
     if all_pt:
@@ -426,13 +448,17 @@ def _steps(o, d, today):
     # offer is sent per estimate from Schedules and shows there).
     if all_pt:
         cs, cd = "not_needed", PT_NOTE
+    elif no_crew:
+        cs, cd = "not_needed", NL_NOTE
     elif ec:
-        miss = [f"#{r['doc_number']}" for r in ec if not r["crew_id"] and str(r["qbo_id"]) not in ptset]
+        miss = [f"#{r['doc_number']}" for r in ec if not r["crew_id"] and str(r["qbo_id"]) not in crewless]
         names = sorted({r["crew"] for r in ec if r["crew"]})
+        nl = [f"#{r['doc_number']}" for r in ec if str(r["qbo_id"]) in nolab and str(r["qbo_id"]) not in ptset]
+        nl_txt = (" · " if names else "") + f"no labor, no crew needed: {', '.join(nl)}" if nl else ""
         if miss:
-            cs, cd = "todo", (f"{', '.join(names)} · " if names else "") + f"no crew yet: {', '.join(miss)}"
+            cs, cd = "todo", (f"{', '.join(names)} · " if names else "") + f"no crew yet: {', '.join(miss)}" + ((" · " + nl_txt.lstrip(" ·")) if nl else "")
         else:
-            cs, cd = "done", ", ".join(names)
+            cs, cd = "done", ", ".join(names) + nl_txt
     elif crews:
         cs, cd = "done", f"Assigned: {', '.join(crews)}"
     else:
@@ -470,7 +496,9 @@ def _steps(o, d, today):
     for key, k, what in (("invoice_schedule", "invoice", "invoice"), ("crew_schedule", "crew", "crew payment"),
                          ("expense_schedule", "expense", "expense")):
         n = d["sched"].get((eid, k), 0) if eid else 0
-        if not has_dates:
+        if key == "crew_schedule" and no_crew:
+            add(key, "not_needed", NL_NOTE)
+        elif not has_dates:
             add(key, "locked", "Built once the start and end dates are set")
         else:
             warn = "No crew company assigned yet" if key == "crew_schedule" and cs != "done" else ""

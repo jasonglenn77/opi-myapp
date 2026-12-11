@@ -135,7 +135,9 @@ def _schedules(conn):
         SELECT s.id, s.entity_id, s.estimate_qbo_id, s.estimate_doc_number, s.crew_id, s.source, s.source_file_id, s.source_file_name,
                s.source_label, s.source_modified, s.lodging_included, s.lodging_note, s.sheet_paid_to_date,
                (SELECT d.id FROM documents d WHERE d.source_drive_id = s.source_file_id
-                 ORDER BY d.entity_id = s.entity_id DESC, d.id DESC LIMIT 1) AS doc_id
+                 ORDER BY d.entity_id = s.entity_id DESC, d.id DESC LIMIT 1) AS doc_id,
+               (SELECT t.txn_status FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.qbo_id = s.estimate_qbo_id
+                 ORDER BY t.id DESC LIMIT 1) AS est_status
         FROM project_payment_schedules s
     """)).mappings().all()
     insts = defaultdict(list)
@@ -187,6 +189,9 @@ def build():
     live = []                    # schedules with money on them
     for s in scheds:
         all_items = [i for i in insts.get(s["id"], []) if float(i["amount"] or 0) != 0]
+        # 12/11 (T148): a Pending or Rejected estimate's payments aren't owed yet
+        if (s.get("est_status") or "").lower() in ("pending", "rejected"):
+            continue
         e = str(s["entity_id"])
         if not all_items:
             continue
@@ -434,7 +439,7 @@ def build():
         if not j or j["state"] == "finished" and not in_scope(j):
             continue
         t = job_totals[e]
-        budget = j["est"].get(LAB, 0.0) + (j.get("pend") or {}).get(LAB, 0.0) + t["lodging"]
+        budget = j["est"].get(LAB, 0.0) + t["lodging"]     # 12/11: accepted estimates only
         cr = rows[(e, key)]
         for i in items:
             d = i["pay_date"]
@@ -442,8 +447,10 @@ def build():
                 continue
             if d <= today and cr["paid"] >= cr["to_date"] - _tol(cr["to_date"]):
                 continue          # bills don't match rows one to one: the crew is paid up on this job
+            hz = round(float(i.get("housing") or 0), 2)
             run_rows.append({"id": i["id"], "date": str(d), "send_invoice": str(i["send_invoice_date"]) if i["send_invoice_date"] else None,
                              "entity_id": e, "job": j["name"], "pm": j["pm"], "crew": rows[(e, key)]["crew"], "amount": float(i["amount"]),
+                             "housing": hz, "labor": round(float(i["amount"]) - hz, 2), "estimate": s["estimate_doc_number"],
                              "note": i["note"], "file": s["source_file_name"], "doc_id": s["doc_id"],
                              "paid_on_job": round(t["paid"], 2), "budget": round(budget, 2)})
     run_rows.sort(key=lambda r: (r["date"], r["crew"], r["job"]))
