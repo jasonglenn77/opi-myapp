@@ -490,7 +490,7 @@ export async function crewPayPage(routeFn) {
   on(pane, "click", (ev) => {
     const t = ev.target;
     if (t.closest("#cpX")) return closeJob();
-    if (t.closest("#cpBilling")) { const e = st.job; openSetupOverlay({ qboId: e, name: J[e]?.name, onClose: (changed) => { if (changed) { st.extra[e] = null; refresh(); } } }); return; }
+    if (t.closest("#cpBilling")) { const e = st.job; openSetupOverlay({ qboId: e, name: J[e]?.name, moneyTab: "crew", onClose: (changed) => { if (changed) { st.extra[e] = null; refresh(); } } }); return; }
     const sh = t.closest("[data-sheet]"); if (sh) { openDocViewer({ drive: sh.dataset.sheet, filename: sh.dataset.fn }); return; }
     const dc = t.closest("[data-dec]"); if (dc) { st.deciding = dc.dataset.dec; renderPane(); const sel = pane.querySelector(`form[data-decide] select`); if (sel) { sel.value = dc.dataset.st; pane.querySelector("form[data-decide] input")?.focus(); } return; }
     const rd = t.closest("[data-redo]"); if (rd) { st.deciding = rd.dataset.redo; renderPane(); return; }

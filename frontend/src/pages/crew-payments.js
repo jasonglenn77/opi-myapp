@@ -367,7 +367,7 @@ function openJobPanel(entityId, name, onChange) {
   wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
   wrap.querySelector("[data-x]").addEventListener("click", close);
   wrap.querySelector("[data-forms]").addEventListener("click", () => openFormsPanel(entityId, name));
-  wrap.querySelector("[data-billing]").addEventListener("click", () => openSetupOverlay({ qboId: entityId, name, onClose: (changed) => { if (changed) { dirty = true; load(); } } }));
+  wrap.querySelector("[data-billing]").addEventListener("click", () => openSetupOverlay({ qboId: entityId, name, moneyTab: "crew", onClose: (changed) => { if (changed) { dirty = true; load(); } } }));
 
   const ACTION = { "crew_payment.update": "Changed a payment", "crew_payment.add": "Added a payment", "crew_payment.delete": "Removed a payment", "crew_payment.approved": "Approved", "crew_payment.hold": "Put on hold", "crew_payment.approval_cleared": "Cleared approval", "crew_schedule.lodging": "Set lodging included", "crew_schedule.housing": "Set housing in crew pay", "crew_schedule.crew": "Changed the crew", "crew_schedule.generate": "Built a schedule", "crew_schedule.delete": "Removed a schedule", "crew_review.decision": "Recorded a decision" };
   const logDetail = (l) => {

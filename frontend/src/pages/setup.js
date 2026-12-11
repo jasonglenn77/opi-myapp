@@ -28,6 +28,7 @@ import { mountHistory } from "./setup-history.js";
 import { stepCardHtml, bindStepCards } from "../utils/stepcards.js";
 import { projectLink } from "../utils/ui.js";
 import { toast } from "../utils/help.js";
+import { openDocsOverlay } from "../utils/docs-overlay.js";
 import { getMe } from "../api.js";
 
 const day = (s) => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`).toLocaleDateString([], { month: "short", day: "numeric", year: "2-digit" }) : "—";
@@ -349,8 +350,7 @@ export async function setupPage(routeFn) {
         </div>
         <div class="flex flex-wrap gap-2 mt-3 items-center" data-flags>
           ${j.life ? chip(`Status: ${j.life.label}`, LIFE[j.life.status] || C.quiet, "Worked out from the job: set up, started, ended, closed out") : ""}
-          ${j.project_qbo_id ? `<a class="pd-btn" href="${projectLink(j.project_qbo_id)}">Open workspace</a>` : ""}
-          ${j.opportunity_id ? `<button class="pd-btn" data-act="pipeline">Open in Pipeline</button>` : `<span class="text-xs text-black/45">No pipeline row</span>`}
+          ${j.project_qbo_id ? `<button type="button" class="pd-btn" data-act="docs" title="The job's Documents folders (POs, drawings, offers, notes), over this page">📁 Documents</button>` : ""}
           ${j.project_qbo_id ? `<button class="pd-btn" data-act="history" title="Estimates, POs, Job Schedule, crew pay and invoices on one page (read-only)">Job history</button>` : ""}
           ${j.project_qbo_id ? `<button class="pd-btn" data-act="spview" title="The Dates, Crew and Schedules cards: the new shared Assignment &amp; schedule panel, or the old editors">${useOldView() ? "Use the new view" : "Use the old view"}</button>` : ""}
           ${moreMenuHtml(j)}
@@ -385,7 +385,7 @@ export async function setupPage(routeFn) {
       root.classList.remove("su-open");
       document.querySelector(`.su-job[data-key="${CSS.escape(j.key)}"]`)?.scrollIntoView({ block: "center" });
     });
-    box.querySelector("[data-act=pipeline]")?.addEventListener("click", () => openPipelineDrawer(j));
+    box.querySelector("[data-act=docs]")?.addEventListener("click", () => openDocsOverlay(j.project_qbo_id, j.project_name || j.title));
     box.querySelector("[data-act=spview]")?.addEventListener("click", () => switchView(!useOldView()));
     wireMore(j, box);
     const hist = box.querySelector("[data-history]");
@@ -521,9 +521,7 @@ export async function setupPage(routeFn) {
         </div>
         <div class="su2-top mt-3" data-flags>
           ${j.life ? chip(`Status: ${j.life.label}`, LIFE[j.life.status] || C.quiet, "Worked out from the job: set up, started, ended, closed out") : ""}
-          <a class="pd-btn" href="${projectLink(j.project_qbo_id)}">Open workspace</a>
-          <a class="pd-btn" href="${projectLink(j.project_qbo_id, "documents")}" data-docslink title="The job's Documents folders (POs, drawings, offers, notes) in the project workspace">📁 Documents<span data-docsn></span></a>
-          ${j.opportunity_id ? `<button class="pd-btn" data-act="pipeline">Open in Pipeline</button>` : ""}
+          ${j.project_qbo_id ? `<button type="button" class="pd-btn" data-act="docs" title="The job's Documents folders (POs, drawings, offers, notes), over this page">📁 Documents<span data-docsn></span></button>` : ""}
           <button class="pd-btn" data-act="history" title="Estimates, POs, Job Schedule, crew pay and invoices on one page (read-only)">Job history</button>
           ${moreMenuHtml(j)}
           <button class="pd-btn" data-act="spview" title="Go back to the step cards with the old editors">Use the old view</button>
@@ -553,7 +551,7 @@ export async function setupPage(routeFn) {
       root.classList.remove("su-open");
       document.querySelector(`.su-job[data-key="${CSS.escape(j.key)}"]`)?.scrollIntoView({ block: "center" });
     });
-    box.querySelector("[data-act=pipeline]")?.addEventListener("click", () => openPipelineDrawer(j));
+    box.querySelector("[data-act=docs]")?.addEventListener("click", () => openDocsOverlay(j.project_qbo_id, j.project_name || j.title));
     box.querySelector("[data-act=spview]")?.addEventListener("click", () => switchView(true));
     // 12/9 (#8): the Documents folders, with how many files are in them
     getDocs(j).then((files) => {
@@ -850,7 +848,6 @@ export async function setupPage(routeFn) {
         </dl>
         <div class="text-xs text-black/55 mt-3">Canceled projects leave Setup, Schedules and Cash Flow but stay in QuickBooks. Restore puts every schedule line back; its status then follows its dates again.</div>
         <div class="flex flex-wrap gap-2 mt-3">
-          <a class="pd-btn" href="${projectLink(c.project_qbo_id)}">Open workspace</a>
           <button type="button" class="pd-btn" data-act="restore">Restore…</button>
         </div>
         <form data-restoreform style="display:none" class="mt-3 rounded-lg border border-black/15 bg-slate-50 p-3 grid gap-2">
@@ -1514,41 +1511,6 @@ export async function setupPage(routeFn) {
         toast(r && r.due_from_terms ? `Saved. Due date set from the terms (${r.due_from_terms.replace("due = ", "")}).` : "Saved. Billing & Schedule and Cash Flow follow.");
       } catch (e) { toast(`Couldn't save: ${e?.message || e}`); }
     }));
-  }
-
-  // ── Pipeline record in a side drawer ────────────────────────────────────
-  async function openPipelineDrawer(j) {
-    const wrap = document.createElement("div");
-    wrap.className = "pd-backdrop";
-    wrap.innerHTML = `<div class="pd-panel" role="dialog" aria-modal="true" aria-label="Pipeline record" style="width:min(720px,96vw)">
-      <div class="pd-head"><div class="pd-title"><div class="pd-name">${escapeHtml(j.title || "")}</div><div class="pd-sub">Pipeline · quote #${escapeHtml(String(j.quote_number || ""))}</div></div>
-        <a class="pd-btn" href="#/pipeline">Open the Pipeline page</a>
-        <button class="pd-x" data-x aria-label="Close">×</button></div>
-      <div class="pd-body"><div class="card p-4 text-sm" data-pbody>Loading…</div></div></div>`;
-    document.body.appendChild(wrap);
-    const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
-    const onKey = (e) => { if (e.key === "Escape") close(); };
-    document.addEventListener("keydown", onKey);
-    wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]")) close(); });
-    const el = wrap.querySelector("[data-pbody]");
-    try {
-      const [{ opportunity: o }, files] = await Promise.all([api(`/opportunities/${j.opportunity_id}`), getDocs(j).catch(() => ({}))]);
-      const f = (k, v) => (v == null || v === "" ? "" : `<div><span>${k}</span><b>${v}</b></div>`);
-      const pct = (v) => (v == null ? null : `${(Number(v) * (Number(v) <= 1 ? 100 : 1)).toFixed(1)}%`);
-      const docs = ["4_quotes", "5_purchase_orders", "1_request_for_quote", "2_drawings_calcs"].flatMap((k) => (files[k] || []).filter((x) => !x.link_only).slice(0, 4));
-      el.innerHTML = `<div class="su-facts">
-          ${f("Status", escapeHtml(o.pipeline_status || o.status || ""))}${f("Customer", escapeHtml(o.customer_name || ""))}${f("Contact", escapeHtml(o.contact_name || ""))}
-          ${f("Estimator", escapeHtml(o.estimator_name || o.quoted_by || ""))}${f("RFQ received", day(o.rfq_received_date || o.received_at))}${f("Quote sent", day(o.quote_sent_date || o.sent_at))}
-          ${f("Won", day(o.order_date || o.decided_at))}${f("Contract value", o.contract_value != null ? money2(o.contract_value) : null)}${f("Order value", o.order_value != null ? money2(o.order_value) : null)}
-          ${f("OH&amp;P", o.ohp_pct != null ? `${pct(o.ohp_pct)}${o.ohp_amount ? ` · ${money0(o.ohp_amount)}` : ""}` : null)}${f("Labor days", o.labor_days)}${f("Travel days", o.travel_days)}
-          ${f("Target dates", o.target_start_date ? `${day(o.target_start_date)} to ${day(o.target_end_date)}` : null)}${f("Revisions", o.total_revisions || o.revision_count)}
-          ${f("Last contact", o.last_contact_date ? `${day(o.last_contact_date)}${o.last_comm_type ? ` · ${escapeHtml(o.last_comm_type)}` : ""}` : null)}${f("Follow-ups", o.follow_up_count)}
-        </div>
-        ${o.workbook_url ? `<div class="mt-3"><a class="pd-btn" href="${escapeHtml(o.workbook_url)}" target="_blank" rel="noopener">Quoting Metrics workbook ↗</a></div>` : ""}
-        ${o.notes ? `<div class="mt-3 text-xs text-black/70 whitespace-pre-line">${escapeHtml(o.notes)}</div>` : ""}
-        ${docs.length ? `<div class="text-[10px] uppercase tracking-wide font-bold text-black/45 mt-3 mb-1">Documents</div>${docs.map(docBtn).join("")}` : ""}`;
-      wireDocs(el);
-    } catch (e) { el.textContent = `Couldn't load the pipeline record: ${e?.message || e}`; }
   }
 
   // Each Assignment card shows only its part of the assignment editor (the same

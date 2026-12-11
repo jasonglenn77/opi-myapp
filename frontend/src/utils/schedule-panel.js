@@ -17,8 +17,8 @@
 //          up by pay Friday and crew company with the QuickBooks crew bills (filed
 //          against the project, never an estimate) on their nearest payday; one
 //          section per expense type with planned rows, actuals, receipts and a
-//          spent bar. A three-bar money summary on top. List (default, remembered
-//          in localStorage "sp-money-view") or Grid. A cell opens a small editor.
+//          spent bar. The three-bar money summary sits at the foot (12/9). List only
+//          (Grid retired 12/9); invoice rows are edited in place.
 //
 // UI only: every save goes through the endpoints the old screens use
 // (packages, payments, invoices, expenses, offers), so nothing is calculated
@@ -35,17 +35,13 @@ import { api } from "../api.js";
 import { escapeHtml as esc } from "./html.js";
 import "./estimate-pane.js";
 import { mountAssignmentPanel } from "../pages/assignment-panel.js";
-import { mountBillingPanel, openEstimateOfferModal, openCrewSplitEditor, parseDateInput, parseNumInput, dailyBasis } from "../pages/billing.js";
+import { openEstimateOfferModal, openCrewSplitEditor, parseDateInput, parseNumInput, dailyBasis } from "../pages/billing.js";
 import { mountPendingPlans } from "./pending-plans.js";
 import { entryLabel, toDraftEntry } from "./crew-editor.js";
 
 const ALL_PARTS = ["head", "needs", "who", "money"];
 // 12/9 (owner): the money schedule opens as a list; Grid is a click away and the
 // choice is remembered on this computer.
-const VIEW_KEY = "sp-money-view";
-const lsGet = (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
-const moneyView = () => (lsGet(VIEW_KEY) === "grid" ? "grid" : "list");
 
 // ── formats ─────────────────────────────────────────────────────────────────
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -54,6 +50,9 @@ const dObj = (iso) => { const [y, m, d] = isoOf(iso).split("-").map(Number); ret
 export const fmtD = (iso) => { if (!iso) return "—"; const [y, m, d] = isoOf(iso).split("-"); return `${DOW[dObj(iso).getDay()]} ${m}/${d}/${y.slice(2)}`; };
 const mdy = (iso) => { if (!iso) return ""; const [y, m, d] = isoOf(iso).split("-"); return `${m}/${d}/${y.slice(2)}`; };
 const money = (n) => (n == null || n === "" ? "—" : `${Number(n) < 0 ? "-" : ""}$${Math.round(Math.abs(Number(n))).toLocaleString("en-US")}`);
+const qbUrl = (id) => `https://qbo.intuit.com/app/invoice?txnId=${encodeURIComponent(id)}`;
+const DOTC = { realized: "#047857", committed: "#111827", retainage: "#7c3aed", partial: "#d97706" };
+const money2 = (n) => `${Number(n) < 0 ? "-" : ""}$${Math.abs(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const num2 = (v) => (v == null || v === "" ? "" : (Math.round(Number(v) * 100) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 }));
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const pmName = (pm) => (pm ? (`${pm.first_name || ""} ${pm.last_name || ""}`.trim() || pm.email || `PM ${pm.id}`) : "");
@@ -210,6 +209,50 @@ button.sp-chip:hover{filter:brightness(.96);text-decoration:underline}
 .sp-acts{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;padding:7px 14px 2px;font-size:11.5px;color:rgba(0,0,0,.6)}
 .sp-tbl td.sp-qb{background:#f8fafc;border-left:1px dashed rgba(0,0,0,.15);white-space:nowrap}
 .sp-tbl th:last-child{white-space:nowrap}
+/* 12/9 (third pass): the invoice rows, edited in place */
+.sp-ie{font:inherit;font-size:12.5px;color:#111827;background:transparent;border:1px solid transparent;border-radius:6px;padding:3px 6px;outline:none;width:100%;min-width:0}
+.sp-ie:hover:not(:disabled){border-color:rgba(0,0,0,.22)}
+.sp-ie:focus{border-color:#2563eb;background:#fff;box-shadow:0 0 0 2px #dbeafe}
+.sp-ie:disabled{color:rgba(0,0,0,.6)}
+.sp-ie.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;width:7.4em}
+.sp-ie.pct{text-align:right;width:3.6em;font-variant-numeric:tabular-nums;color:rgba(0,0,0,.6)}
+.sp-dt{display:inline-flex;align-items:center;position:relative}
+.sp-dt .sp-ie{width:6.6em;font-variant-numeric:tabular-nums;padding-right:22px}
+.sp-dt button{position:absolute;right:4px;background:none;border:0;cursor:pointer;color:rgba(0,0,0,.38);padding:0;font-size:11px;line-height:1}
+.sp-dt button:hover{color:#2563eb}
+.sp-dt input[type=date]{position:absolute;left:0;bottom:0;opacity:0;width:0;height:0;pointer-events:none}
+.sp-db{display:inline-flex;gap:4px;align-items:center;font-size:10px;font-weight:700;border-radius:5px;padding:1px 6px;margin:2px 0 0 6px;border:1px solid;white-space:nowrap}
+.sp-db.auto{color:#075985;background:#f0f9ff;border-color:#bae6fd}
+.sp-db.man{color:#92400e;background:#fffbeb;border-color:#fde68a}
+.sp-db.qb{color:#334155;background:#f8fafc;border-color:#e2e8f0}
+.sp-db button{background:none;border:0;padding:0;color:#2563eb;font-weight:800;cursor:pointer;font-size:10px}
+.sp-tbl.sp-ms td{vertical-align:middle;padding:5px 8px;border-bottom:1px solid rgba(0,0,0,.09)}
+.sp-tbl.sp-ms th{padding:6px 8px;border-bottom:1px solid rgba(0,0,0,.18)}
+.sp-ms .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;flex:none}
+.sp-ms .amt{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}
+.sp-delb{background:none;border:0;color:rgba(0,0,0,.3);cursor:pointer;font-size:13px;padding:0 2px}
+.sp-delb:hover{color:#be123c}
+.sp-delb.armed{color:#be123c;font-size:11px;font-weight:700}
+.sp-msum{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:7px 14px;font-size:11.5px;color:rgba(0,0,0,.58);font-variant-numeric:tabular-nums}
+.sp-msum.bad{background:#fff1f2;color:#9f1239;border-top:1px solid #fecdd3;border-bottom:1px solid #fecdd3}
+.sp-madd{padding:6px 14px 8px}
+.sp-madd .sp-link{font-size:12px}
+.sp-acts-d{border-top:1px solid rgba(0,0,0,.1);background:#fbfcfd}
+.sp-acts-d > summary{cursor:pointer;list-style:none;padding:8px 14px;font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:rgba(0,0,0,.5);user-select:none}
+.sp-acts-d > summary::-webkit-details-marker{display:none}
+.sp-acts-d > summary:hover{color:#111827}
+.sp-acts-d .car{display:inline-block;transition:transform .15s;margin-right:5px}
+.sp-acts-d[open] > summary .car{transform:rotate(90deg)}
+.sp-acts-d .sp-tbl{background:#fff}
+.sp-terms{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:999px;padding:2px 10px;cursor:pointer}
+.sp-terms:hover{background:#d1fae5}
+.sp-qbl{color:#2563eb;font-weight:700;text-decoration:none}
+.sp-qbl:hover{text-decoration:underline}
+.sp-footer{border-top:2px solid rgba(0,0,0,.14);background:#fbfcfd;padding-top:10px}
+.sp-footer .sp-sum-h{padding:0 14px 6px;font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:rgba(0,0,0,.5)}
+.sp-tl{display:inline-block;width:150px;height:8px;background:#e2e8f0;border-radius:4px;position:relative;vertical-align:middle;margin:0 6px 0 8px;overflow:hidden}
+.sp-tl i{position:absolute;top:0;bottom:0;background:#4f7f61;border-radius:3px}
+.sp-days{font-weight:600;color:#334155}
 @media (max-width:700px){.sp-sum1{grid-template-columns:minmax(0,1fr);gap:3px}.sp-sum1 .sr{text-align:left}}
 `;
 (function inject() {
@@ -299,7 +342,7 @@ function busy(btn, on) { if (btn) { btn.disabled = on; } }
 
 // ── state per mounted container ──────────────────────────────────────────────
 function uiOf(container, opts) {
-  if (!container._sp) container._sp = { tab: opts.tab || "crew", view: {}, all: {}, folds: {}, x: null, xEl: null, hist: false, roll: false };
+  if (!container._sp) container._sp = { tab: opts.tab || "inv", view: {}, all: {}, folds: {}, x: null, xEl: null, hist: false, roll: false };
   return container._sp;
 }
 
@@ -355,6 +398,15 @@ function render(container, qboId, D, parts, ui, opts) {
     const pmTxt = pmIds.map((id) => pmName(pms.find((x) => String(x.id) === id))).filter(Boolean).join(", ");
     const prof = f.est_profit;
     const slotted = !!opts.headSlot;
+    // 12/9 (owner): labor days. Quoted = the estimators' labor days (crew-days) on
+    // each accepted estimate's Pipeline row; planned = weekdays inside the
+    // packages' date ranges, less days off (packages/service.spans_and_days).
+    const accE = (pk?.estimates || []).filter((x) => x.accepted);
+    const qd = r2(accE.reduce((s, x) => s + (Number(x.labor_days) || 0), 0));
+    const qMiss = accE.filter((x) => !Number(x.labor_days)).map((x) => `#${x.doc_number}`);
+    const anyPlan = (pk?.packages || []).some((x) => x.planned_days != null);
+    const plDays = (pk?.packages || []).reduce((s, x) => s + (Number(x.planned_days) || 0), 0);
+    const daysTip = `Quoted: the estimators' labor days (crew-days) from each accepted estimate's Pipeline row (the Quoting Metrics workbook or the app's quoting).${qMiss.length ? ` Not quoted: ${qMiss.join(", ")}.` : ""} Planned: weekdays (Mon-Fri) inside the packages' date ranges, less days off; overage days not counted.`;
     headHtml = `<div class="${slotted ? "sp-headin" : "card"}"><div class="sp-head">
       <div class="sp-title">${slotted ? "" : `<div class="sp-name">${esc(p.name || "Project")}</div>`}
         <div class="sp-sub"><span>${esc(p.customer_name || "")}</span>${pmTxt ? `<span>PM ${esc(pmTxt)}</span>` : ""}<span>${p.start_date ? `${fmtD(p.start_date)} – ${fmtD(p.end_date)}` : "No dates yet"}</span>
@@ -365,6 +417,8 @@ function render(container, qboId, D, parts, ui, opts) {
         <div class="sp-tile"><div class="l">Collected</div><div class="v">${money(est.collected)}</div>${est.open_ar ? `<div class="c">${money(est.open_ar)} open A/R</div>` : ""}</div>
         <div class="sp-tile"><div class="l">Crew left to pay</div><div class="v">${money(kpis.crew_left)}</div></div>
         <div class="sp-tile" title="Same as the Projects Dashboard: accepted estimates minus their estimated cost (QuickBooks)"><div class="l">Est. profit</div><div class="v" style="${prof != null && prof < 0 ? "color:#be123c" : ""}">${prof == null ? "—" : money(prof)}</div><div class="c">${f.est_margin_pct != null ? `${f.est_margin_pct}% margin` : "no estimate cost yet"}</div></div>
+        <div class="sp-tile" title="${esc(daysTip)}"><div class="l">Labor days</div><div class="v">${qd ? num2(qd) : "—"}<span style="font-size:11px;font-weight:600;color:rgba(0,0,0,.5)"> ${qd ? "quoted" : "not quoted"}</span></div>
+          <div class="c">${anyPlan ? `${plDays} planned work days` : "dates not set"}</div>${qd && qMiss.length ? `<div class="c">${qMiss.length} estimate${qMiss.length === 1 ? "" : "s"} not quoted</div>` : ""}</div>
       </div></div>
       ${ui.hist ? `<div data-sp-histbox style="border-top:1px solid rgba(0,0,0,.1);max-height:320px;overflow:auto"><div class="sp-hint" style="padding:10px 14px">Loading…</div></div>` : ""}</div>`;
     if (!slotted) html.push(headHtml);
@@ -449,8 +503,7 @@ function render(container, qboId, D, parts, ui, opts) {
     for (const pkg of pk.packages) {
       const mine = (pk.estimates || []).filter((e) => e.package_id === pkg.id && e.accepted);
       const notCounted = (pk.estimates || []).filter((e) => e.package_id === pkg.id && !e.accepted && e.status !== "Pending");
-      const brk = (pkg.breaks || []).length;
-      rows.push(`<tr class="sp-grp"><td colspan="7"><span>${esc(pkg.name)}</span> · ${pkg.start ? `${fmtD(pkg.start)} – ${fmtD(pkg.end)}` : "No dates yet"}${brk ? ` · ${brk} break${brk === 1 ? "" : "s"}` : ""} · ${mine.length} estimate${mine.length === 1 ? "" : "s"} · ${money(pkg.accepted_total)}
+      rows.push(`<tr class="sp-grp"><td colspan="7"><span>${esc(pkg.name)}</span> · ${pkg.start ? `${fmtD(pkg.start)} – ${fmtD(pkg.end)}` : "No dates yet"}${pkgTimeline(pkg)}${pkgDays(pkg)} · ${mine.length} estimate${mine.length === 1 ? "" : "s"} · ${money(pkg.accepted_total)}
         <button type="button" class="sp-link" style="margin-left:8px;font-size:11.5px" data-sp-x="dates:${pkg.id}">${ui.x === `dates:${pkg.id}` ? "Close dates" : "Dates, ranges & details"}</button>
         <button type="button" class="sp-link" style="margin-left:8px;font-size:11.5px" data-sp-x="crew:${pkg.id}">${ui.x === `crew:${pkg.id}` ? "Close crew" : "Crew on site"}</button>
         ${notCounted.length ? `<span class="s" style="font-weight:500;margin-left:8px">Not counted: ${notCounted.map((e) => `#${esc(e.doc_number)} (${esc((e.status || "").toLowerCase() || "not accepted")})`).join(", ")}</span>` : ""}</td></tr>`);
@@ -476,6 +529,27 @@ function render(container, qboId, D, parts, ui, opts) {
         <span class="sp-hint">Estimates whose package has no dates are skipped for the crew.</span>
       </div>`}
     </div>`;
+  }
+  // 12/9 (owner): the package's date ranges as a small bar, gaps left empty, and
+  // what the gaps are (a weekend between two ranges, or a real break)
+  function pkgTimeline(pkg) {
+    const sp = pkg.spans || [];
+    if (!pkg.start || !sp.length) return "";
+    const t0 = dObj(sp[0].start).getTime(), t1 = dObj(sp[sp.length - 1].end).getTime() + 864e5, w = Math.max(1, t1 - t0);
+    const seg = sp.map((x) => { const a0 = dObj(x.start).getTime(), z = dObj(x.end).getTime() + 864e5; return `<i style="left:${((a0 - t0) / w) * 100}%;width:${Math.max(1.5, ((z - a0) / w) * 100)}%"></i>`; }).join("");
+    const gaps = [];
+    for (let i = 1; i < sp.length; i++) {
+      const g0 = addDays(sp[i - 1].end, 1), g1 = addDays(sp[i].start, -1);
+      let wk = true; for (let d = g0; d <= g1; d = addDays(d, 1)) { const dw = dObj(d).getDay(); if (dw !== 0 && dw !== 6) { wk = false; break; } }
+      gaps.push(`${wk ? "weekend" : "break"} ${mdy(g0).slice(0, 5)}${g1 !== g0 ? `–${mdy(g1).slice(0, 5)}` : ""}`);
+    }
+    const tip = `${sp.length} date range${sp.length === 1 ? "" : "s"}: ${sp.map((x) => `${mdy(x.start)} – ${mdy(x.end)}`).join(", ")}`;
+    return `<span class="sp-tl" title="${esc(tip)}">${seg}</span>${gaps.length ? `<span style="font-weight:500">${esc(gaps.slice(0, 2).join(", ") + (gaps.length > 2 ? ` +${gaps.length - 2} more` : ""))}</span>` : ""}`;
+  }
+  function pkgDays(pkg) {
+    const q = pkg.quoted_days, pl = pkg.planned_days, miss = pkg.quoted_missing || [];
+    const tip = `Planned: weekdays (Mon-Fri) inside this package's date ranges, less its days off (overage not counted). Quoted: the estimators' labor days (crew-days) on the Pipeline row of each accepted estimate in this package.${miss.length ? ` Not quoted: ${miss.map((d) => `#${d}`).join(", ")}.` : ""}`;
+    return ` · <span class="sp-days" title="${esc(tip)}">${pl != null ? `${pl} planned work days` : "dates not set"} · ${q != null ? `${num2(q)} quoted crew-days` : "not quoted"}${q != null && miss.length ? ` (+${miss.length} not quoted)` : ""}</span>`;
   }
   function xRow(key) {
     return `<tr class="sp-x" ${ui.x === key ? "" : "hidden"}><td colspan="7"><div data-sp-xslot="${esc(key)}"></div></td></tr>`;
@@ -557,21 +631,22 @@ function render(container, qboId, D, parts, ui, opts) {
   function secOpen(k, dflt) { const v = ui.folds[k]; return v == null ? dflt : !!v; }
   function curTab() { return ui.only || (["inv", "crew", "exp"].includes(ui.tab) ? ui.tab : "inv"); }
   function moneyHtml() {
-    const only = ui.only, tab = curTab(), view = moneyView();
+    const only = ui.only, tab = curTab();
     const tabs = [["inv", "Invoices"], ["crew", "Crew pay"], ["exp", "Expenses"]];
     const nSec = tab === "inv" ? accepted.length : tab === "crew" ? crewRowsN() : ((b.expenses && b.expenses.by_category) || []).length;
     const head = `<div class="sp-sec-h"><h3>Money schedule</h3>${oldLink}
         ${only ? "" : `<div class="sp-seg" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" data-sp-tab="${k}">${l}</button>`).join("")}</div>`}
-        <div class="sp-seg" aria-label="View"><button type="button" aria-selected="${view === "list"}" data-sp-view="list">List</button><button type="button" aria-selected="${view === "grid"}" data-sp-view="grid">Grid</button></div>
-        ${view === "list" && nSec > 1 ? `<span class="sp-hint"><button type="button" class="sp-link" data-sp-secall="1">Open all</button> · <button type="button" class="sp-link" data-sp-secall="0">Close all</button></span>` : ""}
-        <span class="sp-hint">Click any amount to change it.</span>
-        <span class="sp-legend"><span><b style="color:#047857">■</b> paid</span><span><b style="color:#1d4ed8">■</b> planned</span><span><b style="color:#b45309">■</b> changed by hand</span></span>
+        ${nSec > 1 ? `<span class="sp-hint"><button type="button" class="sp-link" data-sp-secall="1">Open all</button> · <button type="button" class="sp-link" data-sp-secall="0">Close all</button></span>` : ""}
+        ${tab === "inv" ? `<span class="sp-hint">Type in any field to change it: it saves when you leave the field.</span>`
+          : `<span class="sp-hint">Click any amount to change it.</span>
+        <span class="sp-legend"><span><b style="color:#047857">■</b> paid</span><span><b style="color:#1d4ed8">■</b> planned</span><span><b style="color:#b45309">■</b> changed by hand</span></span>`}
       </div>`;
     if (!accepted.length && !((b.expenses && b.expenses.by_category) || []).length) {
       return `<div class="card" data-sp-money>${head}<div class="sp-hint" style="padding:4px 14px 12px">No accepted estimates yet: the schedules start when one is accepted.</div></div>`;
     }
-    const body = tab === "inv" ? invTab(view) : tab === "crew" ? crewTab(view) : expTab(view);
-    return `<div class="card" data-sp-money>${head}${only ? "" : summaryHtml()}<div data-sp-tabbody="${tab}">${body}</div></div>`;
+    const body = tab === "inv" ? invTab() : tab === "crew" ? crewTab() : expTab();
+    // 12/9 (owner): scheduling first; the burn-down meters sit at the foot
+    return `<div class="card" data-sp-money>${head}<div data-sp-tabbody="${tab}">${body}</div>${only ? "" : `<div class="sp-footer"><div class="sp-sum-h">Money so far</div>${summaryHtml()}</div>`}</div>`;
   }
   function crewRowsN() { return accepted.filter((x) => (Number(x.labor) || 0) > 0 || (x.crew_installments || []).length).length; }
 
@@ -626,25 +701,45 @@ function render(container, qboId, D, parts, ui, opts) {
     if (bal < amt - 0.5) return chip(`Part paid · ${money(bal)} open`, "warn");
     return chip("Sent · A/R", "info");
   }
-  function actOf(a, m) {
-    return (a.invoice_actuals || []).find((x) => (m.qbo_invoice_id && String(x.qbo_id) === String(m.qbo_invoice_id)) || (m.qbo_invoice_doc && String(x.doc_number) === String(m.qbo_invoice_doc)));
+  function termsLabel(a) {
+    const ps = (a.milestones || []).map((m) => Math.round((Number(m.pct) || 0) * 10) / 10).filter((x) => x > 0);
+    return `${ps.length ? ps.join(" / ") : "No split"} · net-${a.net_days ?? (b.terms && b.terms.net_days) ?? 30}`;
   }
-  function actTxt(x) {
-    const bal = Number(x.balance) || 0;
-    return `<b>#${esc(x.doc_number || "—")}</b> · ${fmtD(x.txn_date)} · ${money(x.amount)}${bal > 0.5 && bal < (Number(x.amount) || 0) - 0.5 ? ` <span class="s">${money(bal)} open</span>` : ""} ${actPill(x)}`;
+  // k: "ms" = an invoice milestone, "qbo" = a QuickBooks invoice's expected-paid date
+  function ieDate(k, id, field, iso) {
+    const dis = closed ? "disabled" : "";
+    return `<span class="sp-dt"><input class="sp-ie" data-ie="${field}" data-k="${k}" data-id="${esc(id)}" data-date type="text" inputmode="numeric" placeholder="mm/dd/yy" value="${mdy(iso)}" ${dis}><button type="button" data-ie-pick tabindex="-1" title="Pick a date" aria-label="Pick a date" ${dis}>📅</button><input type="date" tabindex="-1" aria-hidden="true"></span>`;
   }
-  function invTab(view) {
+  // where the row's dates come from (the auto-date design): the package dates and
+  // OPI's billing history, a person (manual), or the QuickBooks invoice it billed
+  function basisChip(m) {
+    if (m.qbo_invoice_id || m.date_basis === "invoice") return m.qbo_invoice_doc ? `<span class="sp-db qb" title="This row is QuickBooks invoice #${esc(m.qbo_invoice_doc)}: its dates and amount follow the invoice">from invoice #${esc(m.qbo_invoice_doc)}</span>` : "";
+    if (m.date_basis === "manual") return `<span class="sp-db man" title="A person set these dates, so the app won't move them when the package dates change">manual dates${closed ? "" : `<button type="button" data-sp-autodates="${m.id}" title="Hand the dates back to the app: the package dates and how long customers take to pay">↺ auto</button>`}</span>`;
+    return `<span class="sp-db auto" title="Set by the app from this estimate's package dates (deposit at the PO, mobilization at the start, final at the end) and how long customers have taken to pay. They move with the dates until the invoice is sent or someone types a date.">auto</span>`;
+  }
+  function msExpected(m, a) {
+    if (!m.qbo_invoice_id) return ieDate("ms", m.id, "expected_paid_date", m.expected_paid_date);
+    const x = (a.invoice_actuals || []).find((y) => String(y.qbo_id) === String(m.qbo_invoice_id));
+    if (!x || Number(x.balance) <= 0.01 || x.status === "Retainage") return `<span class="sp-hint" style="padding:0 7px">${x && Number(x.balance) <= 0.01 ? "paid" : "—"}</span>`;
+    return ieDate("qbo", x.qbo_id, "expected_paid_date", x.expected_paid_date || x.due_date);
+  }
+  function msRow(m, a) {
+    const dis = closed ? "disabled" : "";
+    const pct = m.pct != null && m.pct !== "" ? Math.round(Number(m.pct) * 10) / 10 : "";
+    const hand = (m.edited || m.amount_edited) && m.date_basis !== "manual";
+    return `<tr data-sp-ms data-estval="${Number(a.value) || 0}" data-sp-row="ms:${m.id}">
+      <td style="min-width:250px"><span style="display:flex;align-items:center"><span class="dot" style="background:${DOTC[m.tier] || "#10b981"}"></span><input class="sp-ie" style="font-weight:700" data-ie="label" data-k="ms" data-id="${m.id}" value="${esc(m.label || "")}" ${dis}></span></td>
+      <td class="n"><span class="amt"><input class="sp-ie n" data-ie="amount" data-k="ms" data-id="${m.id}" data-num inputmode="decimal" value="${m.amount != null ? num2(m.amount) : ""}" ${dis}><input class="sp-ie pct" data-ie="pct" data-k="ms" data-id="${m.id}" data-num inputmode="decimal" value="${pct}" title="Percent of the estimate" ${dis}><span class="sp-hint">%</span></span></td>
+      <td style="white-space:nowrap">${ieDate("ms", m.id, "invoice_date", m.invoice_date)}${basisChip(m)}</td>
+      <td>${ieDate("ms", m.id, "due_date", m.due_date)}</td>
+      <td>${msExpected(m, a)}</td>
+      <td style="white-space:nowrap">${invPill(m)}${hand ? ` ${chip("✎ edited", "warn", 'title="Changed by hand: kept when the schedule refreshes"')}` : ""}</td>
+      <td class="n">${closed ? "" : `<button type="button" class="sp-delb" data-sp-delms="${m.id}" title="Remove this milestone">✕</button>`}</td>
+    </tr>`;
+  }
+  function invTab() {
     const M = invModel();
-    if (view === "grid") {
-      const rows = [];
-      for (const a of accepted) for (const x of (a.invoice_actuals || [])) {
-        const m = (a.milestones || []).find((mm) => actOf(a, mm) === x);
-        rows.push(`<tr><td><button type="button" class="sp-est" data-est-pane="${esc(a.qbo_id)}">#${esc(a.doc)}</button></td><td>#${esc(x.doc_number || "—")}</td><td>${fmtD(x.txn_date)}</td><td>${fmtD(x.due_date)}</td><td class="n">${money(x.amount)}</td><td class="n">${Number(x.balance) > 0.5 ? money(x.balance) : "–"}</td><td>${actPill(x)}</td><td>${m ? esc(m.label || "") : `<span class="sp-hint">not on the schedule</span>`}</td></tr>`);
-      }
-      return gridHtml(M) + `<div class="sp-sub-h"><b>In QuickBooks</b><span class="sp-hint">every invoice on this job, with the scheduled invoice it billed</span></div>`
-        + (rows.length ? `<div class="sp-scroll"><table class="sp-tbl"><thead><tr><th>Estimate</th><th>Invoice</th><th>Date</th><th>Due</th><th class="n">Amount</th><th class="n">Open</th><th>Status</th><th>Billed for</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`
-          : `<div class="sp-hint" style="padding:4px 14px 12px">No invoices in QuickBooks yet.</div>`);
-    }
+    if (!M.rows.length) return `<div class="sp-hint" style="padding:4px 14px 12px">No accepted estimates yet.</div>`;
     const inv = accepted.reduce((s, a) => s + (a.invoice_actuals || []).reduce((x, y) => x + (Number(y.amount) || 0), 0), 0);
     return M.rows.map(invSection).join("")
       + `<table class="sp-tbl"><tbody><tr class="sp-tot"><td>${M.rows.length} estimate${M.rows.length === 1 ? "" : "s"} · invoices scheduled</td><td class="n">${money(M.rows.reduce((s, r) => s + r.total, 0))}</td><td class="n" style="width:40%">billed in QuickBooks ${money(inv)} · collected ${money(est.collected)}</td></tr></tbody></table>`;
@@ -654,41 +749,52 @@ function render(container, qboId, D, parts, ui, opts) {
     for (const m of ms) { const h = invPill(m), tn = (h.match(/sp-chip sp-(\w+)/) || [])[1]; if ((INV_RANK[tn] ?? -1) > wr) { wr = INV_RANK[tn] ?? -1; worst = h; } }
     return worst;
   }
+  // 12/9 (owner, third pass): the old Setup's invoice card in the new look. Header:
+  // estimate #, terms pill, the QuickBooks invoices (click to open), paid / to bill,
+  // status, adds up, contract. Body: the milestone rows edited in place, the Σ line,
+  // "+ Add invoice milestone", then the QuickBooks invoices folded underneath.
   function invSection(r) {
     const a = r.a, q = String(a.qbo_id), e = pkEst(q), key = `inv:${q}`;
-    const ms = a.milestones || [];
-    const nPaid = ms.filter((m) => m.tier === "realized" || m.status === "paid").length;
-    const open = secOpen(key, accepted.length <= 3 || !ms.length || !!r.bad || (INV_RANK[(worstOf(ms).match(/sp-chip sp-(\w+)/) || [])[1]] ?? 0) >= 4);
-    let worst = "", wr = -1;
-    for (const m of ms) { const h = invPill(m), tn = (h.match(/sp-chip sp-(\w+)/) || [])[1]; if ((INV_RANK[tn] ?? -1) > wr) { wr = INV_RANK[tn] ?? -1; worst = h; } }
-    const head = secHead(key, open, `<span class="t"><button type="button" class="sp-est" data-est-pane="${esc(q)}" title="See this estimate line by line">#${esc(a.doc)}</button></span>
+    const ms = a.milestones || [], acts = a.invoice_actuals || [];
+    const worst = worstOf(ms), wr = INV_RANK[(worst.match(/sp-chip sp-(\w+)/) || [])[1]] ?? -1;
+    const open = secOpen(key, accepted.length <= 3 || !ms.length || !!r.bad || wr >= 4);
+    const allPaid = ms.length && ms.every((m) => m.tier === "realized" || m.status === "paid");
+    const links = acts.map((x) => `<a class="sp-qbl" href="${qbUrl(x.qbo_id)}" target="_blank" rel="noopener" title="Open invoice #${esc(x.doc_number || "")} in QuickBooks: ${money(x.amount)}, ${fmtD(x.txn_date)}">#${esc(x.doc_number || "—")}</a>`).join(", ");
+    const head = secHead(key, open, `<span class="t">Estimate <button type="button" class="sp-est" data-est-pane="${esc(q)}" title="See this estimate line by line">#${esc(a.doc)}</button></span>
       ${e && e.change_order ? chip("Change order", "quiet") : ""}
-      <span class="sp-hint"><b style="color:#111827">${money(a.value)}</b> contract${a.pass_through ? " · pass-through" : ""}</span>
-      <span class="m"><span class="sp-hint">Invoices ${nPaid}/${ms.length} paid</span>${worst && wr > 0 ? worst : ""}${r.check || ""}</span>`,
-      open ? "Fold this estimate's invoices away" : "Open this estimate's invoices and what QuickBooks has");
+      <span class="sp-hint">${a.accepted_date ? `Accepted ${fmtD(a.accepted_date)}` : "Accepted (no date in QuickBooks)"}</span>
+      ${a.confirmed === false ? chip("Needs review", "warn", 'title="Accepted after the job was set up: check its invoice schedule"') : chip("Confirmed", "good")}
+      ${a.schedule_id ? `<button type="button" class="sp-terms" data-sp-terms="${esc(q)}" title="Invoice terms for this estimate: pick a preset or type your own split and net days">${esc(termsLabel(a))} ▾</button>` : ""}
+      <span class="m">
+        ${links ? `<span class="sp-hint">Invoice${acts.length === 1 ? "" : "s"} ${links}</span>` : ""}
+        ${Number(a.paid) > 0.5 ? `<span style="color:#047857;font-weight:700">${money(a.paid)} paid</span>` : ""}
+        ${Number(a.sent_ar) > 0.5 ? `<span style="font-weight:700">${money(a.sent_ar)} sent · A/R</span>` : ""}
+        ${Number(a.retainage_held) > 0.5 ? `<span style="color:#6d28d9;font-weight:700">${money(a.retainage_held)} retainage held</span>` : ""}
+        ${Number(a.to_bill) > 0.5 ? `<span style="color:#059669;font-weight:700">${money(a.to_bill)} to bill</span>` : ""}
+        ${allPaid ? chip("All paid", "good") : wr >= 3 ? worst : ""}${r.check || ""}
+        <b style="font-size:14px;border-left:1px solid rgba(0,0,0,.15);padding-left:10px">${money(a.value)}</b>${a.pass_through ? ` <span class="sp-hint">pass-through</span>` : ""}
+      </span>`, open ? "Fold this estimate's invoices away" : "Open this estimate's invoice schedule");
     if (!open) return `<div class="sp-es">${head}</div>`;
-    const acts = a.invoice_actuals || [];
-    const used = new Set();
-    const cells = [...r.cells].sort((x, y) => (x.date || "9999").localeCompare(y.date || "9999"));
-    const lines = cells.map((c) => {
-      const m = c.m, x = actOf(a, m);
-      if (x) used.add(x);
-      return `<tr><td>${fmtD(c.date)}</td><td>${esc(m.label || "")}${m.pct != null ? ` <span class="s">${Math.round(Number(m.pct) * 10) / 10}%</span>` : ""}</td>
-        <td class="n">${cellHtml({ ...c, sub: "" })}</td><td>${fmtD(m.due_date)}</td><td>${fmtD(m.expected_paid_date)}</td><td>${c.pill || ""}</td>
-        <td class="sp-qb">${x ? actTxt(x) : `<span class="sp-hint">not billed yet</span>`}</td></tr>`;
-    });
-    for (const x of acts.filter((y) => !used.has(y))) {
-      lines.push(`<tr class="sp-pend"><td>${fmtD(x.txn_date)}</td><td colspan="5"><span class="sp-hint">In QuickBooks, not on the schedule</span></td><td class="sp-qb">${actTxt(x)}</td></tr>`);
-    }
-    const billed = acts.reduce((s, y) => s + (Number(y.amount) || 0), 0), open$ = acts.reduce((s, y) => s + (Number(y.balance) || 0), 0);
-    const many = lines.length > 8, showAll = !!ui.all[key];
-    const tot = `<tr class="sp-tot"><td colspan="2">${cells.length} invoice${cells.length === 1 ? "" : "s"} scheduled</td><td class="n">${money(r.total)}</td><td colspan="3"></td><td class="sp-qb">billed ${money(billed)}${open$ > 0.5 ? ` · ${money(open$)} open` : ""}</td></tr>`;
-    return `<div class="sp-es open">${head}<div class="sp-es-b">
-      <div class="sp-acts">${r.sub}${r.add ? ` · ${r.add}` : ""}</div>
-      ${termsSlot(q)}
-      ${lines.length ? `<div class="sp-win" style="max-height:${showAll || !many ? "none" : "320px"}"><table class="sp-tbl"><thead><tr><th>Invoice date</th><th>Milestone</th><th class="n">Amount</th><th>Due</th><th>Expected paid</th><th>Status</th><th>In QuickBooks</th></tr></thead><tbody>${lines.join("")}${many ? "" : tot}</tbody></table></div>
-        ${many ? `<table class="sp-tbl"><tbody>${tot}</tbody></table><div class="sp-bar" style="border-top:0;padding:6px 10px"><button type="button" class="sp-btn" data-sp-all="${esc(key)}">${showAll ? "Shrink the window" : `Show all ${lines.length}`}</button></div>` : ""}`
+    const tot = r2(ms.reduce((s, m) => s + (Number(m.amount) || 0), 0)), val = Number(a.value) || 0;
+    const off = r2(tot - val), pct = val ? Math.round((tot / val) * 1000) / 10 : 0;
+    let sum = "";
+    if (ms.length && Math.abs(off) <= 0.5) sum = `<div class="sp-msum" title="Rows nobody set by hand adjust so the schedule always totals the estimate">Σ ${money2(tot)} of ${money2(val)} (${pct}%) ${chip("Adds up to the estimate", "good")}</div>`;
+    else if (ms.length && a.schedule_sum_state === "overbilled") sum = `<div class="sp-msum bad"><b>Invoiced ${money2(Math.abs(off))} over the estimate.</b> QuickBooks invoices total more than estimate #${esc(a.doc)} (Σ ${money2(tot)} of ${money2(val)}). Raise the estimate or add a change-order estimate in QuickBooks.</div>`;
+    else if (ms.length) sum = `<div class="sp-msum bad"><b>Σ ${money2(tot)} of ${money2(val)} (${pct}%): ${money2(Math.abs(off))} ${off < 0 ? "short of" : "over"} the estimate.</b> Rows with an amount typed by hand don't adjust on their own.${a.schedule_id && !closed ? ` <button type="button" class="sp-btn" data-sp-autobal="${a.schedule_id}" title="Clear the hand-typed amounts on rows not invoiced yet so they add up to the estimate again (dates and names are kept)">Balance automatically</button>` : ""}</div>`;
+    const actTot = r2(acts.reduce((s, x) => s + (Number(x.amount) || 0), 0));
+    const actuals = acts.length ? `<details class="sp-acts-d" data-sp-qbfold="${esc(q)}"${ui.folds[`qb:${q}`] ? " open" : ""}><summary><span class="car">▸</span>Actual invoices in QuickBooks <span style="color:rgba(0,0,0,.35)">(${acts.length})</span></summary>
+      <div class="sp-scroll" style="padding:0 10px 10px"><table class="sp-tbl"><thead><tr><th>Invoice #</th><th>Sent</th><th>Due</th><th title="When the cash is expected. The same date as the invoice's row above; Cash Flow uses it (blank = the due date). Saved in the app only.">Expected paid</th><th class="n">Amount</th><th class="n">Open</th><th>Status</th></tr></thead><tbody>
+      ${acts.map((x) => `<tr><td><a class="sp-qbl" href="${qbUrl(x.qbo_id)}" target="_blank" rel="noopener" title="Open in QuickBooks">#${esc(x.doc_number || "—")} ↗</a></td><td>${fmtD(x.txn_date)}</td><td>${fmtD(x.due_date)}</td>
+        <td>${Number(x.balance) > 0.01 && x.status !== "Retainage" ? ieDate("qbo", x.qbo_id, "expected_paid_date", x.expected_paid_date || x.due_date) + (!x.expected_paid_date ? `<div class="s">the due date</div>` : "") : `<span class="sp-hint">—</span>`}</td>
+        <td class="n">${money(x.amount)}</td><td class="n">${Number(x.balance) > 0.5 ? money(x.balance) : "–"}</td><td>${actPill(x)}</td></tr>`).join("")}
+      <tr class="sp-tot"><td colspan="4">Total invoiced <span class="sp-hint" style="font-weight:500">vs ${money(val)} on the estimate</span></td><td class="n">${money(actTot)}</td><td colspan="2"></td></tr></tbody></table></div></details>`
+      : `<div class="sp-hint" style="padding:8px 14px;border-top:1px solid rgba(0,0,0,.08)">No invoices in QuickBooks for this estimate yet.</div>`;
+    return `<div class="sp-es open">${head}<div class="sp-es-b" style="padding-bottom:0">
+      ${ms.length ? `<div class="sp-scroll"><table class="sp-tbl sp-ms"><thead><tr><th>Milestone</th><th class="n">Amount · %</th><th>Invoice date</th><th>Due date</th><th>Expected paid</th><th>Status</th><th></th></tr></thead><tbody>${ms.map((m) => msRow(m, a)).join("")}</tbody></table></div>`
         : `<div class="sp-hint" style="padding:8px 14px">No invoice schedule yet.</div>`}
+      ${sum}
+      ${a.schedule_id && !closed ? `<div class="sp-madd"><button type="button" class="sp-link" data-sp-add="milestone" data-sid="${a.schedule_id}">+ Add invoice milestone</button></div>` : ""}
+      ${actuals}
     </div></div>`;
   }
 
@@ -734,10 +840,9 @@ function render(container, qboId, D, parts, ui, opts) {
     }
     return { days: Object.values(days), bills, loose };
   }
-  function crewTab(view) {
+  function crewTab() {
     const M = crewModel();
-    const setup = view === "grid" ? gridHtml(M)
-      : M.rows.length ? M.rows.map(crewSection).join("") : `<div class="sp-hint" style="padding:4px 14px 12px">No estimate has contract labor to pay.</div>`;
+    const setup = M.rows.length ? M.rows.map(crewSection).join("") : `<div class="sp-hint" style="padding:4px 14px 12px">No estimate has contract labor to pay.</div>`;
     return `${housingRow()}
       <div class="sp-sub-h"><b>Set up by estimate</b><span class="sp-hint">each estimate's offer, payments, housing and crew split</span></div>
       ${setup}
@@ -809,19 +914,13 @@ function render(container, qboId, D, parts, ui, opts) {
   }
 
   // ── Expenses tab ──
-  function expTab(view) {
+  function expTab() {
     const M = expModel();
     const cats = (b.expenses && b.expenses.by_category) || [];
     const recs = f.receipts || [];
     const extra = [...new Set(recs.map((x) => x.type))].filter((t) => !cats.some((c) => c.category === t));
     const all = cats.concat(extra.map((t) => ({ category: t, estimated: 0, actual: 0, weekly: [], actuals: [], by_estimate: [] })));
     if (!all.length) return `<div class="sp-hint" style="padding:4px 14px 12px">No expense lines on the estimates to plan from.</div>`;
-    if (view === "grid") {
-      return gridHtml(M) + all.map((c) => {
-        const acts = expActs(c, recs);
-        return acts.length ? `<div class="sp-sub-h"><b>${esc(c.category)}</b><span class="sp-hint">what QuickBooks has${recs.some((x) => x.type === c.category) ? " and receipts" : ""}</span></div>${expActTable(acts, `expa:${c.category}`)}` : "";
-      }).join("");
-    }
     return all.map((c) => expSection(c, M.rows.filter((r) => r.key.startsWith(`exp:${c.category}:`)), recs, all.length)).join("");
   }
   function expActs(c, recs) {
@@ -884,9 +983,9 @@ function render(container, qboId, D, parts, ui, opts) {
       const off = r2(tot - (Number(a.value) || 0));
       rows.push({ key: `inv:${a.qbo_id}`, a, cells, total: tot, bad: Math.abs(off) > 1,
         label: `<button type="button" class="sp-est" data-est-pane="${esc(a.qbo_id)}">#${esc(a.doc)}</button>`,
-        sub: `<span class="sp-click" data-sp-x="terms:${esc(a.qbo_id)}" role="button" tabindex="0" title="Terms, retainage, auto or manual dates, the QuickBooks invoices">${esc((a.milestones || []).map((m) => `${Math.round(Number(m.pct) || 0)}%`).join(" · ") || "no schedule")} · terms, retainage, dates…</span>`,
+        sub: "",
         check: Math.abs(off) <= 1 ? chip("Adds up", "good") : chip(`${off > 0 ? "Over" : "Short"} ${money(Math.abs(off))}`, "bad"),
-        add: closed || !a.schedule_id ? "" : `<button type="button" class="sp-link" style="font-size:11.5px" data-sp-add="milestone" data-sid="${a.schedule_id}">+ milestone</button>` });
+        add: "" });
     }
     return { dates: [...dates].sort(), rows, unit: "Estimate", totalLabel: "Invoices total" };
   }
@@ -973,19 +1072,7 @@ function render(container, qboId, D, parts, ui, opts) {
     return { dates: [...dates].sort(), rows, unit: "Expense type", totalLabel: "Expenses total" };
   }
   function cellHtml(c) {
-    return `<div class="sp-cell ${tone(c)}" tabindex="0" role="button" data-sp-cell="${c.kind}:${c.id}" style="padding:2px 4px">${money(c.amount)}${c.sub ? `<div class="s">${esc(c.sub)}</div>` : ""}${c.pill && c.gridPill ? `<div style="margin-top:2px">${c.pill}</div>` : ""}</div>`;
-  }
-  function gridHtml(m) {
-    if (!m.rows.length) return `<div class="sp-hint" style="padding:4px 14px 12px">Nothing scheduled yet.</div>`;
-    const colTot = m.dates.map((d) => r2(m.rows.reduce((s, r) => s + r.cells.filter((c) => c.date === d).reduce((x, c) => x + c.amount, 0), 0)));
-    const undated = m.rows.some((r) => r.cells.some((c) => !c.date));
-    return `<div class="sp-scroll"><table class="sp-tbl"><thead><tr><th>${esc(m.unit)}</th>${m.dates.map((d) => `<th class="n">${fmtD(d)}</th>`).join("")}${undated ? `<th class="n">No date</th>` : ""}<th class="n">Total</th><th>Check</th></tr></thead><tbody>
-      ${m.rows.map((r) => `<tr data-sp-row="${esc(r.key)}"><td>${r.label}<div class="s">${r.sub || ""}</div>${r.add ? `<div class="s">${r.add}</div>` : ""}</td>
-        ${m.dates.map((d) => `<td class="n">${r.cells.filter((c) => c.date === d).map((c) => cellHtml({ ...c, gridPill: true })).join("")}</td>`).join("")}
-        ${undated ? `<td class="n">${r.cells.filter((c) => !c.date).map((c) => cellHtml({ ...c, gridPill: true })).join("")}</td>` : ""}
-        <td class="n" style="font-weight:800">${money(r.total)}</td><td>${r.check || ""}</td></tr>`).join("")}
-      <tr class="sp-tot"><td>${esc(m.totalLabel)}</td>${colTot.map((t) => `<td class="n">${money(t)}</td>`).join("")}${undated ? "<td></td>" : ""}<td class="n">${money(m.rows.reduce((s, r) => s + r.total, 0))}</td><td></td></tr>
-    </tbody></table></div>`;
+    return `<div class="sp-cell ${tone(c)}" tabindex="0" role="button" data-sp-cell="${c.kind}:${c.id}" style="padding:2px 4px">${money(c.amount)}${c.sub ? `<div class="s">${esc(c.sub)}</div>` : ""}</div>`;
   }
   function estList(tab, rows, allKey) {
     const all = [];
@@ -1023,11 +1110,6 @@ function render(container, qboId, D, parts, ui, opts) {
     return `<div class="sp-win" style="max-height:${showAll || !many ? "none" : "300px"}"><table class="sp-tbl"><thead><tr>${head}</tr></thead><tbody>${all.map(line).join("")}${many ? "" : totRow}</tbody></table></div>
       ${many ? `<table class="sp-tbl"><tbody>${totRow}</tbody></table>
         <div class="sp-bar" style="border-top:0;padding:6px 10px"><button type="button" class="sp-btn" data-sp-all="${esc(allKey)}">${showAll ? "Shrink the window" : `Show all ${n}`}</button></div>` : ""}`;
-  }
-  // the invoice terms editor opens inside its estimate's invoices
-  function termsSlot(q) {
-    const key = `terms:${q}`;
-    return ui.x === key ? `<div style="border-bottom:2px solid rgba(0,0,0,.25);background:#fbfcfd"><div class="sp-x-in"><div class="sp-x-h">Invoice terms, retainage, auto or manual dates and the QuickBooks invoices <button type="button" class="sp-link" style="margin-left:auto" data-sp-x="${esc(key)}">Close</button></div><div data-sp-xslot="${esc(key)}"></div></div></div>` : "";
   }
   // ── history ──
   async function loadHistory(box) {
@@ -1104,9 +1186,6 @@ function render(container, qboId, D, parts, ui, opts) {
       if (!D.iid) { holder.textContent = "Opens once the project is in QuickBooks."; return; }
       mountAssignmentPanel(holder, D.iid, onAssign, { ...share, show: ["crew"], packageId: id, noHoldCancel: true,
         intro: "Per estimate: the crew company that gets paid (its pay and offer follow it), or a split. Per date range: who is on site (crew boss, leads, slots)." });
-    } else if (kind === "terms") {
-      holder.classList.add("sp-embed-bill");
-      mountBillingPanel(holder, qboId, { only: "invoice" });
     }
     holder.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
@@ -1299,6 +1378,37 @@ function render(container, qboId, D, parts, ui, opts) {
     });
   }
 
+  // ── invoice terms, per estimate (12/9 owner: the old "Invoice terms" pill) ──
+  function openTerms(anchor, qid) {
+    const a = accOf(qid);
+    if (!a) return;
+    const PRESETS = [[[35, 35, 30], 30], [[50, 50], 30], [[20, 20, 60], 10], [[100], 30]];
+    const cur = (a.milestones || []).map((m) => Math.round((Number(m.pct) || 0) * 10) / 10).filter((x) => x > 0);
+    const net = a.net_days ?? (b.terms && b.terms.net_days) ?? 30;
+    const kept = (a.milestones || []).filter((m) => ["sent", "paid", "partial", "retainage"].includes(m.status) || ["realized", "committed", "retainage"].includes(m.tier) || m.qbo_invoice_id).length;
+    const el = openPop(anchor, {
+      title: `Invoice terms · #${a.doc}`, width: "min(440px,94vw)",
+      body: `<div class="sp-hint">The split of this estimate's value and the days the customer has to pay. Applying rebuilds this estimate's invoice rows from its package dates${kept ? `; the ${kept} already invoiced or paid stay as they are` : ""}. Rows changed by hand are rebuilt too. Other estimates keep their terms.</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">${PRESETS.map(([pp, n], i) => `<button type="button" class="sp-btn" data-tp="${i}">${pp.join(" / ")} · net-${n}</button>`).join("")}</div>
+        <div class="sp-pop-grid"><label class="w">Your own split (percents that add up to 100)<input type="text" name="pct" value="${esc(cur.join(", "))}" placeholder="35, 35, 30" autocomplete="off"></label>
+          <label>Net days<input type="text" inputmode="numeric" name="net" value="${esc(String(net))}" autocomplete="off"></label></div>`,
+      foot: closed ? `<span class="sp-hint">Books closed: read only.</span>` : `<button type="button" class="sp-btn sp-go" data-pop-save>Apply to #${esc(a.doc)}</button>`,
+    });
+    el.querySelectorAll("[data-tp]").forEach((bt) => bt.addEventListener("click", () => {
+      const [pp, n] = PRESETS[Number(bt.dataset.tp)];
+      el.querySelector('[name="pct"]').value = pp.join(", "); el.querySelector('[name="net"]').value = n;
+    }));
+    el.querySelector("[data-pop-save]")?.addEventListener("click", async (ev) => {
+      const pcts = el.querySelector('[name="pct"]').value.split(/[,/\s]+/).filter(Boolean).map(Number);
+      const n = Number(el.querySelector('[name="net"]').value);
+      if (!pcts.length || pcts.length > 6 || pcts.some((x) => !(x > 0)) || Math.abs(pcts.reduce((s, x) => s + x, 0) - 100) > 0.1) { popErr(el, "Type 1 to 6 percents that add up to 100, e.g. 35, 35, 30"); return; }
+      if (!Number.isInteger(n) || n < 0 || n > 365) { popErr(el, "Net days: a whole number from 0 to 365"); return; }
+      busy(ev.currentTarget, true);
+      try { await api(`/billing/project/${encodeURIComponent(qboId)}/terms`, { method: "PUT", body: JSON.stringify({ percents: pcts, net_days: n, estimate_qbo_id: String(a.qbo_id) }) }); reload(); }
+      catch (er) { busy(ev.currentTarget, false); popErr(el, `Couldn't apply: ${er?.message || er}`); }
+    });
+  }
+
   // ── housing choice ──
   function openHousing(anchor, sid, lb, hz) {
     const el = openPop(anchor, {
@@ -1320,14 +1430,33 @@ function render(container, qboId, D, parts, ui, opts) {
   // ── events ──
   const onClick = async (e) => {
     const t = e.target;
+    // ── the invoice rows (edited in place) ──
+    const pick = t.closest("[data-ie-pick]");
+    if (pick) {
+      e.preventDefault();
+      const txt = pick.previousElementSibling, hid = pick.nextElementSibling;
+      try { hid.value = parseDateInput(txt.value) || ""; } catch (_) { hid.value = ""; }
+      hid.onchange = () => { if (!hid.value) return; txt.value = mdy(hid.value); txt.dispatchEvent(new Event("change", { bubbles: true })); };
+      try { hid.showPicker(); } catch (_) { hid.click(); }
+      return;
+    }
+    const tp = t.closest("[data-sp-terms]");
+    if (tp) { e.preventDefault(); e.stopPropagation(); openTerms(tp, tp.dataset.spTerms); return; }
+    const abl = t.closest("[data-sp-autobal]");
+    if (abl) { abl.disabled = true; if (await call(`/invoices/schedule/${abl.dataset.spAutobal}/auto-balance`)) reload(); else abl.disabled = false; return; }
+    const adt = t.closest("[data-sp-autodates]");
+    if (adt) { adt.disabled = true; if (await call(`/invoices/milestone/${adt.dataset.spAutodates}`, "PATCH", { auto_dates: true, via: "schedule_panel" })) reload(); else adt.disabled = false; return; }
+    const dms = t.closest("[data-sp-delms]");
+    if (dms) {
+      if (dms.dataset.armed !== "1") { dms.dataset.armed = "1"; dms.classList.add("armed"); dms.textContent = "Remove? click again"; setTimeout(() => { if (dms.isConnected) { dms.dataset.armed = ""; dms.classList.remove("armed"); dms.textContent = "✕"; } }, 4000); return; }
+      if (await call(`/invoices/milestone/${dms.dataset.spDelms}`, "DELETE")) reload(); return;
+    }
     const x = t.closest("[data-sp-x]");
     if (x) { toggleX(x.dataset.spX); return; }
     const cell = t.closest("[data-sp-cell]");
     if (cell) { const [k, id] = cell.dataset.spCell.split(":"); openCell(cell, k, id); return; }
     const tb = t.closest("[data-sp-tab]");
-    if (tb) { ui.tab = tb.dataset.spTab; if (ui.x && ui.x.startsWith("terms:")) { ui.x = null; ui.xEl = null; } render(container, qboId, D, parts, ui, opts); return; }
-    const vw = t.closest("[data-sp-view]");
-    if (vw) { lsSet(VIEW_KEY, vw.dataset.spView); render(container, qboId, D, parts, ui, opts); return; }
+    if (tb) { ui.tab = tb.dataset.spTab; render(container, qboId, D, parts, ui, opts); return; }
     if (t.closest("[data-sp-hzopen]")) { ui.hzOpen = true; render(container, qboId, D, parts, ui, opts); return; }
     const sa = t.closest("[data-sp-secall]");
     if (sa) {
@@ -1342,7 +1471,6 @@ function render(container, qboId, D, parts, ui, opts) {
     if (fo && (!ctl || ctl === fo)) {
       const k = fo.dataset.spFold;
       ui.folds[k] = fo.getAttribute("aria-expanded") !== "true";
-      if (!ui.folds[k] && k.startsWith("inv:") && ui.x === `terms:${k.slice(4)}`) { ui.x = null; ui.xEl = null; }
       render(container, qboId, D, parts, ui, opts); return;
     }
     if (t.closest("[data-sp-hist]")) { ui.hist = !ui.hist; render(container, qboId, D, parts, ui, opts); return; }
@@ -1394,9 +1522,44 @@ function render(container, qboId, D, parts, ui, opts) {
   };
   root.addEventListener("click", onClick);
   if (headRoot) headRoot.addEventListener("click", onClick);
+  // invoice rows: % and $ follow each other as you type; a field saves when you leave it
+  root.addEventListener("input", (e) => {
+    const el = e.target.closest('[data-k="ms"][data-ie="pct"],[data-k="ms"][data-ie="amount"]');
+    if (!el) return;
+    const row = el.closest("[data-sp-ms]"), ev = Number(row?.dataset.estval) || 0;
+    const other = row && row.querySelector(`[data-k="ms"][data-ie="${el.dataset.ie === "pct" ? "amount" : "pct"}"]`);
+    let v; try { v = parseNumInput(el.value); } catch (_) { return; }
+    if (!other || v == null || !ev) return;
+    other.value = el.dataset.ie === "pct" ? num2(Math.round(ev * v) / 100) : Math.round((v / ev) * 1000) / 10;
+  });
+  root.addEventListener("change", async (e) => {
+    const el = e.target.closest("[data-ie]");
+    if (!el) return;
+    const k = el.dataset.k, id = el.dataset.id, field = el.dataset.ie;
+    let val = el.value;
+    try {
+      if (el.hasAttribute("data-date")) { val = parseDateInput(val); el.value = mdy(val); }
+      else if (el.hasAttribute("data-num")) val = parseNumInput(val);
+    } catch (er) { note(er.message); return; }
+    let url, body;
+    if (k === "qbo") { url = `/invoices/qbo-invoice/${encodeURIComponent(id)}/expected`; body = { [field]: val }; }
+    else {
+      url = `/invoices/milestone/${id}`; body = { [field]: val, via: "schedule_panel" };
+      const ev = Number(el.closest("[data-sp-ms]")?.dataset.estval) || 0;
+      if ((field === "pct" || field === "amount") && val != null && ev > 0) {
+        body = field === "pct" ? { pct: Math.round(val * 10) / 10, amount: Math.round(ev * val) / 100, via: "schedule_panel" }
+          : { amount: r2(val), pct: Math.round((val / ev) * 1000) / 10, via: "schedule_panel" };
+      }
+    }
+    el.disabled = true;
+    if (await call(url, "PATCH", body)) reload(); else el.disabled = false;
+  });
+  // the QuickBooks invoices list stays open (or shut) across re-draws
+  root.addEventListener("toggle", (e) => { const d = e.target; if (d && d.dataset && d.dataset.spQbfold) ui.folds[`qb:${d.dataset.spQbfold}`] = d.open; }, true);
   container._spJump = (go) => jump(go);
   container._spReload = (kind) => reload(kind);   // a save made outside the panel (Setup's Job details drawer)
   root.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches(".sp-ie")) { e.preventDefault(); e.target.blur(); return; }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-sp-cell],[data-sp-x].sp-click,[data-sp-pm],.sp-es-h[data-sp-fold]")) { e.preventDefault(); e.target.click(); }
   });
 
@@ -1435,12 +1598,3 @@ function render(container, qboId, D, parts, ui, opts) {
 }
 
 function addDays(iso, n) { const d = dObj(iso); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
-
-// The embedded billing panel shows only the parts asked for: hide its meta bar and banners.
-(function injectBill() {
-  if (typeof document === "undefined" || document.getElementById("sp-css-bill")) return;
-  const s = document.createElement("style");
-  s.id = "sp-css-bill";
-  s.textContent = `.sp-embed-bill > div > :not([data-bl-sec]){display:none !important}.sp-embed-bill > div{padding:6px 0 !important;max-width:none !important}`;
-  document.head.appendChild(s);
-})();

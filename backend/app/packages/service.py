@@ -222,7 +222,7 @@ def estimates(conn, eid):
 def _lines(conn, eid):
     return conn.execute(text("""
         SELECT psi.id, psi.package_id, psi.status, psi.start_date, psi.end_date, psi.overage_days, psi.travel_days,
-               psi.wire_guidance, psi.equipment_type, psi.is_extra_row
+               psi.wire_guidance, psi.equipment_type, psi.is_extra_row, psi.non_working
         FROM project_schedule_items psi JOIN projects pr ON pr.id = psi.project_id
         JOIN qbo_customers qc ON qc.id = pr.qbo_customer_id
         WHERE qc.qbo_id = :e ORDER BY psi.start_date IS NULL, psi.start_date, psi.id"""), {"e": eid}).mappings().all()
@@ -250,6 +250,47 @@ def timeline(lines):
             "ranges": len(dated), "last_line_id": last["id"], "overage_elsewhere": early_ov}
 
 
+def spans_and_days(lines):
+    """12/9 (owner): a package's date ranges merged into spans (the timeline bar
+    with its breaks) and its planned work days: Monday-Friday inside the ranges,
+    less each range's days off. Overage days are not counted (they're shown
+    separately as the expected finish)."""
+    from app.projects.service import _parse_non_working
+    days, spans = set(), []
+    dated = sorted([l for l in lines if l["start_date"] and l["end_date"] and l["status"] != "canceled"],
+                   key=lambda l: (l["start_date"], l["end_date"]))
+    for l in dated:
+        s0, e0 = l["start_date"], l["end_date"]
+        s0 = s0 if isinstance(s0, date) else date.fromisoformat(str(s0)[:10])
+        e0 = e0 if isinstance(e0, date) else date.fromisoformat(str(e0)[:10])
+        off = set((_parse_non_working(l.get("non_working")) or {}).get("dates") or [])
+        d = s0
+        while d <= e0:
+            if d.weekday() < 5 and d.isoformat() not in off:
+                days.add(d)
+            d += timedelta(days=1)
+        if spans and s0 <= spans[-1][1] + timedelta(days=1):
+            spans[-1][1] = max(spans[-1][1], e0)
+        else:
+            spans.append([s0, e0])
+    return [{"start": a.isoformat(), "end": b.isoformat()} for a, b in spans], len(days)
+
+
+def quoted_days(conn, docs):
+    """{estimate doc number: {"labor_days", "travel_days"}}: the estimator's days
+    on the Pipeline row with the same quote number (Quoting Metrics workbook /
+    the app's quoting metrics). Estimates without one aren't in the map."""
+    docs = [str(d).strip() for d in docs if d]
+    if not docs:
+        return {}
+    out = {}
+    for r in conn.execute(_x("""SELECT quote_number, labor_days, travel_days FROM opportunities
+                                WHERE quote_number IN :q AND labor_days IS NOT NULL AND labor_days > 0
+                                ORDER BY id""", "q"), {"q": docs}).mappings():
+        out[str(r["quote_number"]).strip()] = {"labor_days": float(r["labor_days"]), "travel_days": float(r["travel_days"] or 0)}
+    return out
+
+
 def bundle(conn, eid):
     """Packages with their estimates and line ids, plus the project timeline."""
     ensure_all(conn, [eid])
@@ -260,16 +301,24 @@ def bundle(conn, eid):
     by_pk = defaultdict(list)
     for l in lines:
         by_pk[l["package_id"]].append(l)
+    qd = quoted_days(conn, [e["doc_number"] for e in ests])
+    for e in ests:
+        e["labor_days"] = (qd.get(str(e["doc_number"] or "").strip()) or {}).get("labor_days")
     pkgs = []
     for i, p in enumerate(pk):
         ls = by_pk.get(p["id"], [])
         tl = timeline(ls)
         mine = [e for e in ests if e["package_id"] == p["id"]]
+        spans, planned = spans_and_days(ls)
+        acc = [e for e in mine if e["accepted"]]
         pkgs.append({"id": p["id"], "seq": p["seq"], "name": p["name"] or f"Package {i + 1}", "custom_name": bool(p["name"]),
                      "line_ids": [l["id"] for l in ls], "start": tl["start"], "end": tl["end"], "breaks": tl["breaks"],
                      "has_dates": bool(tl["start"]), "travel_days": max([int(l["travel_days"] or 0) for l in ls] or [0]),
                      "estimates": [e["qbo_id"] for e in mine],
-                     "accepted_total": round(sum(e["total"] for e in mine if e["accepted"]), 2)})
+                     "accepted_total": round(sum(e["total"] for e in mine if e["accepted"]), 2),
+                     "spans": spans, "planned_days": planned if spans else None,
+                     "quoted_days": round(sum(e["labor_days"] or 0 for e in acc), 1) if any(e["labor_days"] for e in acc) else None,
+                     "quoted_missing": [e["doc_number"] for e in acc if not e["labor_days"]]})
     props = []
     try:     # the Job Schedule sheet's would-be changes (reference only, 0110)
         import json

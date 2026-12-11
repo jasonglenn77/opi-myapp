@@ -25,7 +25,7 @@ export const setOldView = (on) => { try { if (on) localStorage.setItem(OLD_KEY, 
 
 const TABS = [["assignment", "Assignment"], ["schedules", "Schedules"]];
 
-export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", onClose } = {}) {
+export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", moneyTab, onClose } = {}) {
   const setupHref = `#/setup?job=${encodeURIComponent(qboId)}`;
   const wrap = document.createElement("div");
   wrap.className = "pd-backdrop";
@@ -69,7 +69,7 @@ export function openSetupOverlay({ qboId, internalId, name, tab = "schedules", o
     const slot = $(`[data-so-pane="${k}"]`);
     if (k === "new") {
       try { await internal(); } catch (_) { /* the panel looks it up too */ }
-      mountSchedulePanel(slot, qboId, { internalId: iid, oldView: () => { setOldView(true); showOld(); },
+      mountSchedulePanel(slot, qboId, { internalId: iid, tab: moneyTab, oldView: () => { setOldView(true); showOld(); },
         onChange: (kind) => { saved(); if (kind === "assign") { clearTimeout(askT); askT = setTimeout(checkAsk, 600); } } });
       mounted.add(k);
       return;

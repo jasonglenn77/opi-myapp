@@ -814,9 +814,9 @@ def _compose_estimates(conn, entity_id):
     crew_orphans_ids, crew_covered = _schedule_context(conn, entity_id, crew_map)
 
     # load per-estimate invoice schedules + milestones
-    scheds = {}
+    scheds, sched_terms = {}, {}
     for s in conn.execute(text(
-        "SELECT id, estimate_qbo_id FROM project_invoice_schedules WHERE entity_id=:e AND estimate_qbo_id IS NOT NULL"),
+        "SELECT id, estimate_qbo_id, terms_note, net_days FROM project_invoice_schedules WHERE entity_id=:e AND estimate_qbo_id IS NOT NULL"),
         {"e": entity_id}).mappings().all():
         ms = conn.execute(text("""
             SELECT id, seq, label, pct, invoice_date, due_date, expected_paid_date,
@@ -824,6 +824,7 @@ def _compose_estimates(conn, entity_id):
             FROM project_invoice_milestones WHERE schedule_id=:sid ORDER BY seq, id
         """), {"sid": s["id"]}).mappings().all()
         scheds[str(s["estimate_qbo_id"])] = (s["id"], ms)
+        sched_terms[str(s["estimate_qbo_id"])] = (s["terms_note"], s["net_days"])
 
     # Per-estimate burn-down: each estimate's milestones burn down against the
     # actual QBO invoices LINKED to that estimate (LinkedTxn) — so an estimate
@@ -946,6 +947,9 @@ def _compose_estimates(conn, entity_id):
             "txn_date": e["txn_date"], "accepted_date": e["accepted_date"],
             "labor": e["labor"], "confirmed": e["confirmed"], "crew_id": e["crew_id"],
             "schedule_id": sid, "milestones": milestones, "pass_through": e.get("pass_through", False),
+            # 12/9: this estimate's own invoice terms (Project Setup's terms pill per estimate)
+            "terms_note": sched_terms.get(e["qbo_id"], (None, None))[0],
+            "net_days": sched_terms.get(e["qbo_id"], (None, None))[1],
             "invoice_subtotal": round(sum(m["amount"] for m in milestones), 2),
             "invoice_actuals": est_actuals,
             "paid": h_paid, "sent_ar": h_sent_ar, "to_bill": h_tobill,
@@ -2230,6 +2234,9 @@ def set_estimate_crew_split(entity_id: str, estimate_qbo_id: str, body: CrewSpli
 class TermsUpdate(BaseModel):
     percents: list[float]
     net_days: int
+    # 12/9 (owner): apply to ONE estimate's schedule (Project Setup's per-estimate
+    # terms pill). Omitted = the project default + every estimate (as before).
+    estimate_qbo_id: Optional[str] = None
 
 
 @router.put("/project/{entity_id}/terms")
@@ -2265,20 +2272,28 @@ def update_terms(entity_id: str, body: TermsUpdate, user=Depends(get_current_use
         raise HTTPException(status_code=422, detail="Net days must be between 0 and 365")
     net_days = int(body.net_days)
     percents_str = ",".join(_fmt_pct(p) for p in percents)
+    only_eq = str(body.estimate_qbo_id) if body.estimate_qbo_id else None
     reseeded, kept_total = 0, 0
     with engine.begin() as conn:
         ctx = _project_ctx(conn, entity_id)
         if not ctx:
             raise HTTPException(status_code=404, detail="Project not found")
-        old = conn.execute(text(
-            "SELECT terms_percents, terms_net_days FROM project_billing_terms WHERE entity_id=:e"),
-            {"e": entity_id}).mappings().first()
-        conn.execute(text("""
-            INSERT INTO project_billing_terms (entity_id, terms_percents, terms_net_days)
-            VALUES (:e, :p, :n)
-            ON DUPLICATE KEY UPDATE terms_percents=VALUES(terms_percents),
-                                    terms_net_days=VALUES(terms_net_days)
-        """), {"e": entity_id, "p": percents_str, "n": net_days})
+        if only_eq:
+            old = conn.execute(text(
+                "SELECT terms_note AS terms_percents, net_days AS terms_net_days FROM project_invoice_schedules WHERE entity_id=:e AND estimate_qbo_id=:eq"),
+                {"e": entity_id, "eq": only_eq}).mappings().first()
+            if not old:
+                raise HTTPException(status_code=404, detail="That estimate has no invoice schedule yet")
+        else:
+            old = conn.execute(text(
+                "SELECT terms_percents, terms_net_days FROM project_billing_terms WHERE entity_id=:e"),
+                {"e": entity_id}).mappings().first()
+            conn.execute(text("""
+                INSERT INTO project_billing_terms (entity_id, terms_percents, terms_net_days)
+                VALUES (:e, :p, :n)
+                ON DUPLICATE KEY UPDATE terms_percents=VALUES(terms_percents),
+                                        terms_net_days=VALUES(terms_net_days)
+            """), {"e": entity_id, "p": percents_str, "n": net_days})
 
         # 2026-12-04 (#36): each estimate's milestones use ITS package dates
         # (the same window the invoice schedules are built with), not the
@@ -2297,6 +2312,8 @@ def update_terms(entity_id: str, body: TermsUpdate, user=Depends(get_current_use
             "SELECT id, contract_value, estimate_qbo_id FROM project_invoice_schedules WHERE entity_id=:e"),
             {"e": entity_id}).mappings().all()
         for s in scheds:
+            if only_eq and str(s["estimate_qbo_id"]) != only_eq:
+                continue
             start, end = win(s["estimate_qbo_id"])
             date_for = {"po": start, "start": start, "end": end}
             ms = conn.execute(text("""
@@ -2344,6 +2361,7 @@ def update_terms(entity_id: str, body: TermsUpdate, user=Depends(get_current_use
             "terms_net_days": [(old["terms_net_days"] if old else None), net_days],
         },
         "reseeded_schedules": reseeded, "kept_milestones": kept_total,
+        **({"estimate_qbo_id": only_eq} if only_eq else {}),
     })
     bundle = get_bundle(entity_id, user)
     bundle["terms_result"] = {"reseeded": reseeded, "kept": kept_total}
