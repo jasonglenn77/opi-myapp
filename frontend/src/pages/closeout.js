@@ -312,9 +312,20 @@ export async function closeoutPage(routeFn) {
         if (status === "noted" && !note.trim()) { alert("Say what's still open."); return; }
         if (closeAll && !note.trim()) { alert("Add a short note saying why the open steps are OK."); return; }
       }
+      // 12/11 (owner): closing with part of the contract never invoiced = OPI won't collect it
+      let acceptUnc = null;
+      const unb = j.money?.unbilled || 0, crewOwed = j.money?.crew_deal_owed || 0;
+      if (step === "margin" && status === "done" && unb > 1) {
+        if (!confirm(`${money0(unb)} of the contract was never invoiced.${crewOwed > 1 ? `\n${money0(crewOwed)} of crew pay is still scheduled.` : ""}\n\nClosing out means OPI will not collect it, and the job's plans leave Cash Flow, Invoice & Pay Dates and Contractor Payments.\n\nWe will not collect this: close anyway?`)) return;
+        if (!(note || "").trim()) {
+          note = prompt("Why won't the rest of the contract be collected? (kept with the job)");
+          if (!note || !note.trim()) return;
+        }
+        acceptUnc = true;
+      }
       b.disabled = true;
       try {
-        const row = await api(`/closeout/job/${encodeURIComponent(j.entity_id)}/step/${step}`, { method: "POST", body: JSON.stringify({ status, note, close_all: closeAll, reason }) });
+        const row = await api(`/closeout/job/${encodeURIComponent(j.entity_id)}/step/${step}`, { method: "POST", body: JSON.stringify({ status, note, close_all: closeAll, reason, accept_uncollected: acceptUnc }) });
         Object.assign(j, row);
         if (row.closed && st.view !== "closed") {
           st.jobs = st.jobs.filter((x) => x.entity_id !== j.entity_id);
@@ -621,8 +632,19 @@ export async function closeoutPage(routeFn) {
 
   // Close out every job in the current list at once (owners): one note, kept on each job.
   function bulkClose() {
-    const jobs = visible();
-    if (!jobs.length) return;
+    // 12/11 (owner, after the 12/5 bulk close): jobs with money still planned
+    // (contract never invoiced, crew pay still scheduled) aren't closed in bulk
+    const all = visible();
+    if (!all.length) return;
+    const left = (j) => (j.money?.unbilled || 0) > 1 || (j.money?.crew_deal_owed || 0) > 1;
+    const jobs = all.filter((j) => !left(j)), held = all.filter(left);
+    const heldHtml = held.length ? `<div class="text-sm mt-3 rounded-lg p-2" style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e"><b>${held.length} job${held.length === 1 ? "" : "s"} left open</b>: money still planned (contract never invoiced or crew pay still scheduled). Closing them would drop it from Cash Flow, so close each one on its own after a look.
+      <div class="text-xs mt-1 max-h-40 overflow-y-auto">${held.slice(0, 40).map((j) => `<div class="truncate">${esc(j.name)} · ${[(j.money?.unbilled || 0) > 1 ? `${money0(j.money.unbilled)} to bill` : "", (j.money?.crew_deal_owed || 0) > 1 ? `${money0(j.money.crew_deal_owed)} crew pay` : ""].filter(Boolean).join(", ")}</div>`).join("")}${held.length > 40 ? `<div>and ${held.length - 40} more</div>` : ""}</div></div>` : "";
+    if (!jobs.length) {
+      const m0 = modal(`<div class="text-lg font-extrabold">Nothing to close in bulk</div>${heldHtml}<div class="flex justify-end mt-4"><button type="button" class="pd-btn" data-cancel>OK</button></div>`, { wide: true });
+      m0.querySelector("[data-cancel]").addEventListener("click", () => closeModal(m0));
+      return;
+    }
     const label = (TABS.find(([k]) => k === st.view) || [null, TILES[st.view]])[1];
     const m = modal(`
       <div class="text-lg font-extrabold">Close out ${jobs.length} job${jobs.length === 1 ? "" : "s"}</div>
@@ -630,6 +652,7 @@ export async function closeoutPage(routeFn) {
       <div class="text-xs text-black/55 mt-2 max-h-40 overflow-y-auto border border-black/10 rounded-lg p-2">${jobs.slice(0, 60).map((j) => `<div class="truncate">${esc(j.name)}${j.end ? ` <span class="text-black/40">· ended ${day(j.end)}</span>` : ""}</div>`).join("")}${jobs.length > 60 ? `<div class="text-black/45">and ${jobs.length - 60} more</div>` : ""}</div>
       <label class="grid gap-1 mt-3 text-sm"><span class="font-semibold">Note (required)</span>
         <textarea data-note class="input" rows="2" placeholder="e.g. Finished before the app tracked crew pay and completion forms; reviewed with Luke 11/12"></textarea></label>
+      ${heldHtml}
       <div class="flex justify-end gap-2 mt-4">
         <button type="button" class="pd-btn" data-cancel>Cancel</button>
         <button type="button" class="btn-primary" data-go>Close out ${jobs.length}</button>
@@ -642,7 +665,7 @@ export async function closeoutPage(routeFn) {
       try {
         const r = await api("/closeout/bulk-close", { method: "POST", body: JSON.stringify({ entity_ids: jobs.map((j) => j.entity_id), note }) });
         closeModal(m);
-        toast(`${r.closed} job${r.closed === 1 ? "" : "s"} closed out.`);
+        toast(`${r.closed} job${r.closed === 1 ? "" : "s"} closed out.${r.held?.length ? ` ${r.held.length} left open: money still planned.` : ""}`);
         st.closedJobs = null; st.sel = null;
         load();
       } catch (er) { e.target.disabled = false; e.target.textContent = `Close out ${jobs.length}`; alert(`Couldn't close them: ${er?.message || er}`); }

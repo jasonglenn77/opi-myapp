@@ -41,6 +41,20 @@ def closed_out(conn, entity_id) -> bool:
     return bool(_one(conn, "SELECT 1 FROM project_closeout_steps WHERE entity_id = :e AND step_key = 'margin' AND status = 'done'", entity_id))
 
 
+def closed_out_ids(conn) -> set[str]:
+    """Every closed-out job (Project Closeout, margin step done): the pages that
+    list money still to bill or pay leave these out, as Cash Flow does."""
+    return {str(r) for r in conn.execute(text(
+        "SELECT entity_id FROM project_closeout_steps WHERE step_key = 'margin' AND status = 'done'")).scalars().all()}
+
+
+def closed_out_info(conn, entity_id) -> dict | None:
+    """Who closed the job out, when, and the note they left."""
+    r = conn.execute(text("""SELECT by_email, at, note FROM project_closeout_steps
+                             WHERE entity_id = :e AND step_key = 'margin' AND status = 'done'"""), {"e": str(entity_id)}).mappings().first()
+    return {"by": r["by_email"], "at": r["at"].isoformat() if r["at"] else None, "note": r["note"]} if r else None
+
+
 def included(conn, entity_id) -> dict | None:
     """The "Include in the cash forecast" choice for an older job, if on."""
     try:

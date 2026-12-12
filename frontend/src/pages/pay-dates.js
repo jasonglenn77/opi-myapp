@@ -136,6 +136,7 @@ export async function payDatesPage(routeFn) {
         <select id="ipdShow" class="input ipd-sel" aria-label="Show">${SHOW.map(([k, l]) => `<option value="${k}"${k === st.show ? " selected" : ""}>${l}</option>`).join("")}</select>
       </div>
       <div class="ipd-active" id="ipdActive"></div>
+      ${D.closed_out_hidden?.n ? `<div class="ipd-sub" style="margin:0 0 8px;color:rgba(255,255,255,.6)" title="Same as Cash Flow: closing a job out drops what it still planned to bill or pay. Payments still due on invoices already sent stay listed.">${plural(D.closed_out_hidden.n, "plan")} on ${plural(D.closed_out_hidden.jobs, "closed-out job")} not listed (${money0(D.closed_out_hidden.amount)}). Reopen a job on Project Closeout to bring them back.</div>` : ""}
       <div id="ipdBody"></div>`;
   }
 

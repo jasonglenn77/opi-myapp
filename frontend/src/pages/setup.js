@@ -664,6 +664,38 @@ export async function setupPage(routeFn) {
       <div class="su2-colh"><span>${sg}</span><b data-n>${stageCount(j, sg)}</b></div>
       <div data-links>${j.steps.filter((x) => x.stage === sg).map((x) => stripRow(j, x)).join("")}</div></div>`).join("");
 
+  // 12/11 (owner, 7769): say why a job's money is read-only (books closed) and,
+  // when it was closed out, let staff reopen it here with a note.
+  async function booksBanner(j, box) {
+    const el = box.querySelector("[data-booksbox]");
+    let r;
+    try { r = await api(`/closeout/job/${encodeURIComponent(j.project_qbo_id)}/forecast`); } catch { return; }
+    if (!el?.isConnected || !r?.state?.closed) return;
+    const pl = r.plans || {}, inn = pl.in || {}, out = pl.out || {};
+    const sumIn = (inn.past_due || 0) + (inn.weeks || 0) + (inn.later || 0) + (pl.backlog_in || 0);
+    const sumOut = (out.past_due || 0) + (out.weeks || 0) + (out.later || 0) + (pl.backlog_out || 0);
+    const back = sumIn > 1 || sumOut > 1 ? ` Reopening brings back ${[sumIn > 1 ? `${money0(sumIn)} still to bill` : "", sumOut > 1 ? `${money0(sumOut)} still to pay (crew and expenses)` : ""].filter(Boolean).join(" and ")} into Cash Flow, Invoice & Pay Dates and Contractor Payments.` : "";
+    const co = r.closed_out;
+    el.innerHTML = co
+      ? `<div class="su-offlist mt-3"><b>Books closed: this job is closed out</b>${co.by ? ` by ${escapeHtml(co.by)}` : ""}${co.at ? ` on ${new Date(`${co.at}Z`).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}` : ""}${co.note ? ` (“${escapeHtml(co.note)}”)` : ""}. Its schedules are read-only and its plans are out of Cash Flow.${back}
+          <form class="flex flex-wrap gap-2 mt-2" data-reopen><input class="input text-sm flex-1" style="min-width:220px" name="note" maxlength="500" required placeholder="Why reopen? e.g. closed too early, still billing the last invoices">
+          <button type="submit" class="btn-primary">Reopen this job</button><span class="text-xs self-center" data-rmsg></span></form></div>`
+      : `<div class="su-offlist mt-3"><b>Books closed:</b> this job ended${r.state.last_day ? ` ${day(r.state.last_day)}` : ""}, before the app took over on ${day(r.cutover)}, so its schedules are read-only and out of Cash Flow. To work on it here, choose “Include in the cash forecast” for it on Project Closeout.${back}</div>`;
+    el.querySelector("[data-reopen]")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const f = ev.currentTarget, note = f.note.value.trim(), msg = f.querySelector("[data-rmsg]"), btn = f.querySelector("button");
+      if (!note) return;
+      btn.disabled = true; msg.textContent = "Reopening…";
+      try {
+        await api(`/closeout/job/${encodeURIComponent(j.project_qbo_id)}/reopen`, { method: "POST", body: JSON.stringify({ note }) });
+        toast("Reopened: the books are open again");
+        await reloadJob(j.key);
+        const fresh = st.jobs.find((x) => x.key === j.key) || j;
+        if (st.sel === j.key) renderDetailNew(fresh, box);
+      } catch (er) { btn.disabled = false; msg.textContent = `Couldn't reopen: ${er?.message || er}`; }
+    });
+  }
+
   function renderDetailNew(j, box) {
     D = { j, newView: true, open: null, editor: null, billing: null };
     box.innerHTML = `<div class="su2-wrap">
@@ -685,6 +717,7 @@ export async function setupPage(routeFn) {
           ${j.flags.map((f) => flagChip(f, C)).join(" ")}
         </div>
         <div data-parkbox>${parkStripHtml(j)}</div>
+        <div data-booksbox></div>
         <div data-cancelbox style="display:none"></div>
         <div data-sphead><div class="text-xs text-black/45 mt-3">Loading the money…</div></div>
         <div class="su2-steps" data-steps>${stripCols(j)}</div>
@@ -718,6 +751,7 @@ export async function setupPage(routeFn) {
       if (el && n) el.textContent = ` (${n})`;
     }).catch(() => {});
     wireMore(j, box);
+    if (j.project_qbo_id) booksBanner(j, box);
     const hist = box.querySelector("[data-history]");
     box.querySelector("[data-act=history]")?.addEventListener("click", () => {
       hist.hidden = !hist.hidden;

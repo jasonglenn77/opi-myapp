@@ -520,8 +520,10 @@ def _approvals(conn):
 
 def apply_review(d):
     """Lay the saved decisions and approvals over the built data."""
+    from app.projects.books import closed_out_ids
     with engine.connect() as conn:
         dec, appr = _decisions(conn), _approvals(conn)
+        shut = closed_out_ids(conn)     # 12/11: read live, so closing out / reopening shows at once
     issues = []
     for i in d["issues"]:
         x = dec.get(i["key"])
@@ -532,8 +534,11 @@ def apply_review(d):
                              "amount": float(x["amount"]) if x["amount"] is not None else None, "note": x["note"],
                              "by": x["decided_by"], "at": str(x["decided_at"])}
         issues.append(n)
-    runs = []
+    runs, runs_closed = [], 0
     for r in d["runs"]:
+        if str(r["entity_id"]) in shut:     # 12/11: closed-out jobs' crew pay is off Cash Flow: off the pay runs too
+            runs_closed += 1
+            continue
         a = appr.get(r["id"])
         # an approval only stands for the date and amount it was given on
         live = a and str(a["pay_date"]) == r["date"] and abs(float(a["amount"] or 0) - r["amount"]) < 0.005
@@ -544,7 +549,7 @@ def apply_review(d):
         return i["decision"] is None or i["changed"] or i["decision"]["status"] in OPEN_STATUSES
     open_items = [i for i in issues if is_open(i)]
     next_date = next((r["date"] for r in runs if r["date"] >= str(date.today())), None)
-    return {**d, "issues": issues, "runs": runs, "summary": {
+    return {**d, "issues": issues, "runs": runs, "runs_closed_out": runs_closed, "summary": {
         "open": len(open_items), "open_amount": round(sum(abs(i["amount"] or 0) for i in open_items), 2),
         "paid_over": round(sum(i["amount"] or 0 for i in issues if i["type"] == "paid_over"), 2),
         "paid_over_jobs": sum(i["type"] == "paid_over" for i in issues),

@@ -542,6 +542,21 @@ class StepMark(BaseModel):
     note: Optional[str] = None
     close_all: Optional[bool] = None    # closing out: mark every open step "reviewed" too
     reason: Optional[str] = None        # margin sign-off 5+ points off the estimate (jobtrack REASONS)
+    accept_uncollected: Optional[bool] = None   # 12/11: closing with contract never invoiced = "we will not collect it"
+
+
+def money_left(row):
+    """12/11 (owner, after the 12/5 bulk close): money a job still plans to bill
+    or pay. Closing out drops these plans from Cash Flow (open A/R stays, it's
+    real QuickBooks money), so a job with any of it isn't closed in bulk, and
+    closing it alone with contract never invoiced needs "we will not collect it"."""
+    m = row.get("money") or {}
+    out = []
+    if (m.get("unbilled") or 0) > TOL:
+        out.append({"key": "unbilled", "amount": round(m["unbilled"], 2), "text": f"${m['unbilled']:,.0f} of the contract never invoiced"})
+    if (m.get("crew_deal_owed") or 0) > TOL:
+        out.append({"key": "crew", "amount": round(m["crew_deal_owed"], 2), "text": f"${m['crew_deal_owed']:,.0f} crew pay still scheduled"})
+    return out
 
 
 def _mark(conn, entity_id, step, status, note, user):
@@ -591,6 +606,16 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
                 if req.reason == "other" and not (req.note or "").strip():
                     raise HTTPException(400, "Say what happened in the note (reason: something else).")
                 _save_reason(conn, entity_id, chk, req.reason, req.note, user)
+        if step == "margin" and req.status == "done":
+            g0 = _gather(conn, [entity_id])
+            if entity_id in g0["p"]:
+                left = money_left(_row(entity_id, g0, date.today()))
+                unb = next((x for x in left if x["key"] == "unbilled"), None)
+                if unb and not req.accept_uncollected:
+                    raise HTTPException(409, f"{unb['text']}. Closing out means OPI will not collect it: tick "
+                                             "\"We will not collect this\" and say why in the note, or bill it first.")
+                if unb and not (req.note or "").strip():
+                    raise HTTPException(400, "Say why the rest of the contract won't be collected (kept with the job).")
         if step == "margin" and req.status == "done" and req.close_all:
             d = _gather(conn, [entity_id])
             if entity_id not in d["p"]:
@@ -629,7 +654,7 @@ def bulk_close(req: BulkClose, user=Depends(require_capability(CAP))):
         raise HTTPException(400, "Add a note saying why these jobs are being closed (kept with each job).")
     ids = [str(x) for x in dict.fromkeys(req.entity_ids)][:1000]
     today = date.today()
-    closed, skipped = [], []
+    closed, skipped, held = [], [], []
     with engine.begin() as conn:
         d = _gather(conn, ids)
         for e in ids:
@@ -640,6 +665,10 @@ def bulk_close(req: BulkClose, user=Depends(require_capability(CAP))):
             if row["closed"]:
                 skipped.append(e)
                 continue
+            left = money_left(row)
+            if left:      # 12/11: money still planned: close it on its own, after a look
+                held.append({"entity_id": e, "name": row["name"], "left": left})
+                continue
             reviewed = _close_out(conn, e, row, f"Bulk close: {note}", user)
             if row.get("needs_reason"):     # 5+ points off: the bulk note is kept as the reason
                 _save_reason(conn, e, row, "other", f"Bulk close: {note}", user)
@@ -649,7 +678,52 @@ def bulk_close(req: BulkClose, user=Depends(require_capability(CAP))):
         BK.refresh_forecast_for(e)
     if closed:
         _patch_snapshot([e for e, _n, _r in closed])
-    return {"ok": True, "closed": len(closed), "skipped": len(skipped)}
+    return {"ok": True, "closed": len(closed), "skipped": len(skipped), "held": held}
+
+
+class Reopen(BaseModel):
+    note: str
+
+
+def reopen_job(conn, entity_id, user):
+    """Undo a close-out: the margin step, and the steps the close-out itself
+    marked Reviewed (same note, same moment), so they show what's really left.
+    Steps someone reviewed on their own stay. Returns what was removed."""
+    m = conn.execute(text("""SELECT note, at, by_email FROM project_closeout_steps
+                            WHERE entity_id = :e AND step_key = 'margin' AND status = 'done'"""), {"e": entity_id}).mappings().first()
+    if not m:
+        return None
+    auto = [r[0] for r in conn.execute(text("""
+        SELECT step_key FROM project_closeout_steps
+        WHERE entity_id = :e AND step_key <> 'margin' AND status = 'reviewed'
+          AND (note <=> :n OR note = 'Reviewed at close-out')
+          AND ABS(TIMESTAMPDIFF(SECOND, at, :at)) <= 120"""), {"e": entity_id, "n": m["note"], "at": m["at"]}).all()]
+    for k in auto + ["margin"]:
+        _mark(conn, entity_id, k, None, None, user)
+    if m["note"]:      # the margin reason saved with this close-out (same note); asked again at the next close
+        conn.execute(text("DELETE FROM project_closeout_margin_reasons WHERE entity_id = :e AND note <=> :n"),
+                     {"e": entity_id, "n": m["note"]})
+    return {"closed_by": m["by_email"], "closed_at": m["at"].isoformat() if m["at"] else None,
+            "closed_note": m["note"], "steps_reopened": auto}
+
+
+@router.post("/job/{entity_id}/reopen")
+def reopen(entity_id: str, req: Reopen, user=Depends(require_capability(CAP))):
+    """12/11 (owner): bring back a job closed out too early. Its plans return to
+    Cash Flow, Invoice & Pay Dates and Contractor Payments, and Setup is editable."""
+    note = (req.note or "").strip()
+    if not note:
+        raise HTTPException(400, "Say why the job is being reopened (kept with the job).")
+    with engine.begin() as conn:
+        undone = reopen_job(conn, entity_id, user)
+        if undone is None:
+            raise HTTPException(409, "This job isn't closed out.")
+        d = _gather(conn, [entity_id])
+    name = d["p"][entity_id]["name"] if entity_id in d["p"] else entity_id
+    record_audit(user, "closeout.reopen", "project", entity_id, name, {"note": note, **undone})
+    BK.refresh_forecast_for(entity_id)
+    _patch_snapshot([entity_id])
+    return {"ok": True, **undone}
 
 
 # ── Cash forecast: older jobs come in only by choice (projects/books.py) ────────
@@ -660,7 +734,8 @@ def job_forecast(entity_id: str, user=Depends(require_capability(CAP))):
     from app.cashflow.schedule_forecast import preview_books_open
     with engine.connect() as conn:
         st = BK.state(conn, entity_id)
-    return {"state": st, "cutover": str(CUTOVER), "plans": preview_books_open(entity_id)}
+        info = BK.closed_out_info(conn, entity_id) if st.get("closed_out") else None
+    return {"state": st, "closed_out": info, "cutover": str(CUTOVER), "plans": preview_books_open(entity_id)}
 
 
 @router.get("/job/{entity_id}/planned")

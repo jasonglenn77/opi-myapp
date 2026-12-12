@@ -382,8 +382,10 @@ def build():
                        for f in fs if f["fid"] not in used[e]] for e, fs in files.items() if e in ents}
 
     # ---- checks ----
+    from app.projects.books import closed_out_ids
     with engine.connect() as conn:
         dec = S._decisions(conn)
+        shut = closed_out_ids(conn)
     issues = [i for i in base["issues"] if i.get("entity_id") in ents and i["type"] not in REPLACED]
 
     def add(kind, e, crew, amount, detail, sub, fp_round=-3):
@@ -448,6 +450,7 @@ def build():
                    "labor_pend": round((j.get("pend") or {}).get(S.LAB, 0.0), 2),
                    "lodging_est": round(j["est"].get("Lodging", 0.0), 2), "lodging_pend": round((j.get("pend") or {}).get("Lodging", 0.0), 2),
                    "lodging_act": round(j["act"].get("Lodging", 0.0), 2), "status": status,
+                   "closed_out": e in shut,   # 12/11: its crew pay still scheduled isn't counted as owed
                    "drive_differs": sum(len(s["cmp"]) for s in sched_out if s["e"] == e)}
 
     for l in lines:

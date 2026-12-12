@@ -106,6 +106,19 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
     items = []
     with engine.connect() as conn:
         P = _projects(conn)
+        # 12/11 (owner): a closed-out job's plans are off Cash Flow, so they're off
+        # here too (what QuickBooks still has open, A/R, stays). Counted below.
+        from app.projects.books import closed_out_ids
+        shut = closed_out_ids(conn)
+        hidden = {"n": 0, "amount": 0.0, "jobs": set()}
+
+        def off(eid, amt):
+            if str(eid) in shut:
+                hidden["n"] += 1
+                hidden["amount"] += float(amt or 0)
+                hidden["jobs"].add(str(eid))
+                return True
+            return False
         crews = {r[0]: r[1] for r in conn.execute(text("SELECT id, name FROM work_crews")).all()}
 
         # Invoices
@@ -130,6 +143,8 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
             if not p or p["status"] == "canceled":
                 continue
             if r["status"] == "pending" and str(r["estimate_qbo_id"] or "") not in accepted:
+                continue
+            if r["status"] == "pending" and off(r["entity_id"], r["amount"]):
                 continue
             if r["status"] == "pending":
                 when = r["invoice_date"]
@@ -170,6 +185,8 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
             p = P.get(str(r["entity_id"]))
             if not p or p["status"] == "canceled":
                 continue
+            if off(r["entity_id"], r["amount"]):
+                continue
             when = r["pay_date"]
             state = "no_date" if not when else ("overdue" if when < today else "upcoming")
             if not ((when and s <= when <= e) or (state in ("overdue", "no_date") and (when is None or when >= back))):
@@ -188,6 +205,8 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
         """), {"s": max(s, today - timedelta(days=14)), "e": e}).mappings():
             p = P.get(str(r["entity_id"]))
             if not p or p["status"] == "canceled":
+                continue
+            if off(r["entity_id"], r["amount"]):
                 continue
             when = r["expected_paid_date"] or r["week_of"]
             items.append({"type": "expense", "id": r["id"], "date": _d(when), "due": None,
@@ -219,7 +238,8 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
                 it["reason"], it["reason_by"] = r
     except Exception:
         pass
-    return {"today": today.isoformat(), "start": s.isoformat(), "end": e.isoformat(), "items": items, "summary": summary}
+    return {"today": today.isoformat(), "start": s.isoformat(), "end": e.isoformat(), "items": items, "summary": summary,
+            "closed_out_hidden": {"n": hidden["n"], "amount": round(hidden["amount"], 2), "jobs": len(hidden["jobs"])}}
 
 
 @router.get("/paydays")

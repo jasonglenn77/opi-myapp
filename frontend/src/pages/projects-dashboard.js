@@ -484,7 +484,7 @@ function sideHtml(j) {
       <a class="pd-btn" href="#/setup?job=${encodeURIComponent(j.id)}">Project Setup</a>
       <a class="pd-btn" href="#/crew-payments?job=${encodeURIComponent(j.id)}">Crew pay</a>
       <a class="pd-btn" href="#/schedule2">Schedule2</a>
-      <a class="pd-btn" href="#/entity/${encodeURIComponent(j.id)}">Project record</a></div></div>`;
+      <a class="pd-btn" href="#/entity/project/${encodeURIComponent(j.id)}">Project record</a></div></div>`;
 }
 
 const when = (s) => s ? new Date(String(s).replace(" ", "T")).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";

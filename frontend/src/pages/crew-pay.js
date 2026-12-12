@@ -131,6 +131,8 @@ export async function crewPayPage(routeFn) {
   }
   const E = (e) => byE[e] || { pairs: [], scheds: [], lines: [], bills: [], lodg: [], issues: [] };
   const crewsOf = (e) => E(e).pairs.map((p) => p.crew);
+  // 12/11 (owner): a closed-out job's crew pay still scheduled is off Cash Flow, so it isn't counted as owed here
+  const shutJ = (e) => !!J[e]?.closed_out;
   const isOpenJob = (e) => ["active", "upcoming"].includes(J[e]?.state);
   const inScope = (e) => J[e] && (isOpenJob(e) || st.scope === "recent");
   const matches = (e) => {
@@ -197,7 +199,7 @@ export async function crewPayPage(routeFn) {
     const n = (s) => es.filter((e) => J[e].status === s).length;
     $("#cpChips").innerHTML = ["over", "nosched", "ahead", "look", "good"].map((s) => `<button class="sc" type="button" data-f="${s}" aria-pressed="${st.focus === s}" title="Show only these jobs"><i class="dot-${s}"></i><b>${n(s)}</b>${SL[s].toLowerCase()}</button>`).join("")
       + `<span class="sc sc-q">${es.length} jobs · ${new Set(es.flatMap(crewsOf)).size} crews</span>`;
-    const due = (k) => D.lines.filter((l) => l.k === k && inScope(l.e) && (!st.crew || l.crew === st.crew) && l.state !== "marked").reduce((t, l) => t + Math.max(0, l.amount - l.got), 0);
+    const due = (k) => D.lines.filter((l) => l.k === k && inScope(l.e) && (!st.crew || l.crew === st.crew) && l.state !== "marked" && !shutJ(l.e)).reduce((t, l) => t + Math.max(0, l.amount - l.got), 0);
     $("#cpNext").innerHTML = `<span>Next pay Fridays</span>` + [0, 1, 2, 3].map((i) => curK + i).map((k) => `<button class="nf" type="button" data-k="${k}" title="Still to pay that Friday"><span>${md(friOf(k))}</span><b>${k$(due(k))}</b></button>`).join("");
     const pap = D.issues.filter((i) => PAPER.has(i.type) && inScope(i.entity_id)).length;
     $("#cpPaperN").textContent = pap ? ` ${pap}` : "";
@@ -214,7 +216,7 @@ export async function crewPayPage(routeFn) {
   // ---------- Pay Fridays ----------
   function cellsFor(lines, bills, k0, k1) {
     const by = {};
-    lines.forEach((l) => { if (l.k == null || l.k < k0 || l.k > k1) return; const c = (by[l.k] ||= { plan: 0, due: 0, paid: 0, early: 0, off: [] }); c.plan += l.amount; if (l.state !== "marked") c.due += Math.max(0, l.amount - l.got); if (l.k > curK) c.early += Math.min(l.got, l.amount); if (l.dd && isOff(l.dd)) c.off.push(l); });
+    lines.forEach((l) => { if (l.k == null || l.k < k0 || l.k > k1) return; const c = (by[l.k] ||= { plan: 0, due: 0, paid: 0, early: 0, off: [] }); c.plan += l.amount; if (l.state !== "marked" && !shutJ(l.e)) c.due += Math.max(0, l.amount - l.got); if (l.k > curK) c.early += Math.min(l.got, l.amount); if (l.dd && isOff(l.dd)) c.off.push(l); });
     bills.forEach((b) => { if (b.k < k0 || b.k > k1) return; (by[b.k] ||= { plan: 0, due: 0, paid: 0, early: 0, off: [] }).paid += b.amount; });
     return by;
   }
@@ -233,7 +235,7 @@ export async function crewPayPage(routeFn) {
     const tip = c.off.length ? ` title="${esc(c.off.map((l) => `${money(l.amount)} dated ${wd(l.dd)} ${md(l.dd)}, not a pay Friday`).join("; "))}"` : "";
     return `<td class="${tdc}"><button type="button" class="cell ${cls}${off}"${tip} ${attrs} data-k="${k}"><span class="a">${a}</span>${s ? `<span class="s">${s}</span>` : ""}</button></td>`;
   }
-  const leftOf = (lines) => lines.filter((l) => l.state !== "marked").reduce((t, l) => t + Math.max(0, l.amount - l.got), 0);
+  const leftOf = (lines) => lines.filter((l) => l.state !== "marked" && !shutJ(l.e)).reduce((t, l) => t + Math.max(0, l.amount - l.got), 0);
   function renderFri() {
     const es = new Set(Object.keys(J).filter(matches));
     const I = D.lines.filter((l) => es.has(l.e) && (!st.crew || l.crew === st.crew));
@@ -260,7 +262,7 @@ export async function crewPayPage(routeFn) {
       jobsHere.sort((a, b) => leftOf(x.I.filter((l) => l.e === b)) - leftOf(x.I.filter((l) => l.e === a))).forEach((e) => {
         const ji = x.I.filter((l) => l.e === e), jb = x.B.filter((b) => b.e === e);
         const jc = cellsFor(ji, jb, k0, k1);
-        h += `<tr class="proj${st.job === e && st.jobCrew === x.c ? " hl" : ""}"><td class="c1"><button type="button" class="rowlab" data-job="${esc(e)}" data-jc="${esc(x.c)}"><span class="nm">${esc(short(e))}<small>${esc(J[e].pm || "")}${J[e].state === "finished" ? " · finished" : J[e].state === "upcoming" ? " · not started" : ""}</small></span>${pill(e)}</button></td><td class="c2">${ji.length ? k$(leftOf(ji)) : '<span class="faint">no schedule</span>'}</td>`;
+        h += `<tr class="proj${st.job === e && st.jobCrew === x.c ? " hl" : ""}"><td class="c1"><button type="button" class="rowlab" data-job="${esc(e)}" data-jc="${esc(x.c)}"><span class="nm">${esc(short(e))}<small>${esc(J[e].pm || "")}${shutJ(e) ? " · closed out" : J[e].state === "finished" ? " · finished" : J[e].state === "upcoming" ? " · not started" : ""}</small></span>${pill(e)}</button></td><td class="c2">${ji.length ? k$(leftOf(ji)) : '<span class="faint">no schedule</span>'}</td>`;
         for (let k = k0; k <= k1; k++) h += cellHtml(jc[k], k, `data-job="${esc(e)}" data-jc="${esc(x.c)}"`);
         h += `</tr>`;
       });
@@ -292,7 +294,7 @@ export async function crewPayPage(routeFn) {
       h += `<tr class="job" data-job="${esc(e)}"><td><button class="tw2" type="button" data-xj="${esc(e)}" aria-label="Show crews" aria-expanded="${op}">${op ? "▾" : "▸"}</button><span class="nm">${esc(short(e))}</span> ${pill(e)}${j.drive_differs ? ` <span class="pill p-drive" title="The Drive Payment Schedule differs from the app">Drive differs</span>` : ""}<small>${esc(place(e))} · ${esc(j.pm || "no PM")} · ${j.start ? md(pd(j.start)) : "?"} – ${j.end ? md(pd(j.end)) : "?"}${j.state === "finished" ? " · finished" : j.state === "upcoming" ? " · not started" : ""}</small></td>
         <td>${P.length}</td><td>${money(j.labor_est)}${j.labor_pend ? `<small>+ ${money(j.labor_pend)} pending</small>` : ""}</td>
         <td>${j.lodging_est ? money(j.lodging_est) : "—"}${hz ? `<small>${money(hz)} paid with the crew</small>` : j.lodging_pend ? `<small>+ ${money(j.lodging_pend)} pending</small>` : ""}</td>
-        <td>${money(s)}</td><td>${money(paid)}</td><td>${money(left)}</td>
+        <td>${money(s)}</td><td>${money(paid)}</td><td>${shutJ(e) ? `<span class="faint" title="Closed out on Project Closeout: what's still scheduled isn't owed">closed out</span>` : money(left)}</td>
         <td>${!b ? '<span class="faint">no labor estimate</span>' : ov > TOL(b) ? `<span class="neg">${money(ov)} over</span>` : ov < -TOL(b) ? (j.state === "finished" ? `<span>${money(-ov)} under</span>` : `<span class="faint">${money(-ov)} not paid yet</span>`) : '<span class="posok">on estimate</span>'}</td>
         <td>${nd ? `${md(pd(nd))}<small>${money(na)}</small>` : "—"}</td></tr>`;
       if (op) P.forEach((p) => {
