@@ -74,7 +74,11 @@ const MENU_I = "display:block;width:100%;text-align:left;background:none;border:
 const LIFE = { setup: C.warn, ready: C.info, in_progress: C.good, closing: C.warn, closed: C.quiet, on_hold: C.bad, canceled: C.quiet };
 const MANUAL = { details: "Mark checked", invoice_schedule: "Mark reviewed", crew_schedule: "Mark reviewed", expense_schedule: "Mark reviewed" };
 
-export async function setupPage(routeFn) {
+// 12/14 (owner): embed = { host, job, step } draws one job's Setup page (the
+// same one Project Setup shows, no list or tiles) inside host: the "Assignment &
+// schedule" overlay on Invoice & Pay Dates, Contractor Payments and Closeout
+// (utils/setup-overlay.js), so it can't fall behind Setup again.
+export async function setupPage(routeFn, embed = null) {
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem("opi_setup") || "{}"); } catch (_) {}
   const isPhone = () => window.matchMedia("(max-width: 1023px)").matches;
@@ -92,14 +96,15 @@ export async function setupPage(routeFn) {
     review: ["Back for re-review", (j) => j.needs_review > 0 || j.unanswered_dates > 0],
   };
   const hashQ = new URLSearchParams((location.hash.split("?")[1] || ""));
-  const want = hashQ.get("job");
-  let wantStep = hashQ.get("step");     // 12/7: a bell can open one step (e.g. crew_schedule)
+  const want = embed ? String(embed.job) : hashQ.get("job");
+  let wantStep = embed ? (embed.step || null) : hashQ.get("step");     // 12/7: a bell can open one step (e.g. crew_schedule)
   const st = { kpi: null, jobs: [], view: VIEWS.some(([k]) => k === saved.view) ? saved.view : "todo", q: "", pm: "",
     sel: want || saved.sel || null, open: !!want, cache: {}, scope: null, meta: {}, canceled: [] };
   if (want) st.view = "todo";
-  const remember = () => { try { sessionStorage.setItem("opi_setup", JSON.stringify({ view: st.view, sel: st.sel })); } catch (_) {} };
+  const remember = () => { if (embed) return; try { sessionStorage.setItem("opi_setup", JSON.stringify({ view: st.view, sel: st.sel })); } catch (_) {} };
 
-  setShell({
+  if (embed) embed.host.innerHTML = `<style>.su-embedded [data-back]{display:none}</style><div id="suRoot" class="su-embedded"><div class="card p-6 text-sm text-black/45">Loading the job…</div></div>`;
+  else setShell({
     title: "Project Setup",
     subtitle: "To do: new jobs (100% won) still being set up, and any project a change sent back for re-review (dates moved, a change order, the crew or the contract changed). Set up: every step done and nothing to answer, waiting to start or running. All active: every live project, to edit in place. A job stays in Setup until its work is done, then it moves to Closeout.",
     bodyHtml: `<div id="suRoot"><div class="card p-6 text-sm text-black/45">Loading won jobs…</div></div>`,
@@ -125,7 +130,7 @@ export async function setupPage(routeFn) {
     const b = document.getElementById("suB151");
     if (b) { b.disabled = b151.busy; b.textContent = b151.busy ? "Reading the B151…" : "↻ Refresh from B151"; }
   };
-  (async () => { try { b151.run = (await api("/review/runs")).b151 || null; } catch (_) {} paintB151(); })();
+  if (!embed) (async () => { try { b151.run = (await api("/review/runs")).b151 || null; } catch (_) {} paintB151(); })();
   async function refreshB151() {
     const before = b151.run?.started_at;
     b151.busy = true; paintB151();
@@ -148,6 +153,16 @@ export async function setupPage(routeFn) {
   // 2026-12-03 (feedback #14): one load (All active, which holds every To do
   // job; each row says in_todo) serves all four tabs, so every count shows.
   async function load(keepDetail = false) {
+    if (embed) {
+      try {
+        st.jobs = [await api(`/setup/job/${encodeURIComponent(want)}`)];
+        st.sel = want; st.open = true; st.view = "all";
+        render(keepDetail);
+      } catch (e) {
+        root.innerHTML = `<div class="card p-6 text-sm text-red-700">Couldn't open this job's Setup: ${escapeHtml(e?.message || String(e))}</div>`;
+      }
+      return;
+    }
     try {
       const [d, cx] = await Promise.all([api(`/setup/queue?scope=all`), api("/setup/canceled").catch(() => ({ projects: [] }))]);
       st.canceled = cx.projects || [];
@@ -335,6 +350,14 @@ export async function setupPage(routeFn) {
   }
 
   function render(keepDetail) {
+    if (embed) {      // one job, no list
+      const keep = keepDetail ? document.getElementById("suDetail") : null;
+      root.classList.add("su-open");
+      root.innerHTML = `<div id="suDetail" class="grid gap-3 min-w-0" style="grid-template-columns:minmax(0,1fr)"></div>`;
+      if (keep && st.sel) document.getElementById("suDetail").replaceWith(keep);
+      else renderDetail();
+      return;
+    }
     const pms = [...new Set(st.jobs.flatMap((j) => j.pms || []))].sort();
     const counts = Object.fromEntries(VIEWS.map(([k]) => [k, visible(k, false).length]));
     const detailEl = keepDetail ? document.getElementById("suDetail") : null;
