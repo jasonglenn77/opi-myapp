@@ -486,10 +486,10 @@ def _draft(conn, eid, est, company, idx):
             daily = _daily_rate_labor(conn, eid).get(str(est["estimate_qbo_id"]))
         except Exception:  # noqa: BLE001
             daily = None
-    scope = None
+    scope, more = None, set()   # 12/15 (#53): more = the scope took "continued" lines
     if est["estimate_qbo_id"]:
         try:
-            scope = _offer_scopes(conn, eid).get(str(est["estimate_qbo_id"]))
+            scope = _offer_scopes(conn, eid, more).get(str(est["estimate_qbo_id"]))
         except Exception:  # noqa: BLE001
             scope = None
     rng = {r["id"]: r for r in S.est_ranges(conn, eid, est)[1]}
@@ -511,7 +511,8 @@ def _draft(conn, eid, est, company, idx):
         "lines": lines, "labor": labor, "housing": housing, "total": round(labor + housing, 2),
         "pay_basis": "daily" if daily else "lump", "day_rate": rate,
         "est_days": (round(labor / rate * 2) / 2) if rate else None,
-        "scope": scope, "start": start, "end": end,
+        "scope": scope, "scope_continued": bool(est["estimate_qbo_id"]) and str(est["estimate_qbo_id"]) in more,
+        "start": start, "end": end,
     }
 
 

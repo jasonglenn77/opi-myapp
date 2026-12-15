@@ -136,6 +136,11 @@ def serve(key, build_fn, sig_fn=None, max_age=900, force=False):
     return data, {"age": age, "refreshing": stale or refreshing(key)}
 
 
+def _crewhub():
+    from app.crewpay import hub
+    hub.dataset(fresh=True)        # 12/15: the Crews page opens from this copy
+
+
 def warm():
     """Rebuild every page snapshot (nightly after the sync, and on demand)."""
     out = {}
@@ -149,7 +154,7 @@ def warm():
     for name, fn in (("review", review.refresh_snapshot), ("jobcost", JC.refresh_snapshot),
                      ("tracker", TR.refresh_snapshot), ("receipts", matching.match_all),
                      ("crewpay", CP.refresh_snapshot), ("progress", PR.refresh_snapshot),
-                     ("closeout", CO.refresh_snapshot)):
+                     ("closeout", CO.refresh_snapshot), ("crewhub", lambda: _crewhub())):
         t = time.time()
         try:
             fn()

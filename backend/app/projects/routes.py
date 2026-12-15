@@ -87,9 +87,11 @@ def delete_schedule_item(schedule_item_id: int, user=Depends(get_current_user)):
     # Resolve the owning project so we can apply the same edit permission check.
     with engine.connect() as conn:
         owner = conn.execute(text("""
-            SELECT p.qbo_customer_id
+            SELECT p.qbo_customer_id, qc.qbo_id, qc.display_name, psi.start_date, psi.end_date, psi.status,
+                   psi.is_extra_row, psi.package_id
             FROM myapp.project_schedule_items psi
             JOIN myapp.projects p ON p.id = psi.project_id
+            JOIN myapp.qbo_customers qc ON qc.id = p.qbo_customer_id
             WHERE psi.id = :id
             LIMIT 1
         """), {"id": schedule_item_id}).mappings().first()
@@ -98,9 +100,16 @@ def delete_schedule_item(schedule_item_id: int, user=Depends(get_current_user)):
     if not can_edit_assignment(user, owner["qbo_customer_id"]):
         raise HTTPException(status_code=403, detail="You can't edit this project's schedule")
     try:
-        return delete_schedule_item_service(schedule_item_id, int(user["id"]))
+        out = delete_schedule_item_service(schedule_item_id, int(user["id"]))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    from app.audit import record_audit      # 12/15 (7769): the main row can be deleted now
+    record_audit(user, "schedule_item.clear_dates" if out.get("cleared") else "schedule_item.delete", "project",
+                 str(owner["qbo_id"]), owner["display_name"],
+                 {"schedule_item_id": schedule_item_id, "start": str(owner["start_date"]) if owner["start_date"] else None,
+                  "end": str(owner["end_date"]) if owner["end_date"] else None, "status": owner["status"],
+                  "main_row": not owner["is_extra_row"], "package_id": owner["package_id"]})
+    return out
 
 
 @router.get("/projects/schedule-items/{schedule_item_id}/history")

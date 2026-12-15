@@ -1100,10 +1100,21 @@ export async function setupPage(routeFn, embed = null) {
         <td class="text-black/60">${e.quoted_how && HOW[e.quoted_how] ? HOW[e.quoted_how](e) : "no labor on the estimate"}${e.accepted ? "" : " · not counted until accepted"}</td>
         <td><select class="input text-xs" style="width:auto;padding:3px 6px;min-width:130px" data-estpkg="${escapeHtml(e.qbo_id)}">
           ${pkgs.map((p) => `<option value="${p.id}"${p.id === e.package_id ? " selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
-          ${e.package_id == null ? `<option value="" selected>Not packaged</option>` : ""}<option value="new">+ New package</option></select></td></tr>`).join("")}
+          ${e.package_id == null ? `<option value="" selected>Not packaged</option>` : ""}<option value="new">+ New package</option></select>
+          ${e.accepted && e.placed === false && e.package_id != null ? `<div class="mt-1 text-[11.5px]" style="color:#92400e">New since setup: same dates as this package? <button type="button" class="su-linkbtn font-bold" data-estkeep="${escapeHtml(e.qbo_id)}" data-pkid="${escapeHtml(String(e.package_id))}">Keep it here</button> or pick another package above.</div>` : ""}</td></tr>`).join("")}
       <tr class="su3-tot"><td colspan="2">Quoted (accepted)</td><td class="n">${money0(acc.reduce((s, e) => s + (Number(e.total) || 0), 0))}</td>
         <td class="n">${money0(acc.reduce((s, e) => s + (Number(e.contract_labor) || 0), 0))}</td><td class="n">${n1(acc.reduce((s, e) => s + (qd(e) || 0), 0))}</td><td colspan="2"></td></tr>
       </tbody></table></div>`;
+    // 12/15 (#60, 7593): an estimate that arrived after setup asks where it belongs;
+    // the old "Keep here" button wasn't on this table, so the Dates step stayed To do
+    el.querySelectorAll("[data-estkeep]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await api(`/packages/${encodeURIComponent(j.project_qbo_id)}/estimate/${encodeURIComponent(b.dataset.estkeep)}/package`, { method: "POST", body: JSON.stringify({ package_id: Number(b.dataset.pkid) }) });
+        paintEstPk(D?.j || j, el);
+        onAssignChange(D?.j || j, ["estpk"]);
+      } catch (e) { b.disabled = false; toast(`Couldn't save it: ${e?.message || e}`); }
+    }));
     el.querySelectorAll("[data-estpkg]").forEach((s) => s.addEventListener("change", async () => {
       if (!s.value) return;
       s.disabled = true;
@@ -1900,7 +1911,7 @@ export async function setupPage(routeFn, embed = null) {
           <span><b>Pass-through</b>: the customer pays it and OPI pays it straight back out, like a permit.
           <span class="block text-xs text-black/55">No PM, crew, dates or crew pay for this estimate. Cash Flow counts it once it's invoiced, with a bill for the same amount going out two weeks after the customer pays, so it isn't income.</span></span></label>
         ${e.pass_through ? `<div class="text-xs text-black/45 mt-1">Marked by ${escapeHtml(e.pass_through.by || "someone")}${e.pass_through.at ? " " + day(e.pass_through.at) : ""}</div>`
-          : e.pass_through_suggest ? `<div class="text-xs mt-1" style="color:#92400e">Every priced line on this estimate is a permit, so it's probably a pass-through.</div>` : ""}
+          : e.pass_through_suggest ? `<div class="text-xs mt-1" style="color:#92400e">Every priced line on this estimate is a permit or a GC license, so it's probably a pass-through.</div>` : ""}
       </div>`;
     // 12/8 (#46): pending ones are listed in the "Pending: not approved yet" group below
     const rows = x.estimates.filter((e) => e.status !== "Pending").map((e) => {
@@ -1913,7 +1924,7 @@ export async function setupPage(routeFn, embed = null) {
           ${chip(e.status || "?", EST_ST[e.status] || C.quiet)}
           ${e.reopened ? chip("Re-review", C.bad, "This estimate sent the job back for re-review") : ""}
           ${e.pass_through ? chip("Pass-through", C.info, "Billed to the customer and paid straight back out: no crew, PM or dates, and Cash Flow nets it to zero")
-            : e.pass_through_suggest ? chip("Pass-through?", C.warn, "Every priced line is a permit. Open it to mark it pass-through.") : ""}
+            : e.pass_through_suggest ? chip("Pass-through?", C.warn, "Every priced line is a permit or GC license. Open it to mark it pass-through.") : ""}
           <span class="ml-auto flex items-center gap-2">${off ? "" : tie(e)}<b class="tabular-nums">${money2(e.total)}</b></span>
         </summary>
         <div class="su-est-body">

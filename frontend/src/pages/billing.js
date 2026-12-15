@@ -1504,7 +1504,7 @@ function estimateOffer(a, project, crewLabel) {
   const html = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#111;">
     ${condLine ? P(`<b style="color:#b45309;">${esc(condLine)}</b>`) : ""}${revLine ? P(`<b style="color:#b45309;">${esc(revLine)}</b>`) : ""}${P(esc(intro[0]))}${P(`${esc(intro[2])}<br>${esc(intro[3])}${intro[4] ? `<br>${esc(intro[4])}` : ""}`)}${P(`${esc(intro[6])}<br>${esc(intro[7])}<br>${esc(intro[8])}`)}
     ${P(`<b>${esc(head)}</b>`)}
-    ${P(`<b>Scope of work:</b><br>${esc(scope).replace(/\n/g, "<br>")}`)}
+    ${P(`<b>Scope of work:</b><br><span data-offer-scope>${esc(scope).replace(/\n/g, "<br>")}</span>`)}
     ${P("<b>Payment Schedule:</b>")}<div data-grid contenteditable="false">${grid}</div></div>`;
   return { text, html, grid, labor, crewLabel };
 }
@@ -1554,6 +1554,13 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
   const n = (cur.crew_installments || []).length;
   const hzLeft = Math.round(((Number(cur.crew_housing) || 0) - (Number(cur.crew_housing_placed) || 0)) * 100) / 100;   // #39
   const pick = !!(modes && canSend);
+  // 12/15 (#53): the scope of work in its own box, filled from the estimate (its
+  // labor groups + any "continued" description lines after them), editable; what's
+  // typed here goes in the email below and is saved with the offer.
+  const scopeBox = `<div data-scopebox class="mb-2"><div class="flex items-baseline gap-2 flex-wrap"><label for="bl-ofm-scope" class="text-[12px] font-bold text-black/60">Scope of work</label>
+      ${cur.offer_scope_continued ? `<span class="text-[11.5px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-1.5 py-0.5">Includes scope continued on extra lines of the estimate</span>` : ""}
+      <span class="text-[11.5px] text-black/45">Edit it here: the email below and the saved offer use this text.</span></div>
+    <textarea id="bl-ofm-scope" data-scope class="input text-[12.5px] w-full mt-1" rows="5" style="resize:vertical;font-family:inherit" placeholder="The work the crew does (from the estimate's labor section)">${escapeHtml(cur.offer_scope || "")}</textarea></div>`;
   const HOW = {
     app: `The crew boss reads the offer in the crew portal and accepts it there. Edit the wording below if you like, then press <b>Send offer</b>: it records the offer and saves it with the payment schedule in the job's 7 Notes folder.`,
     email: `Edit the wording below if you like, then <b>Open in Outlook</b>: it downloads the email, and opening it starts a new email to the crew boss in Outlook with the payment table, ready to send. Send it there, then come back and press <b>Mark offer as sent</b> to record the offer and save the email and the payment schedule in the job's 7 Notes folder. The crew boss can also read it in the crew portal.`,
@@ -1585,6 +1592,7 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
       : cur.crew_schedule_id
       ? `The payment schedule in the email is the estimate's crew payment schedule (${n} payment${n === 1 ? "" : "s"}). To change the payments or the housing, close this and edit them on the estimate's crew card, then open the offer again.${hzLeft > 0.5 ? ` <b class="text-amber-700">${money(hzLeft)} of the ${money(cur.crew_housing)} housing isn't on the payments yet: type it in the Housing column first.</b>` : ""}`
       : `This estimate has no crew payment schedule yet. Close this, use <b>Build from dates</b> on the estimate's crew card (it needs the estimate's dates), then open the offer again.`}</div>
+    ${scopeBox}
     <div data-preview contenteditable="true" class="rounded-xl border border-black/15 p-4 overflow-auto bg-white text-ink-900" style="flex:1 1 auto;min-height:200px">${off.html}</div>
     <div class="mt-3 flex items-center justify-end gap-2 flex-wrap"><span data-msg class="text-xs font-semibold text-emerald-700 mr-auto"></span>
       <button data-close class="rounded-lg bg-slate-100 text-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-200">Close</button>
@@ -1596,6 +1604,12 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
   document.body.appendChild(overlay);
   const pv = overlay.querySelector("[data-preview]");
   const msg = overlay.querySelector("[data-msg]");
+  const scopeIn = overlay.querySelector("[data-scope]");
+  const scopeNow = () => scopeIn.value.trim();
+  scopeIn.addEventListener("input", () => {
+    const t = scopeNow() || "[Add the Installation (Labor) scope from the estimate]";
+    pv.querySelectorAll("[data-offer-scope]").forEach((el) => { el.innerHTML = escapeHtml(t).replace(/\n/g, "<br>"); });
+  });
   const close = () => { overlay.remove(); if (changed && onSent) onSent(changedKind); };
   if (pick) {
     const q = (s) => overlay.querySelector(s);
@@ -1609,6 +1623,7 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
       vis("[data-send]", m !== "outside"); vis("[data-outside]", m === "outside");
       q("[data-send]").textContent = m === "email" ? "Mark offer as sent" : "Send offer";
       pv.style.display = m === "outside" ? "none" : "";
+      vis("[data-scopebox]", m !== "outside");
       msg.textContent = "";
     }));
     q("[data-outside]").addEventListener("click", async (e) => {
@@ -1624,7 +1639,7 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
           const u = await api(`/documents/project/${encodeURIComponent(entityId)}?folder=7_notes`, { method: "POST", body: up });
           proof = u && u.id ? u.id : null;
         }
-        const r = outsideHook ? await outsideHook({ sent, accepted: acc, via: o("via").value, note: o("note").value.trim() || null, proof })
+        const r = outsideHook ? await outsideHook({ sent, accepted: acc, via: o("via").value, note: o("note").value.trim() || null, proof, scope: scopeNow() || null })
           : await api(`/offers/project/${encodeURIComponent(entityId)}/outside`, { method: "POST", body: JSON.stringify({
           crew_id: Number(cur.crew_id), labor_amount: Number(cur.labor) || null, sent_date: sent, accepted_date: acc,
           estimate_qbo_id: cur.qbo_id, via: o("via").value, note: o("note").value.trim() || null, proof_document_id: proof }) });
@@ -1689,11 +1704,11 @@ export function openEstimateOfferModal({ entityId, a, project, crewLabel, canSen
     try {
       const labor = ((Number(cur.labor) || 0) + (Number(cur.crew_housing) || 0)) || off.labor;   // #32: the offer's total
       if (sendHook) {
-        await sendHook({ script_html: pv.innerHTML, script_text: pv.innerText, to: pick && mode !== "email" ? null : (fld("to").value.trim() || null), subject: fld("subject").value });
+        await sendHook({ scope: scopeNow() || null, script_html: pv.innerHTML, script_text: pv.innerText, to: pick && mode !== "email" ? null : (fld("to").value.trim() || null), subject: fld("subject").value });
         changed = true; close(); return;
       }
       const r = await api(`/offers/project/${encodeURIComponent(entityId)}`, { method: "POST", body: JSON.stringify({
-        crew_id: Number(cur.crew_id), labor_amount: labor, scope: cur.offer_scope || null, estimate_qbo_id: cur.qbo_id,
+        crew_id: Number(cur.crew_id), labor_amount: labor, scope: scopeNow() || null, estimate_qbo_id: cur.qbo_id,
         script_html: pv.innerHTML, script_text: pv.innerText, to: pick && mode !== "email" ? null : (fld("to").value.trim() || null), subject: fld("subject").value,
         plan_id: cur.plan_id || null }) });
       const files = (r.docs || []).map((d) => d.filename);

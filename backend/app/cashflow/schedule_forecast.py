@@ -29,7 +29,7 @@ WEEK_END_WEEKDAY = 4  # Friday
 # schedule-row timestamps, so a logic change alone wouldn't invalidate it. A
 # mismatch wipes project_cash_cache + marks the singleton cache stale (no
 # manual clear needed on deploy).
-LOGIC_VERSION = "2026-12-11.crew-lines-housing"   # per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
+LOGIC_VERSION = "2026-12-15.older-schedules-out"   # 12/15 (#58/#59): older crew pay schedules not tied to a current estimate don't count. Before: 2026-12-11 per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
 _PAID_STATUSES = ("paid", "realized", "complete", "completed")
 
 

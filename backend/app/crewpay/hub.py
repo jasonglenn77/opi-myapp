@@ -13,6 +13,13 @@ Which projects ("open projects")
                                 as the crew pay review's "Open jobs"
   + still on Setup's To do      new jobs not dated yet (Project Setup's own
                                 To do rule, parked jobs left out; not finished)
+  + crew pay still owed         (12/15, owner: 5235) a finished job whose books
+                                are open (the Cash Flow rule) with crew payments
+                                still to pay: it's on Pay runs, so it's here too
+
+Pay runs (12/15) are built here from the same pay lines as Pay Fridays: every
+payment still to pay on a job whose books are open, past its date or due in the
+next 6 weeks. Approve / hold records are laid over them live (with_approvals).
   - closed out                  projects/books.closed_out_ids, as everywhere
 
 Per project (the same rules as Project Setup's step cards: setup/routes._steps,
@@ -31,10 +38,19 @@ read with re-reviews set aside, so a reopened step shows as reopened, not undone
                       no change has reopened it
 Money (per crew and job) is the review's pay lines matched to QuickBooks bills;
 the page adds them up (frontend/src/pages/crew-pay.js, moneyOf).
+
+Speed (12/15, owner: "takes a long time to load"): the build is saved as a page
+snapshot (page_snapshots, key "crewhub") with a fingerprint of everything it
+reads (data_sig). A visit with nothing changed is served from it at once; after
+a change the saved copy is served and rebuilt in the background ("refreshing":
+the page asks again). ?fresh=1 (after an edit on the page) builds it now.
 """
+import hashlib
+import json
+import os
 import time
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import bindparam, text
 
@@ -42,8 +58,12 @@ from app.db import engine
 from app.jobcost import service as JC
 from . import review as RV
 
-_cache = {"at": 0.0, "data": None}
-TTL = 20          # seconds: a page reload right after another one reuses it
+SNAP_KEY = "crewhub"
+# the code that makes the payload: a saved copy made by other code (before a deploy) is rebuilt, never served
+VERSION = hashlib.md5(b"".join(open(os.path.join(os.path.dirname(__file__), f), "rb").read()
+                                for f in ("hub.py", "review.py", "service.py"))).hexdigest()[:12]
+MAX_AGE = 600             # seconds: a safety net for changes the fingerprint doesn't see
+_mem = {"sig": None, "data": None, "at": 0.0}
 
 STATUS_WORD = {"sent": "Waiting for the crew", "crew_accepted": "Crew said yes, needs office approval",
                "accepted": "Accepted", "declined": "Declined", "not_approved": "Not approved",
@@ -51,7 +71,7 @@ STATUS_WORD = {"sent": "Waiting for the crew", "crew_accepted": "Crew said yes, 
 VIA = {"phone": "by phone", "email": "by email", "text": "by text", "in_person": "in person",
        "other": "outside the app", "portal": "in the crew portal"}
 OPEN_OFFER = ("sent", "crew_accepted")
-PAID_LIKE = ("paid", "early", "more", "marked")
+PAID_LIKE = ("paid", "early", "more", "marked", "covered")
 
 
 def _x(sql, *names):
@@ -88,9 +108,79 @@ def _setup_rows(conn, eids, today):
     return out
 
 
-def build(fresh=False):
-    if not fresh and _cache["data"] is not None and time.time() - _cache["at"] < TTL:
-        return _cache["data"]
+# Everything the build reads besides the job-cost and crew pay data (S.data_sig):
+# Setup's steps, offers, crews, decisions, closeouts, the saved snapshots it reads.
+_SIG_SQL = """SELECT CONCAT_WS('|',
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM work_offers),
+  (SELECT COALESCE(MAX(id), 0) FROM audit_log WHERE target_type = 'work_offer'),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(at), '')) FROM project_setup_steps),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(created_at), ''), '/', COUNT(resolved_at)) FROM project_setup_reviews),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(id), 0), '/', COUNT(ended_at)) FROM project_setup_parked),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM project_estimate_billing),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(id), 0), '/', COUNT(unassigned_at)) FROM project_schedule_item_work_crews),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(decided_at), '')) FROM review_decisions),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(updated_at), '')) FROM work_crews),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(at), '')) FROM project_closeout_steps),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(at), '')) FROM project_books_open),
+  (SELECT CONCAT(COUNT(*), '/', COALESCE(MAX(modified), '')) FROM gsync_payment_files),
+  (SELECT COALESCE(MAX(computed_at), '') FROM page_snapshots WHERE skey = 'crewpay'),
+  (SELECT COALESCE(MAX(computed_at), '') FROM page_snapshots WHERE skey = 'jobcost'))"""
+
+
+def data_sig():
+    from . import service as S
+    with engine.connect() as conn:
+        extra = conn.execute(text(_SIG_SQL)).scalar()
+    return f"{VERSION}|{datetime.now(RV.TZ).date()}|{S.data_sig()}|{extra}"
+
+
+def _build_json():
+    from app import snapshots
+    return json.loads(snapshots.dumps(build()))     # plain JSON, the same whether built now or read back
+
+
+def dataset(fresh=False):
+    """(payload, meta): the saved build when nothing changed since, else see the module doc."""
+    from app import snapshots
+    sig = data_sig()
+    if not fresh and _mem["data"] is not None and _mem["sig"] == sig and time.time() - _mem["at"] < MAX_AGE:
+        return _mem["data"], {"age": round(time.time() - _mem["at"]), "refreshing": False}
+    snap = None if fresh else snapshots.get(SNAP_KEY)
+    if snap and str(snap[1] or "").startswith(VERSION + "|"):
+        data, ssig, age = snap
+        stale = ssig != sig or age > MAX_AGE
+        if stale:
+            snapshots.refresh_async(SNAP_KEY, _build_json, data_sig)
+        else:
+            _mem.update(sig=sig, data=data, at=time.time() - age)
+        return data, {"age": age, "refreshing": stale or snapshots.refreshing(SNAP_KEY)}
+    data = snapshots.rebuild(SNAP_KEY, _build_json, data_sig)
+    if data is None:                     # another worker is building it right now
+        data = _build_json()
+    _mem.update(sig=sig, data=data, at=time.time())
+    return data, {"age": 0, "refreshing": False}
+
+
+def with_approvals(runs):
+    """Lay the approve / hold records over the pay runs, read live (an approval
+    shows at once, no rebuild). One stands only for the date and amount it was
+    given on (as on Contractor Payments)."""
+    if not runs:
+        return runs
+    from . import service as S
+    with engine.connect() as conn:
+        appr = S._approvals(conn)
+    out = []
+    for r in runs:
+        a = appr.get(r["id"])
+        live = bool(a) and str(a["pay_date"]) == r["date"] and abs(float(a["amount"] or 0) - r["amount"]) < 0.005
+        out.append({**r, "approval": ({"decision": a["decision"], "note": a["note"], "by": a["decided_by"],
+                                       "at": str(a["decided_at"])} if live else None),
+                    "approval_lapsed": bool(a) and not live})
+    return out
+
+
+def build():
     t0 = time.time()
     today = datetime.now(RV.TZ).date()
     R = RV.build()
@@ -103,12 +193,13 @@ def build(fresh=False):
         life = LC.statuses(conn)
         jc_open = {e for e, j in alljobs.items() if j["state"] in ("active", "upcoming")}
         live = {e for e, v in life.items() if v["status"] in ("setup", "ready", "in_progress") or v.get("needs_review")}
-        cand = sorted((jc_open | live) - shut)
+        owed = {e for e, j in R["jobs"].items() if j.get("owed")}     # 12/15: crew pay still to pay, books open
+        cand = sorted((jc_open | live | owed) - shut)
         srows = _setup_rows(conn, cand, today)
         # a job the job-cost data calls finished (or canceled) stays out even when a
         # change put it back on Setup's To do: it shows under "finished in the last 90 days"
         done = {e for e, j in alljobs.items() if j["state"] in ("finished", "canceled")}
-        open_e = [e for e in cand if e in jc_open or (e not in done and e in srows and srows[e][0].get("in_todo"))]
+        open_e = [e for e in cand if e in jc_open or e in owed or (e not in done and e in srows and srows[e][0].get("in_todo"))]
         idx = crew_index(conn)
         # every crew offer on these projects (the log), with who did what
         offers = [dict(r) for r in conn.execute(_x("""
@@ -278,17 +369,40 @@ def build(fresh=False):
             "offers_to_approve": sum(1 for o in offs if o["status"] == "crew_accepted"),
             "crews": crews,     # money per crew and job: the review's pay lines (computed on the page)
             "health": rj.get("status"),
+            "owed": rj.get("owed") or 0.0,    # crew pay still to pay (books open)
         }
 
-    out = {**R, "hub": {
+    # ---- Pay runs (12/15): from the same pay lines as Pay Fridays ----
+    from . import service as S
+    horizon = str(today + timedelta(weeks=S.RUN_WEEKS_AHEAD))
+    sched_of = {s["id"]: s for s in R["scheds"]}
+    job_paid, job_hz = defaultdict(float), defaultdict(float)
+    for p in R["pairs"]:
+        job_paid[p["e"]] += p["paid"]
+        job_hz[p["e"]] += p["housing"]
+    runs = []
+    for l in R["lines"]:
+        rj = R["jobs"].get(l["e"]) or {}
+        left = l["amount"] - l["got"]
+        if rj.get("books_closed") or l["state"] not in RV.OWED or not l["date"] or l["date"] > horizon or not RV.owes(l):
+            continue
+        s = sched_of.get(l["sid"]) or {}
+        hz = round(l["housing"] or 0, 2)
+        runs.append({"id": l["id"], "date": l["date"], "k": l["k"], "send_invoice": l["inv"], "entity_id": l["e"],
+                     "job": rj.get("name") or l["e"], "pm": rj.get("pm"), "crew": l["crew"], "amount": l["amount"],
+                     "housing": hz, "labor": round(l["amount"] - hz, 2), "got": round(l["got"], 2), "left": round(left, 2),
+                     "state": l["state"], "estimate": s.get("est"), "note": l["note"], "file": s.get("file"), "doc_id": s.get("doc_id"),
+                     "paid_on_job": round(job_paid[l["e"]], 2), "budget": round((rj.get("labor_est") or 0) + job_hz[l["e"]], 2)})
+    runs.sort(key=lambda r: (r["date"], r["crew"], r["job"]))
+
+    out = {**R, "runs": runs, "hub": {
         "projects": projects, "offers": log, "open_ids": open_e,
         "rules": {
-            "open": "Open projects: running or not started, plus new jobs still on Project Setup's To do list (closed-out and finished jobs are left out).",
+            "open": "Open projects: running or not started, new jobs still on Project Setup's To do list, and finished jobs with crew pay still to pay (closed-out jobs, and jobs whose books are closed, are left out).",
             "needs_crew": "A project needs a crew unless every accepted estimate is pass-through or has no contract labor.",
             "offers": "Offer sent / accepted: every crew still to be paid on an accepted estimate has an offer for that estimate (Setup's \"not sent\" count); a job with no crew pay lines yet isn't counted; one whose crew pay is all paid needs no offer.",
             "reviewed": "Schedule reviewed: \"Crew payment schedule reviewed\" is marked in Project Setup and no change has reopened it.",
         },
         "ms": round((time.time() - t0) * 1000),
     }}
-    _cache.update(at=time.time(), data=out)
     return out

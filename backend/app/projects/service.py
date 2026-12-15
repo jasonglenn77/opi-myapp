@@ -849,10 +849,24 @@ def set_crew_lead(crew_row_id: int, lead_crew_id, actor_user_id: int,
             "old_label": old_label, "new_label": new_label}
 
 def delete_schedule_item(schedule_item_id: int, actor_user_id: int):
+    # 12/15: the project's only line keeps existing (it holds the package and the
+    # PMs): "deleting" its date range clears its dates
+    with engine.begin() as conn:
+        only = conn.execute(text("""
+            SELECT id, project_id, status, start_date, end_date, overage_days FROM project_schedule_items s
+            WHERE s.id = :sid AND NOT EXISTS (SELECT 1 FROM project_schedule_items o
+                                              WHERE o.project_id = s.project_id AND o.id <> s.id)
+        """), {"sid": int(schedule_item_id)}).mappings().first()
+        qcid = _clear_only_line(conn, only, actor_user_id) if only else None
+    if only:
+        if qcid:
+            from app.billing.invoice_dates import redate_for_customer_row
+            redate_for_customer_row(int(qcid))
+        return {"ok": True, "cleared": True}
     with engine.begin() as conn:
         row = conn.execute(text("""
             SELECT id, project_id, status, start_date, end_date, wire_guidance,
-                   travel_days, overage_days, equipment_type, notes, is_extra_row
+                   travel_days, overage_days, equipment_type, notes, is_extra_row, package_id
             FROM project_schedule_items
             WHERE id = :sid
             LIMIT 1
@@ -861,8 +875,21 @@ def delete_schedule_item(schedule_item_id: int, actor_user_id: int):
         if not row:
             raise ValueError("Schedule item not found")
 
+        # 12/15 (7769): the job's main row (is_extra_row = 0, the first line the
+        # project was set up with) can go too: the office must be able to fix
+        # history (the screen warns first). Another line becomes the main row: the
+        # earliest dated one, in the same package first. (The project's only line is
+        # cleared above instead.)
+        promote_id = None
         if not row["is_extra_row"]:
-            raise ValueError("Cannot delete main project row")
+            promote_id = conn.execute(text("""
+                SELECT id FROM project_schedule_items
+                WHERE project_id = :p AND id <> :sid
+                ORDER BY status = 'canceled', NOT (package_id <=> :pk), start_date IS NULL, start_date, sort_order, id
+                LIMIT 1
+            """), {"p": row["project_id"], "sid": int(schedule_item_id), "pk": row["package_id"]}).scalar()
+            if promote_id is None:
+                raise ValueError("This is the project's only date range: change its dates instead")
 
         # Snapshot for history BEFORE the delete (the crew/PM join rows die
         # with the item via ON DELETE CASCADE; the history row survives —
@@ -892,6 +919,13 @@ def delete_schedule_item(schedule_item_id: int, actor_user_id: int):
             DELETE FROM project_schedule_items
             WHERE id = :sid
         """), {"sid": int(schedule_item_id)})
+        if promote_id is not None:
+            conn.execute(text("""UPDATE project_schedule_items SET is_extra_row = 0, updated_at = updated_at
+                                 WHERE id = :i"""), {"i": int(promote_id)})
+        # crew pay lines that named this date range follow their estimate again
+        # (12/15: no line points at a range that's gone)
+        conn.execute(text("""UPDATE project_payment_installments SET schedule_item_id = NULL
+                             WHERE schedule_item_id = :sid"""), {"sid": int(schedule_item_id)})
 
         record_item_history(conn, int(schedule_item_id), "deleted",
                             actor_user_id, changes or None)
@@ -902,6 +936,25 @@ def delete_schedule_item(schedule_item_id: int, actor_user_id: int):
         from app.billing.invoice_dates import redate_for_customer_row
         redate_for_customer_row(int(qcid))
     return {"ok": True}
+
+def _clear_only_line(conn, row, actor_user_id):
+    """12/15: the project's only line can't be deleted (it holds the package and
+    the PMs): deleting its date range clears the dates instead. Returns the
+    project's qbo_customers id when something changed (to re-date its invoices)."""
+    sid = int(row["id"])
+    changes = {f: [_hist_norm(row[f]), None] for f in ("start_date", "end_date") if row[f] is not None}
+    if row["overage_days"]:
+        changes["overage_days"] = [int(row["overage_days"]), 0]
+    if not changes:
+        return None
+    if row["status"] not in ("on_hold", "canceled", "not_started"):
+        changes["status"] = [row["status"], "not_started"]
+    conn.execute(text("""UPDATE project_schedule_items SET start_date = NULL, end_date = NULL, overage_days = 0,
+                         status = CASE WHEN status IN ('on_hold', 'canceled') THEN status ELSE 'not_started' END
+                         WHERE id = :sid"""), {"sid": sid})
+    record_item_history(conn, sid, "updated", actor_user_id, changes)
+    return conn.execute(text("SELECT qbo_customer_id FROM projects WHERE id = :p"), {"p": row["project_id"]}).scalar()
+
 
 def list_project_events(qbo_customer_id: int):
     with engine.connect() as conn:

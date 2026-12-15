@@ -576,7 +576,7 @@ def _extras(conn):
         WHERE qbo_line_id IS NULL AND project_qbo_id IS NOT NULL GROUP BY project_qbo_id, category""")).all():
         out["unbilled"][str(e)][RECEIPT_CATEGORY.get(cat, "Other")] += float(amt or 0)
     # 12/11: a schedule on a Pending or Rejected estimate isn't crew pay (as in Billing
-    # and the Cash Flow forecast); schedules with no QuickBooks estimate still count
+    # and the Cash Flow forecast); 12/15: nor is an older schedule with no estimate on the job
     for e, total, lodging in conn.execute(text("""
         SELECT s.entity_id, SUM(i.amount), MAX(s.lodging_included)
         FROM project_payment_schedules s JOIN project_payment_installments i ON i.schedule_id = s.id
@@ -591,12 +591,16 @@ def _extras(conn):
     return out
 
 
-# a payment schedule (alias s) whose estimate's latest QuickBooks copy is Pending or
-# Rejected: not crew pay yet (billing.routes NOT_COUNTED)
-NOT_COUNTED_SQL = """NOT EXISTS (SELECT 1 FROM qbo_transactions t WHERE t.id = (
+# The filter for a payment schedule (alias s) that counts as crew pay: its estimate's
+# latest QuickBooks copy on the job is Accepted / Converted / Closed. A Pending or
+# Rejected estimate's isn't crew pay yet (billing.routes NOT_COUNTED); 12/15 (owner,
+# #58/#59): nor is an "older schedule" not tied to a current estimate (a Drive
+# sheet's 'gs-' scope file, an estimate deleted or moved): reference only, out of
+# every total. Python twin: crewlines.service.schedule_counts().
+NOT_COUNTED_SQL = """EXISTS (SELECT 1 FROM qbo_transactions t WHERE t.id = (
                 SELECT MAX(t2.id) FROM qbo_transactions t2 WHERE t2.entity_type = 'Estimate'
                 AND t2.customer_qbo_id = s.entity_id AND t2.qbo_id = s.estimate_qbo_id)
-              AND t.txn_status IN ('Pending', 'Rejected'))"""
+              AND t.txn_status IN ('Accepted', 'Converted', 'Closed'))"""
 
 
 def track(j, today=None):

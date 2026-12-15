@@ -24,6 +24,10 @@ LAG_DAYS = 14          # the bill is planned two weeks after the customer's paym
 MATCH_TOL = 0.10       # a bill within 10% of the invoice counts as its pass-through bill
 MATCH_BEFORE_DAYS = 30  # ...dated no earlier than 30 days before the invoice
 PERMIT_WORDS = ("permit",)
+# 12/15 (#48): items OPI bills and pays straight on to someone else. A GC license
+# quote (7794: "NV GC License Usage", item "GC Licensing") is paid to the license
+# holder, not a crew, the same way a permit is paid to the city.
+PASS_ITEM_LIKE = ("%permit%", "%licens%")
 
 
 def _x(sql, *names):
@@ -75,7 +79,9 @@ def marks(conn, eids):
 
 def permit_only(conn, eids):
     """{entity_id: [estimate qbo_id, ...]}: accepted estimates (latest version)
-    whose priced lines are all permit lines. Setup suggests the mark for these."""
+    whose priced lines are all permit or GC license lines (PASS_ITEM_LIKE).
+    Setup suggests the mark for these. 12/15: priced lines outside a group
+    count too (an estimate with just a "GC Licensing" line and no group)."""
     eids = [str(e) for e in eids if e and e != "-"]
     if not eids:
         return {}
@@ -87,10 +93,12 @@ def permit_only(conn, eids):
           FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id IN :e)
         SELECT l.e, l.qbo_id,
                SUM(sl.amount > 0) AS priced,
-               SUM(sl.amount > 0 AND LOWER(COALESCE(sl.item_name, '')) LIKE '%%permit%%') AS permit
-        FROM latest l JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = l.id AND sl.line_level = 'child'
+               SUM(sl.amount > 0 AND (LOWER(COALESCE(sl.item_name, '')) LIKE :w0
+                                      OR LOWER(COALESCE(sl.item_name, '')) LIKE :w1)) AS permit
+        FROM latest l JOIN qbo_sales_transaction_lines sl ON sl.transaction_id = l.id
+         AND (sl.line_level = 'child' OR (sl.line_level = 'parent' AND sl.detail_type = 'SalesItemLineDetail'))
         WHERE l.rn = 1 AND l.st IN ('Accepted', 'Converted', 'Closed')
-        GROUP BY l.e, l.qbo_id""", "e"), {"e": eids}).mappings().all()
+        GROUP BY l.e, l.qbo_id""", "e"), {"e": eids, "w0": PASS_ITEM_LIKE[0], "w1": PASS_ITEM_LIKE[1]}).mappings().all()
     out = {}
     for r in rows:
         if r["priced"] and r["permit"] == r["priced"]:

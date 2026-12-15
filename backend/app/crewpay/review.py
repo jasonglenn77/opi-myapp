@@ -13,7 +13,10 @@ pay runs, crew forms) and adds what the review page needs:
                 (a late payment) up to one pay Friday ahead; what's left over
                 is "paid with no line". A crew Lodging bill (the crew billing
                 its housing separately) pays the same line as its labor.
-  housing       the crew's housing counts once: what the schedule records
+  housing       (12/15) a crew's own Lodging bills are crew pay only up to the
+                housing on its pay lines (the rest is a Lodging expense, as in
+                Project Setup and the forecast).
+                the crew's housing counts once: what the schedule records
                 (lodging_included, filled from the Housing column) or the
                 crew's Lodging bills, whichever is more. Hotels OPI books
                 itself are listed but aren't crew pay.
@@ -24,6 +27,18 @@ pay runs, crew forms) and adds what the review page needs:
                 Paid ahead         a crew paid more than its schedule through
                                    this pay Friday, still within the estimate
                 Needs a look       any other open check
+  older         (12/15, owner #58/#59) a schedule whose estimate isn't on the job
+                any more ("Older schedules not tied to a current estimate" in
+                Project Setup) is shown for reference only: its payments are in
+                ref_lines, never in the pay lines, the pay Fridays or any total
+  covered       (12/15) money paid on a job beyond what matched a pay Friday
+                (paid early, in a lump, or more than a payment) pays the crew's
+                payments still short, oldest first, as the forecast's burn-down
+                does: those show as covered, not still to pay
+  which jobs    running, not started, finished in the last 90 days, and (12/15)
+                every job whose books are open (projects/books.forecast_candidates,
+                the Cash Flow rule): crew pay still owed there shows wherever
+                Pay runs shows it. A job whose books are closed owes nothing here.
   Drive         each schedule beside the Payment Schedule sheet it came from,
                 compared live: the app as it is now against the sheet as last
                 read (nightly). The app never writes to the sheets.
@@ -37,6 +52,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import bindparam, text
 
 from app.db import engine
+from app.crewlines.service import ACCEPTED_QBO
 from app.jobcost import service as JC
 from . import service as S
 
@@ -46,6 +62,7 @@ TZ = ZoneInfo("America/Chicago")      # the office's day; the server runs in UTC
 PAPER = {"no_forms"}
 DRIVE = {"app_edit", "file"}
 REPLACED = {"paid_over", "labor_over", "no_schedule"}   # judged here per crew instead
+OWED = ("unpaid", "due", "planned", "part")             # a pay line still to pay (when short by more than the tolerance)
 
 
 def _x(sql, *names):
@@ -100,6 +117,13 @@ def _tol(v):
     return S._tol(v)
 
 
+def owes(l):
+    """A pay line still to pay: nothing paid on it yet, or short by more than the
+    tolerance (12/15: a small payment with nothing paid, like 5235's $200, is owed)."""
+    left = l["amount"] - l["got"]
+    return left > (_tol(l["amount"]) if l["got"] > 0.004 else 0.004)
+
+
 def build():
     today = datetime.now(TZ).date()
     base = S.dataset()
@@ -109,7 +133,11 @@ def build():
         return j and (j["state"] in ("active", "upcoming")
                       or (j["state"] == "finished" and j.get("end") and j["end"] >= str(today - timedelta(days=RECENT_DAYS))))
 
-    cand = [e for e, j in alljobs.items() if keep(j)]
+    from app.projects.books import forecast_candidates
+    with engine.connect() as conn:
+        books_open = set(forecast_candidates(conn))
+    # 12/15 (owner, 5235): a finished job whose books are still open keeps its crew pay owed
+    cand = [e for e, j in alljobs.items() if keep(j) or e in books_open]
     with engine.connect() as conn:
         co, by_vendor = S._crews(conn)
         names = {}                          # lower name / boss -> company (lodging vendors)
@@ -119,18 +147,22 @@ def build():
                 if c and n and len(n.strip()) > 3:
                     names.setdefault(n.strip().lower(), c)
         scheds = [dict(r) for r in conn.execute(_x("""
-            SELECT s.id, s.entity_id, s.estimate_doc_number, s.crew_id, s.source, s.source_file_id, s.source_file_name,
+            SELECT s.id, s.entity_id, s.estimate_qbo_id, s.estimate_doc_number, s.crew_id, s.source, s.source_file_id, s.source_file_name,
                    s.source_modified, s.lodging_included, s.invoice_lead_days, s.contract_labor,
                    (SELECT d.id FROM documents d WHERE d.source_drive_id = s.source_file_id
                      ORDER BY d.entity_id = s.entity_id DESC, d.id DESC LIMIT 1) AS doc_id
             FROM project_payment_schedules s WHERE s.entity_id IN :es ORDER BY s.id""", "es"), {"es": cand}).mappings()]
         # each schedule's estimate: status (Rejected ones are hidden on the page) and total (12/9)
         est_info = {}
+        est_ids = defaultdict(set)          # the job's QuickBooks estimates: a schedule on none of them is "older"
+        est_q = {}                          # (job, estimate qbo id) -> its latest QuickBooks status
         for r in conn.execute(_x("""
-            SELECT customer_qbo_id AS e, doc_number AS doc, txn_status AS st, total_amt AS amt
+            SELECT customer_qbo_id AS e, qbo_id AS q, doc_number AS doc, txn_status AS st, total_amt AS amt
             FROM qbo_transactions WHERE entity_type = 'Estimate' AND customer_qbo_id IN :es ORDER BY id""", "es"),
                 {"es": cand}).mappings():
             est_info[(str(r["e"]), str(r["doc"]))] = {"status": r["st"] or "", "total": float(r["amt"] or 0)}
+            est_ids[str(r["e"])].add(str(r["q"]))
+            est_q[(str(r["e"]), str(r["q"]))] = r["st"] or ""
         insts = defaultdict(list)
         if scheds:
             for r in conn.execute(_x("""
@@ -139,7 +171,7 @@ def build():
                 FROM project_payment_installments WHERE schedule_id IN :ss AND amount <> 0 ORDER BY seq, id""", "ss"),
                     {"ss": [s["id"] for s in scheds]}).mappings():
                 insts[r["schedule_id"]].append(dict(r))
-        labor = [dict(l) for l in S._paid_lines(conn) if l["e"] and str(l["e"]) in alljobs and keep(alljobs[str(l["e"])])]
+        labor = sorted((dict(l) for l in S._paid_lines(conn, entity_ids=cand)), key=lambda l: l["line_id"])   # a fixed order: bills on one day match lines in it
         lodg = [dict(r) for r in conn.execute(_x("""
             SELECT l.id AS line_id, l.line_customer_qbo_id AS e, t.txn_date AS d, t.entity_type AS type, t.doc_number AS doc, t.qbo_id AS txn,
                    COALESCE(t.vendor_qbo_id, JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.value'))) AS vendor,
@@ -181,7 +213,7 @@ def build():
         return next((c for n, c in names.items() if len(n) > 5 and (n in v or v in n)), None)
 
     # ---- pay lines ----
-    lines, sched_out = [], []
+    lines, sched_out, ref_lines = [], [], []
     for s in scheds:
         e = str(s["entity_id"])
         c = co.get(s["crew_id"]) if s["crew_id"] else None
@@ -190,8 +222,20 @@ def build():
         # stay out of the pay Fridays, the pay runs and every total (the schedule
         # itself still lists, marked not counted)
         est_st = ((est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status") or "").lower()
-        counted = est_st not in ("pending", "rejected")
+        # 12/15 (owner #58/#59): a schedule not tied to an estimate on the job (an
+        # older Drive sheet, a deleted estimate) is Setup's "Older schedules not tied
+        # to a current estimate": reference only, never counted (crewlines.bundle's rule)
+        # Counted = the schedule's estimate is an accepted QuickBooks estimate on the
+        # job (its latest copy: Accepted / Converted / Closed), the same rule as
+        # Project Setup (crewlines.service.schedule_counts, jobcost NOT_COUNTED_SQL).
+        older = str(s["estimate_qbo_id"] or "") not in est_ids.get(e, set())
+        counted = not older and est_q.get((e, str(s["estimate_qbo_id"]))) in ACCEPTED_QBO
         rows = insts.get(s["id"], []) if counted else []
+        for r in (insts.get(s["id"], []) if older else []):
+            oc = co.get(r["own_crew"]) if r.get("own_crew") else None
+            ref_lines.append({"id": r["id"], "sid": s["id"], "e": e, "crew": oc["name"] if oc else crew0, "seq": r["seq"],
+                              "d": r["pay_date"], "date": _iso(r["pay_date"]), "amount": float(r["amount"]),
+                              "housing": float(r["housing"] or 0), "status": r["status"], "note": r["note"]})
         # 12/11 (crew pay lines): a line naming its own crew counts for that crew;
         # one estimate's schedule then shows once per crew it pays
         parts = {}
@@ -213,9 +257,10 @@ def build():
                             "lead": int(s["invoice_lead_days"] or 7),
                             "doc_id": s["doc_id"], "total": round(sum(float(r["amount"]) for r in prow), 2),
                             "est_status": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("status", ""),
-                            "counted": counted,
+                            "counted": counted, "older": older,
+                            "ref_total": round(sum(float(r["amount"]) for r in insts.get(s["id"], [])), 2) if older else None,
                             "est_total": (est_info.get((e, str(s["estimate_doc_number"]))) or {}).get("total")})
-    cyc = Cycle([l["d"] for l in lines])
+    cyc = Cycle([l["d"] for l in lines + ref_lines])
     k_now = cyc.k(today)
     if cyc.friday(k_now) < today:
         k_now += 1
@@ -224,7 +269,7 @@ def build():
 
     # ---- bills: contract labor + the crew's own lodging, one per bill per job ----
     bills = {}
-    has_sched = {(l["e"], l["crew"]) for l in lines} | {(s["e"], s["crew"]) for s in sched_out}
+    has_sched = {(l["e"], l["crew"]) for l in lines} | {(s["e"], s["crew"]) for s in sched_out if not s["older"]}
 
     def crew_key(e, c, vname):
         crew = c["name"] if c else (vname or "Unknown vendor")
@@ -256,6 +301,23 @@ def build():
                                    "amount": 0.0, "kind": "housing", "type": "Lodging bill", "doc": l["doc"],
                                    "desc": " ".join((l["descr"] or "").split())[:80] or (l["vendor_name"] or "")})
         b["amount"] += amt
+    # 12/15: a crew's own Lodging bills are crew pay only up to the housing planned
+    # on its pay lines; the rest stays a Lodging expense (Project Setup's and the
+    # forecast's rule, crewlines.service.housing_paid_counted). Netted per job and
+    # crew, then given to the bills in date order.
+    hz_plan = defaultdict(float)
+    for l in lines:
+        hz_plan[(l["e"], l["crew"])] += l["housing"]
+    hz_bills = defaultdict(list)
+    for b in bills.values():
+        if b["kind"] == "housing":
+            hz_bills[(b["e"], b["crew"])].append(b)
+    for pair, bl in hz_bills.items():
+        room = min(max(0.0, sum(b["amount"] for b in bl)), hz_plan.get(pair, 0.0))
+        for b in sorted(bl, key=lambda b: (b["d"] or date.max, b["id"])):
+            b["full"] = round(b["amount"], 2)
+            b["amount"] = min(max(0.0, b["amount"]), room)
+            room -= b["amount"]
     bills = [b for b in bills.values() if abs(b["amount"]) > 0.004]
     for b in bills:
         b["amount"] = round(b["amount"], 2)
@@ -265,7 +327,7 @@ def build():
     # ---- match bills to lines, per job and crew ----
     by_pair_l, by_pair_b = defaultdict(list), defaultdict(list)
     for l in lines:
-        l["got"], l["bills"] = 0.0, []
+        l["got"], l["bills"], l["cover"] = 0.0, [], 0.0
         by_pair_l[(l["e"], l["crew"])].append(l)
     for b in bills:
         by_pair_b[(b["e"], b["crew"])].append(b)
@@ -293,10 +355,33 @@ def build():
                 if l:
                     give(l, b)
 
+    # 12/15 (owner, 5235): what the crew was paid on the job beyond what matched a
+    # pay Friday (early, in a lump, more than a payment) pays the payments still
+    # short, oldest first: the forecast's burn-down (service.covered_ids), so a
+    # payment the money already covers isn't shown as still to pay.
+    for pair, L in by_pair_l.items():
+        B = by_pair_b.get(pair)
+        if not B:
+            continue
+        L = sorted(L, key=lambda x: (x["d"] or date.max, x["seq"], x["id"]))
+        spent = sum(l["amount"] if l["marked"] else min(l["got"], l["amount"]) for l in L)
+        pool = sum(b["amount"] for b in B) - spent
+        for l in L:
+            if pool <= 0.004:
+                break
+            if l["marked"] or not owes(l):
+                continue
+            c = min(l["amount"] - l["got"], pool)
+            l["got"] += c
+            l["cover"] = round(l["cover"] + c, 2)
+            pool -= c
+
     for l in lines:
         tol = _tol(l["amount"])
         got = l["got"] = round(l["got"], 2)
-        if got:
+        if got and l["cover"] and got >= l["amount"] - tol:
+            l["state"] = "covered"
+        elif got:
             l["state"] = "more" if got > l["amount"] + tol else "part" if got < l["amount"] - tol else ("early" if l["k"] is not None and l["k"] > k_now else "paid")
         elif l["marked"]:
             l["state"] = "marked"
@@ -326,8 +411,7 @@ def build():
             housing_bills = sum(b["amount"] for b in B if b["kind"] == "housing")
             paid = sum(b["amount"] for b in B)
             to_date = sum(l["amount"] for l in L if l["k"] is not None and l["k"] <= k_now)
-            open_l = [l for l in L if l["state"] in ("due", "planned", "part", "unpaid") and l["k"] is not None and l["k"] >= k_now
-                      and l["got"] < l["amount"] - _tol(l["amount"])]
+            open_l = [l for l in L if l["state"] in OWED and l["k"] is not None and l["k"] >= k_now and owes(l)]
             nx = min((l["k"] for l in open_l), default=None)
             pairs[(e, crew)] = {
                 "e": e, "crew": crew, "has_sched": bool(L), "assigned": crew in assigned.get(e, set()),
@@ -349,7 +433,7 @@ def build():
         # a "covered" schedule (change-order labor the sheet folds in) carries the
         # main sheet's file id but none of its rows: only the schedule read from
         # the sheet is compared with it, once
-        f = next((f for f in fs if s["file_id"] and f["fid"] == s["file_id"]), None) if s["source"] != "sheet_covered" else None
+        f = next((f for f in fs if s["file_id"] and f["fid"] == s["file_id"]), None) if s["source"] != "sheet_covered" and not s["older"] else None
         if f and f["fid"] in used[s["e"]]:
             f = None
         if f:
@@ -404,6 +488,9 @@ def build():
         issues.append(i)
 
     m = lambda v: f"${v:,.0f}"
+    by_job_l = defaultdict(list)
+    for l in lines:
+        by_job_l[l["e"]].append(l)
     jobs = {}
     for e in sorted(ents):
         j = alljobs[e]
@@ -451,9 +538,14 @@ def build():
                    "lodging_est": round(j["est"].get("Lodging", 0.0), 2), "lodging_pend": round((j.get("pend") or {}).get("Lodging", 0.0), 2),
                    "lodging_act": round(j["act"].get("Lodging", 0.0), 2), "status": status,
                    "closed_out": e in shut,   # 12/11: its crew pay still scheduled isn't counted as owed
+                   # 12/15: the Cash Flow rule: books closed (closed out, or ended before 10/1 and
+                   # not included) -> nothing owed here; books open -> what's still to pay
+                   "books_closed": e not in books_open,
+                   "owed": round(sum(max(0.0, l["amount"] - l["got"]) for l in by_job_l.get(e, [])
+                                     if l["state"] in OWED and owes(l)), 2) if e in books_open else 0.0,
                    "drive_differs": sum(len(s["cmp"]) for s in sched_out if s["e"] == e)}
 
-    for l in lines:
+    for l in lines + ref_lines:
         l.pop("d", None)
     for b in bills:
         b.pop("d", None)
@@ -462,6 +554,7 @@ def build():
         "rules": base["rules"], "issue_types": {k: {"label": v[0], "decisions": v[2]} for k, v in S.ISSUE_TYPES.items()},
         "jobs": jobs, "pairs": list(pairs.values()), "scheds": [s for s in sched_out if s["e"] in ents],
         "lines": [l for l in lines if l["e"] in ents], "bills": [b for b in bills if b["e"] in ents],
+        "ref_lines": [l for l in ref_lines if l["e"] in ents],      # older schedules' payments: reference only
         "lodging": [x for x in lodging_out if x["e"] in ents], "other_files": other_files,
         "issues": [i for i in issues if i["entity_id"] in ents],
         "other_checks": sum(1 for i in base["issues"] if i.get("entity_id") not in ents),

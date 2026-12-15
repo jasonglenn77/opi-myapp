@@ -18,6 +18,7 @@ payroll: the app doesn't pay crews, so it can't stop a payment.
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -56,7 +57,15 @@ def hub(fresh: bool = False, user=Depends(get_current_user)):
     schedule-reviewed step per open project (hub.py). fresh=1 after an edit."""
     _require(user)
     from . import hub as H
-    return {**H.build(fresh=fresh), "can_sign": has_capability(user, FINANCIAL_SIGNOFF)}
+    data, meta = H.dataset(fresh=fresh)
+    # 12/15: the saved build is plain JSON already: sent as is (no re-encoding pass).
+    # A build made while the crew pay checks were being rebuilt is re-asked for a
+    # short while: once they're saved, the hub's fingerprint changes and it rebuilds.
+    base = data.get("snapshot") or {}
+    refreshing = bool(meta.get("refreshing") or (base.get("refreshing") and (meta.get("age") or 0) < 120))
+    return JSONResponse({**data, "snapshot": {**base, "hub": meta, "refreshing": refreshing},
+                         "runs": H.with_approvals(data.get("runs") or []),
+                         "can_sign": has_capability(user, FINANCIAL_SIGNOFF)})
 
 
 @router.get("/job/{entity_id}")

@@ -800,7 +800,8 @@ def _compose_estimates(conn, entity_id):
     collected = round(invoiced - open_ar, 2)
     # 2026-11-19 (owner): the crew offer and its scope of work are per estimate.
     est_offers = _estimate_offers(conn, entity_id, ests)
-    est_scopes = _offer_scopes(conn, entity_id)
+    est_scopes_more = set()   # #53: estimates whose scope took "continued" lines
+    est_scopes = _offer_scopes(conn, entity_id, est_scopes_more)
     est_daily = _daily_rate_labor(conn, entity_id)
     # 2026-12-03 (#21): the offer shows the estimate's own package dates (a
     # change order's, not the project's); an undated package shows TBD.
@@ -975,6 +976,7 @@ def _compose_estimates(conn, entity_id):
             "est_start": _iso_d(est_win(e["qbo_id"])[0]), "est_end": _iso_d(est_win(e["qbo_id"])[1]),
             "offer": est_offers.get(e["qbo_id"]),
             "offer_scope": est_scopes.get(e["qbo_id"]),
+            "offer_scope_continued": str(e["qbo_id"]) in est_scopes_more,
             "offer_daily": est_daily.get(str(e["qbo_id"])),
             "crew_source": ({k: cs.get(k) for k in ("source", "source_file_name", "source_modified", "source_doc_id")}
                             if cs else None),
@@ -1316,30 +1318,69 @@ def _crew_scope(desc):
     return "\n\n".join(keep).strip()
 
 
-def _offer_scopes(conn, entity_id):
+_CONT_HEAD = re.compile(r"(?i)^\s*[^\n]{0,60}\bcontinued\b\s*[.\u2026]*\s*(\n|$)")   # "Scope of Work/BOM Continued ....."
+
+
+def _is_continuation(r):
+    """A line with words and nothing else: no item, no amount (a QuickBooks
+    description-only line). Estimators put the rest of a labor group's scope on
+    one when the group's description runs out of room (#53, 6856: "Scope of
+    Work/BOM Continued ...")."""
+    dt = r["dt"] or r["detail_type"]
+    if dt in ("GroupLineDetail", "SubTotalLineDetail") or r["item_name"]:
+        return False
+    return not float(r["amount"] or 0) and bool((r["description"] or "").strip())
+
+
+def _offer_scopes(conn, entity_id, continued=None):
     """{estimate qbo_id: scope of work for its crew offer}: every labor group's
     description (any '… (Labor)' group but mobilization/downtime, joined in
     estimate order), cleaned by _crew_scope; else its Contract Labor lines'
-    own descriptions; else its customer memo."""
+    own descriptions; else its customer memo.
+    12/15 (#53): a labor group's scope also takes the description-only lines
+    right after it (or inside it), up to the next priced line or group: the
+    estimator's "Scope of Work/BOM Continued ..." when the group's own box ran
+    out of room. A description-only line before any labor group (the PO /
+    ship-to block at the top) is not scope. Pass a set as `continued` to get
+    the estimates whose scope took such a line."""
     groups, labor = {}, {}
+    blocks, cur = {}, None      # (txn id, group line key, qbo_id) -> {parts, more}; cur = the labor group open now
     for r in conn.execute(text("""
-        SELECT t.qbo_id, sl.description,
+        SELECT t.id AS tid, t.qbo_id, sl.description, sl.line_level, sl.line_key, sl.parent_line_key,
+               sl.detail_type, sl.amount,
                JSON_UNQUOTE(JSON_EXTRACT(sl.raw_json, '$.DetailType')) AS dt,
                JSON_UNQUOTE(JSON_EXTRACT(sl.raw_json, '$.GroupLineDetail.GroupItemRef.name')) AS grp,
                sl.item_name
         FROM qbo_sales_transaction_lines sl JOIN qbo_transactions t ON t.id = sl.transaction_id
         WHERE t.entity_type = 'Estimate' AND t.customer_qbo_id = :e
-          AND sl.description IS NOT NULL AND sl.description <> ''
         ORDER BY t.id, sl.id"""), {"e": entity_id}).mappings():
         q = str(r["qbo_id"])
+        desc = r["description"] or ""
+        top = r["line_level"] != "child"
+        if cur is not None and cur[0] != r["tid"]:
+            cur = None
         if r["dt"] == "GroupLineDetail" and _is_scope_group(r["grp"]):
-            s = _crew_scope(r["description"])
-            if s and s not in groups.setdefault(q, []):
-                groups[q].append(s)
-        elif (r["item_name"] or "").startswith("Contract Labor") and r["description"].strip() != r["item_name"]:
-            s = _crew_scope(r["description"])
+            cur = (r["tid"], r["line_key"], q)
+            blocks[cur] = {"parts": [_crew_scope(desc)] if desc.strip() else [], "more": False}
+            continue
+        if cur is not None and _is_continuation(r) and (top or r["parent_line_key"] == cur[1]):
+            s = _crew_scope(_CONT_HEAD.sub("", desc, count=1))
+            if s:
+                blocks[cur]["parts"].append(s)
+                blocks[cur]["more"] = True
+            continue
+        if top:
+            cur = None          # a priced line or another group ends the labor group's scope
+        if (r["item_name"] or "").startswith("Contract Labor") and desc.strip() and desc.strip() != r["item_name"]:
+            s = _crew_scope(desc)
             if s:
                 labor.setdefault(q, []).append(s)
+    for k, b in blocks.items():
+        s = "\n\n".join(x for x in b["parts"] if x)
+        if s and s not in groups.setdefault(k[2], []):
+            groups[k[2]].append(s)
+            if continued is not None and b["more"]:
+                continued.add(k[2])
     out = {q: "\n\n".join(v) for q, v in groups.items() if v}
     for q, v in labor.items():
         out.setdefault(q, "\n".join(v))
@@ -1515,10 +1556,13 @@ def _compose_crew(conn, entity_id, meta, crew_vendor_ids, books_closed):
     full_map = _load_schedules(conn, entity_id)
     # 12/11 (Ashley): a schedule on a Pending or Rejected estimate isn't crew pay
     # yet (or ever): it stays listed, marked, but out of the totals, "crew left to
-    # pay" and the Cash Flow forecast. Accepted / Converted / Closed and schedules
-    # with no QuickBooks estimate (sheet scope files) count as before.
+    # pay" and the Cash Flow forecast. Accepted / Converted / Closed count.
+    # 12/15 (owner, #58/#59): an older schedule not tied to a current estimate on
+    # the job (a Drive sheet's scope file, a deleted estimate) no longer counts
+    # either: listed for reference only (crewlines.service.schedule_counts).
     est_st = _estimate_statuses(conn, entity_id)
-    not_counted = {eq: est_st.get(str(eq)) for eq in full_map if est_st.get(str(eq)) in NOT_COUNTED}
+    not_counted = {eq: (est_st.get(str(eq)) or "older") for eq in full_map
+                   if est_st.get(str(eq)) in NOT_COUNTED or str(eq) not in est_st}
     sched_map = {eq: v for eq, v in full_map.items() if eq not in not_counted}
     labor_bills = _crew_labor_bills(conn, entity_id)   # all crews, item-based
     paid = round(sum(b["amount"] for b in labor_bills), 2)
@@ -1601,10 +1645,11 @@ def _compose_crew(conn, entity_id, meta, crew_vendor_ids, books_closed):
         if not s:
             continue
         if est_qbo in not_counted:
-            why = "pending" if not_counted[est_qbo] == "Pending" else "rejected"
+            why = {"Pending": "pending", "older": "older"}.get(not_counted[est_qbo], "rejected")
+            lbl = "Not counted (older schedule, not on a current estimate)" if why == "older" else f"Not counted ({why} estimate)"
             out_insts = [{"id": i["id"], "seq": i["seq"], "pay_date": i.get("pay_date"), "amount": float(i["amount"] or 0),
                           "note": i.get("note"), "tier": "not_counted",
-                          "status_label": f"Not counted ({why} estimate)", "edited": bool(i.get("edited"))} for i in insts]
+                          "status_label": lbl, "edited": bool(i.get("edited"))} for i in insts]
             schedules.append({
                 "schedule_id": s["id"], "estimate_qbo_id": s.get("estimate_qbo_id"),
                 "estimate_doc_number": s.get("estimate_doc_number"),

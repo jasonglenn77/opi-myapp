@@ -197,12 +197,14 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
         if (st === "accepted") g.acc += amt; else if (st === "sent" || st === "crew_accepted") g.sent += amt; else g.none += amt;
       }
     }
-    // older Drive-sheet schedules not tied to a current estimate: the crew's bills pay them too
-    for (const s of (ctl.data?.other_schedules || [])) for (const l of s.lines || []) { const g = get(l.crew_id, l.crew_name), amt = Number(l.amount) || 0; g.sched += amt; g.acc += amt; g.hz += Number(l.housing) || 0; }
+    // 12/15 (owner, #58/#59): older schedules not tied to a current estimate are
+    // reference only (listed below, read-only): never in the meters or totals
     for (const a of (ctl.data?.actuals?.by_crew || [])) {
       const g = get(a.crew_id, a.crew_name);
       g.paid += Number(a.paid) || 0; g.over += Number(a.over) || 0;
       g.labPaid += Number(a.labor_paid) || 0; g.hzPaid += Number(a.housing_counted) || 0; g.hzExtra += Number(a.housing_extra) || 0;
+      // 12/15 (owner): paid, but nothing counted to pay it against: "no current schedule", not "paid over"
+      g.noSched = !!a.no_schedule; g.older = Number(a.older_scheduled) || 0;
     }
     return [...by.values()].filter((g) => g.sched > 0.5 || g.paid > 0.5).sort((x, y) => y.sched - x.sched);
   }
@@ -220,8 +222,14 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       }
     }
     s.otherSched = (ctl.data?.other_schedules || []).reduce((x, o) => x + (o.lines || []).reduce((y, l) => y + (Number(l.amount) || 0), 0), 0);
-    s.total = r2(s.labor + s.housing + s.otherSched);   // older Drive-sheet schedules count: the crew's bills pay them too
+    s.total = r2(s.labor + s.housing);   // 12/15: older schedules (s.otherSched) are reference only, not counted
+    s.noSchedPaid = 0; s.noSchedNames = [];
     for (const g of roll) {
+      if (g.noSched) {     // 12/15: counted apart, never in paid / paid over (job-level labor paid still sees it)
+        s.noSchedPaid += g.paid; s.noSchedNames.push(g.name);
+        s.laborPaid += g.labPaid; s.housingPaid += g.hzPaid; s.paidTotal += g.paid;
+        continue;
+      }
       let left = Math.min(g.paid, g.sched);
       const take = (v) => { const t = Math.min(v, left); left -= t; return v - t; };
       s.paid += Math.min(g.paid, g.sched); s.over += Math.max(g.over, g.paid - g.sched, 0);
@@ -229,7 +237,7 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       s.laborPaid += g.labPaid; s.housingPaid += g.hzPaid; s.paidTotal += g.paid;
     }
     // 12/11 (Ashley): crew labor paid beyond the accepted estimates' contract labor,
-    // and everything the crews were paid (older Drive schedules included) beyond
+    // and everything the crews were paid beyond
     // the labor + housing on the accepted estimates: the step's meter shows it red
     s.overContract = s.contractLabor > 0.5 ? Math.max(0, s.laborPaid - s.contractLabor) : 0;
     s.planned = s.labor + s.housing;
@@ -247,6 +255,9 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
   function rollHtml(roll) {
     if (!roll.length) return "";
     const rows = roll.map((g) => {
+      if (g.noSched) return `<div class="cps-r1"><span class="n" title="${esc(g.name)}">${esc(g.name)}</span>
+        <div class="cps-meter" aria-label="${esc(g.name)}: no current schedule, ${money(g.paid)} paid"><span style="width:100%;background:#94a3b8" title="${esc(`${money(g.paid)} paid with no crew pay on an accepted estimate`)}"></span></div>
+        <span class="cps-hint">${chip("No current schedule", "warn")} paid ${money(g.paid)}${g.older > 0.5 ? ` · older schedule ${money(g.older)}, for reference` : ""}</span></div>`;
       let left = Math.min(g.paid, g.sched);
       const take = (v) => { const t = Math.min(v, left); left -= t; return v - t; };
       const acc = take(g.acc), sent = take(g.sent), none = take(g.none);
@@ -261,10 +272,10 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
           <span class="cps-hint">labor ${money(g.labPaid)} of ${money(labS)} · housing ${money(g.hzPaid)} of ${money(g.hz)}${g.hzExtra > 0.5 ? ` · ${money(g.hzExtra)} more housing billed: counted as a Lodging expense` : ""}</span></div>` : ""}`;
     }).join("");
     const S = ctl.summary || {};
-    const banner = S.over > 0.5 ? `<div class="cps-hz" style="background:#ffe4e6;color:#9f1239"><b>${esc(S.overText)}</b><span>The crews have been paid ${money(S.paidAll)} for ${money(S.planned)} of crew labor${S.housing > 0.5 ? " + housing" : ""} on the accepted estimates${S.otherSched > 0.5 ? ` (${money(S.otherSched)} of it on older Drive schedules)` : ""}.${S.overWhenPaid > S.over + 0.5 ? ` The crew pay lines not paid yet would make it ${money(S.overWhenPaid)} over: check them before sending offers.` : ""}</span></div>` : "";
+    const banner = S.over > 0.5 ? `<div class="cps-hz" style="background:#ffe4e6;color:#9f1239"><b>${esc(S.overText)}</b><span>The crews have been paid ${money(S.paidAll)} for ${money(S.planned)} of crew labor${S.housing > 0.5 ? " + housing" : ""} on the accepted estimates.${S.noSchedPaid > 0.5 ? ` ${money(S.noSchedPaid)} of it went to ${esc(S.noSchedNames.join(", "))}, with no current schedule.` : ""}${S.overWhenPaid > S.over + 0.5 ? ` The crew pay lines not paid yet would make it ${money(S.overWhenPaid)} over: check them before sending offers.` : ""}</span></div>` : S.noSchedPaid > 0.5 ? `<div class="cps-hz" style="background:#f1f5f9;color:#334155"><b>No current schedule</b><span>${esc(S.noSchedNames.join(", "))} ${S.noSchedNames.length === 1 ? "was" : "were"} paid ${money(S.noSchedPaid)} on this job with no crew pay on an accepted estimate. Add the payments to the estimate the work was for, or check where the bills belong.</span></div>` : "";
     return `${banner}<div><div class="cps-h"><b>By crew company</b><span class="cps-hint">labor + housing on the accepted estimates, and how much is paid, accepted, waiting on an answer or not offered yet</span></div>
       <div class="cps-roll">${rows}</div>
-      <div class="cps-key"><span><i class="cps-m-paid"></i>paid in QuickBooks</span><span><i class="cps-m-acc"></i>accepted, not paid</span><span><i class="cps-m-sent"></i>offered, no answer</span><span><i class="cps-m-none" style="background:#e5e7eb"></i>not offered yet</span><span><i class="cps-m-over"></i>paid over</span></div></div>`;
+      <div class="cps-key"><span><i class="cps-m-paid"></i>paid in QuickBooks</span><span><i class="cps-m-acc"></i>accepted, not paid</span><span><i class="cps-m-sent"></i>offered, no answer</span><span><i class="cps-m-none" style="background:#e5e7eb"></i>not offered yet</span><span><i class="cps-m-over"></i>paid over</span>${roll.some((g) => g.noSched) ? `<span><i style="background:#94a3b8"></i>paid, no current schedule</span>` : ""}</div></div>`;
   }
 
   function housingHtml() {
@@ -423,7 +434,9 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
   function otherHtml() {
     const os = ctl.data?.other_schedules || [];
     if (!os.length) return "";
-    return `<details class="cps-d"><summary>Older schedules not tied to a current estimate (${os.length}): read-only</summary>
+    const all = r2(os.reduce((x, o) => x + (o.lines || []).reduce((y, l) => y + (Number(l.amount) || 0), 0), 0));
+    return `<details class="cps-d"><summary>Older schedules not tied to a current estimate (${os.length}, ${money(all)}): for reference only, not counted</summary>
+      <div class="cps-hint" style="margin:4px 0 2px">These came from the job's Drive Payment Schedule sheet, or from an estimate that's no longer on this job. They're shown so nothing is lost, but they are left out of the crew meters, the totals, paid over, Pay Dates and Cash Flow: only the estimates' crew pay and the QuickBooks bills count. If some of this work is still owed, add it as a payment on the estimate it belongs to.</div>
       ${os.map((s) => {
         const ls = s.lines || [];
         const tot = r2(ls.reduce((x, l) => x + (Number(l.amount) || 0), 0));
@@ -444,8 +457,8 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       const s = Number(x.scheduled) || 0, p = Number(x.paid) || 0, tot = Math.max(s, p) || 1;
       const ys = (x.bills || []).slice().sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
       return `<div class="cps-blk"><div class="cps-bh" style="cursor:default"><b>${esc(x.crew_name)}</b>
-          <span class="cps-meter" style="width:140px" title="${esc(`${money(p)} paid of ${money(s)} scheduled`)}"><span class="cps-m-paid" style="width:${(Math.min(p, s) / tot) * 100}%"></span><span class="cps-m-none" style="width:${(Math.max(0, s - p) / tot) * 100}%"></span><span class="cps-m-over" style="width:${(Math.max(0, p - s) / tot) * 100}%"></span></span>
-          <span class="cps-hint"><b style="color:#111827">${money(p)}</b> paid of ${money(s)} scheduled${Number(x.housing_paid) > 0.5 ? ` (incl. ${money(x.housing_paid)} housing)` : ""}${Number(x.over) > 0.5 ? ` · <b style="color:#be123c">${money(x.over)} over</b>` : Number(x.left) > 0.5 ? ` · ${money(x.left)} left` : ""}</span></div>
+          <span class="cps-meter" style="width:140px" title="${esc(`${money(p)} paid of ${money(s)} scheduled`)}"><span class="cps-m-paid" style="width:${(Math.min(p, s) / tot) * 100}%"></span><span class="cps-m-none" style="width:${(Math.max(0, s - p) / tot) * 100}%"></span><span class="${x.no_schedule ? "" : "cps-m-over"}" style="width:${(Math.max(0, p - s) / tot) * 100}%${x.no_schedule ? ";background:#94a3b8" : ""}"></span></span>
+          <span class="cps-hint"><b style="color:#111827">${money(p)}</b> ${x.no_schedule ? `paid · no current schedule${Number(x.older_scheduled) > 0.5 ? ` (older schedule ${money(x.older_scheduled)}, for reference)` : ""}` : `paid of ${money(s)} scheduled`}${Number(x.housing_paid) > 0.5 ? ` (incl. ${money(x.housing_paid)} housing)` : ""}${Number(x.over) > 0.5 ? ` · <b style="color:#be123c">${money(x.over)} over</b>` : Number(x.left) > 0.5 ? ` · ${money(x.left)} left` : ""}</span></div>
         ${ys.length ? `<details class="cps-d" style="padding:0 12px 6px"><summary>${ys.length} bill${ys.length === 1 ? "" : "s"}</summary><div class="cps-scroll"><table class="cps-t">${head}<tbody>${ys.map(bill).join("")}</tbody></table></div></details>` : `<div class="cps-hint" style="padding:0 12px 8px">No bills in QuickBooks yet.</div>`}</div>`;
     }).join("");
     const otherBlk = other.length ? `<div class="cps-blk quiet"><div class="cps-bh" style="cursor:default"><b>Not a crew company on this job</b><span class="cps-hint">${money(A.other_total)}: Contract Labor bills from vendors that aren't mapped to a crew. Check where these belong.</span></div>
@@ -693,7 +706,7 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       qbo_id: e.estimate_qbo_id || e.key, doc: e.doc_number, crew_id: c.crew_id,
       labor: Number(d.labor) || 0, crew_housing: Number(d.housing) || 0, crew_housing_placed: Number(d.housing) || 0,
       crew_installments: lines, crew_invoice_lead_days: e.invoice_lead_days ?? 7, crew_schedule_id: e.schedule_id || (lines.length ? 1 : null),
-      est_start: d.start || null, est_end: d.end || null, offer_scope: d.scope || "",
+      est_start: d.start || null, est_end: d.end || null, offer_scope: d.scope || "", offer_scope_continued: !!d.scope_continued,
       offer_daily: daily ? { rate, days } : null,
       offer: st === "accepted" || st === "crew_accepted" ? { status: "replaced", responded_at: c.offer?.responded_at } : null,
       conditional: d.conditional ? { doc: e.doc_number } : null, plan_id: d.conditional ? (d.plan_id || e.plan_id) : null,
@@ -709,7 +722,7 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
         return r;
       },
       outside: async (p) => {
-        const r = await call(`${base(e.key)}/crew/${enc(c.crew_id)}/offer`, "POST", { ...body0, script_text: p.note ? `Sent outside the app (${p.via}): ${p.note}` : null });
+        const r = await call(`${base(e.key)}/crew/${enc(c.crew_id)}/offer`, "POST", { ...body0, scope: p.scope || body0.scope, script_text: p.note ? `Sent outside the app (${p.via}): ${p.note}` : null });
         if (p.accepted) await call(`/crew-lines/offer/${enc(r.id)}/accept`, "POST", { via: p.via, accepted_date: p.accepted, note: p.note || null, proof_document_id: p.proof || null });
         say(mk, p.accepted ? "Recorded: sent outside the app and accepted." : "Recorded: sent outside the app.");
         return r;
