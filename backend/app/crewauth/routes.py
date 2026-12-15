@@ -78,6 +78,8 @@ def _decode(authorization: str):
 def _crew_actor(payload):
     """Build the crew actor dict from a crew_session token, re-checking that the
     passcode is still active (a rotated/deactivated code kills its sessions)."""
+    if payload.get("wc") and not payload.get("pid"):
+        return _email_crew_actor(payload)
     pid = payload.get("pid")
     with engine.connect() as conn:
         row = conn.execute(text("""
@@ -97,6 +99,21 @@ def _crew_actor(payload):
         "role": row["role"],
         "label": row["label"],
     }
+
+
+def _email_crew_actor(payload):
+    """12/15 one login page: a crew boss or lead who signed in with the email the
+    office keeps on their crew (Crews page -> Contacts). The session ends when that
+    email changes or the crew is made inactive. A company row is the boss (every
+    job of the company), a lead row is that lead's jobs: the same scoping as codes."""
+    with engine.connect() as conn:
+        row = conn.execute(text("""SELECT id, name, parent_id, email, COALESCE(is_active, 1) AS active
+                                   FROM work_crews WHERE id = :i"""), {"i": payload.get("wc")}).mappings().first()
+    if (not row or int(row["active"]) != 1
+            or (row["email"] or "").strip().lower() != (payload.get("em") or "").lower()):
+        raise HTTPException(status_code=401, detail="Invalid/expired token")
+    return {"kind": "crew", "passcode_id": None, "crew_id": row["id"], "crew_name": row["name"],
+            "role": "lead" if row["parent_id"] else "boss", "label": row["name"], "email": row["email"]}
 
 
 def get_crew_session(authorization: str = Header(default="")):
@@ -429,3 +446,89 @@ def deactivate_passcode(passcode_id: int, user=Depends(get_passcode_manager)):
     record_audit(user, "crew_passcode.deactivate", "crew_passcode", passcode_id, row["label"],
                  {"crew_id": row["crew_id"], "role": row["role"]})
     return {"ok": True}
+
+
+# ── sign in with email (12/15: one login page for staff, customers and crews) ──
+# The office keeps each crew boss's and crew lead's email on the Crews page
+# (work_crews.email). Typing that email on the login page emails a one-hour link;
+# until the app can send email, the office is told and passes the link on (24 h).
+# The link is single-purpose (crew_link) and is traded for a normal 30-day crew
+# session, so a crew never holds a staff or customer token.
+LINK_HOURS_EMAIL = 1
+LINK_HOURS_STAFF = 24
+
+
+def crews_for_email(conn, email):
+    return conn.execute(text("""SELECT id, name, parent_id FROM work_crews
+                                WHERE LOWER(TRIM(email)) = :e AND COALESCE(is_active, 1) = 1 ORDER BY parent_id IS NOT NULL, id"""),
+                        {"e": (email or "").strip().lower()}).mappings().all()
+
+
+def send_crew_link(email, ip=None):
+    """Email (or hand the office) a crew sign-in link for each crew this email is on.
+    Returns True when something was emailed."""
+    from html import escape as _he
+    from app import mailer
+    from app.help.notify import notify, users_with_capability
+    email = (email or "").strip().lower()
+    with engine.connect() as conn:
+        rows = crews_for_email(conn, email)
+    if not rows:
+        return False
+    emailing = mailer.is_configured()
+    hours = LINK_HOURS_EMAIL if emailing else LINK_HOURS_STAFF
+
+    def link_for(r):
+        tok = jwt.encode({"crew_link": True, "wc": r["id"], "em": email,
+                          "exp": datetime.utcnow() + timedelta(hours=hours)}, JWT_SECRET, algorithm=JWT_ALG)
+        return f"{mailer.app_base_url()}/#/field?s={tok}"
+
+    def who(r):
+        return f"{r['name']} ({'crew lead' if r['parent_id'] else 'crew company'})"
+
+    sent = False
+    if emailing:
+        first = rows[0]
+        html = mailer._shell("Sign in to the OnPoint Installers crew portal",
+                             f"Here's your sign-in link. It works for {hours} hour{'s' if hours != 1 else ''}."
+                             + "".join(f"<br><br><b>{_he(who(r))}</b>: <a href=\"{link_for(r)}\">open</a>" for r in rows[1:])
+                             + "<br><br>Didn't ask for this? You can ignore this email.",
+                             f"Open {first['name']}", link_for(first))
+        sent = mailer.send_email(email, "Your OnPoint Installers crew sign-in link", html,
+                                 "\n".join(f"{who(r)}: {link_for(r)}" for r in rows))
+    if not sent:
+        to = set(users_with_capability("users.manage")) | set(users_with_capability(PAGE_TEAMS))
+        for r in rows:
+            notify(to, "crew.link_request", f"{who(r)} asked to sign in to the crew portal",
+                   body=(f"{email} asked for a crew sign-in link. The app can't send email yet, "
+                         f"so send them this link (works for {hours} hours):\n{link_for(r)}"),
+                   link="#/crew-payments?v=crews", subject=f"crew:{r['id']}", email=False)
+    record_audit({"id": None, "email": f"crew:{email}"}, "crew.link_request", "work_crew",
+                 rows[0]["id"], rows[0]["name"], {"matched": len(rows), "emailed": sent, "ip": ip})
+    return sent
+
+
+class CrewLinkIn(BaseModel):
+    token: str
+
+
+@router.post("/login-link")
+def crew_login_link(body: CrewLinkIn):
+    bad = "This sign-in link has expired. Ask for a new one on the sign-in page."
+    try:
+        p = jwt.decode(body.token or "", JWT_SECRET, algorithms=[JWT_ALG])
+    except JWTError:
+        raise HTTPException(status_code=401, detail=bad)
+    if not p.get("crew_link") or not p.get("wc") or not p.get("em"):
+        raise HTTPException(status_code=401, detail=bad)
+    try:
+        actor = _email_crew_actor(p)
+    except HTTPException:
+        raise HTTPException(status_code=401, detail="This email isn't on a crew any more. Ask the OPI office.")
+    token = jwt.encode({"crew_session": True, "wc": actor["crew_id"], "em": p["em"], "crew_role": actor["role"],
+                        "label": actor["label"], "exp": datetime.utcnow() + timedelta(days=CREW_TOKEN_DAYS)},
+                       JWT_SECRET, algorithm=JWT_ALG)
+    record_audit({"id": None, "email": f"crew:{p['em']}"}, "crew.login", "work_crew", actor["crew_id"],
+                 actor["label"], {"via": "email link", "role": actor["role"]})
+    return {"token": token, "crew": {"id": actor["crew_id"], "name": actor["crew_name"]},
+            "role": actor["role"], "label": actor["label"]}

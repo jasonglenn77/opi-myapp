@@ -87,13 +87,11 @@ def _d(v):
 
 
 def _weekdays(a, b):
+    """Work days from start to finish. 12/11: weekends count unless marked off,
+    so this is every calendar day (the PM calendar takes days off out)."""
     if not a or not b or b < a:
         return 0
-    n, d = 0, a
-    while d <= b:
-        n += d.weekday() < 5
-        d += timedelta(days=1)
-    return n
+    return (b - a).days + 1
 
 
 # ── the steps ───────────────────────────────────────────────────────────────

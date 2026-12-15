@@ -191,7 +191,7 @@ EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[A-Za-z]{2,}$")
 def crew_contacts(user=Depends(get_current_user)):
     """Every crew company (the boss) and its crew leads, with phone and email
     (work_crews: a company row is the boss, a child row is a lead). Nothing is
-    sent to these emails; they're kept for crew logins later."""
+    sent to these emails except a sign-in link the crew asks for on the login page."""
     _require(user)
     with engine.connect() as conn:
         rows = [dict(r) for r in conn.execute(text("""

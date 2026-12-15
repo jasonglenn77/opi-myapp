@@ -88,6 +88,7 @@ from app.issues.routes import router as issues_router
 from app.running.routes import router as running_router
 from app.paydates.routes import router as paydates_router
 from app.msauth.routes import router as msauth_router
+from app.authhub.routes import router as authhub_router
 from app.cashplan.routes import router as cashplan_router
 from app.custportal.routes import router as custportal_router
 from app.margins.routes import router as margins_router
@@ -167,6 +168,7 @@ app.include_router(issues_router)
 app.include_router(running_router)
 app.include_router(paydates_router)
 app.include_router(msauth_router)
+app.include_router(authhub_router)
 app.include_router(cashplan_router)
 app.include_router(custportal_router)
 app.include_router(margins_router)

@@ -7,7 +7,7 @@ used, extra days and (later) crew pay come from it. The sheet stays a check only
 
 Plan for one crew line (an active project_schedule_item_work_crews row):
   its schedule line's dates (the job's last line runs through its overage days),
-  weekdays, plus weekends when the job works weekends,
+  every day, weekends included unless the job or the date range has weekends off,
   less the line's days off (non_working) and the crew's time off (crew_time_off),
   then the PM's changes (project_crew_days.planned: 1 added, 0 taken off).
 Worked: project_crew_days.worked (PM, 1/0 with a reason), else a Daily Update the
@@ -184,7 +184,11 @@ def calendars(conn, eids, today=None):
     sent = _daily_by_crew(conn, eids)
     out = {}
     for e in eids:
-        weekends = bool((st.get(e) or {}).get("work_weekends"))
+        # 12/11 decision (owner + Ashley): weekends count as work days on every job
+        # unless marked off: per job by the PM's switch, per date range by Setup's
+        # "weekends off". No row yet = weekends on.
+        ww = (st.get(e) or {}).get("work_weekends")
+        weekends = True if ww is None else bool(ww)
         ls = lines.get(e, [])
         cells, tot = {}, {"planned": 0, "planned_left": 0, "worked": 0, "not_worked": 0, "unconfirmed": 0,
                           "assumed": 0, "extra": 0, "outside": 0, "used": 0}
@@ -199,7 +203,8 @@ def calendars(conn, eids, today=None):
             for d in sorted(days):
                 o = ov[e].get((l["row"], d)) or {}
                 in_range = l["start"] <= d <= l["end"]
-                default = (in_range and (weekends or d.weekday() < 5) and d.isoformat() not in l["days_off"]
+                default = (in_range and (d.weekday() < 5 or (weekends and not l["weekends_off"]))
+                           and d.isoformat() not in l["days_off"]
                            and not _off(t_off, l, d))
                 planned = default if o.get("planned") is None else bool(o["planned"])
                 w = o.get("worked")

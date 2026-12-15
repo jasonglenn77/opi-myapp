@@ -586,7 +586,7 @@ export async function mountPmSchedule(container, qboId, switchTab) {
       <div>
         <div class="text-sm font-extrabold text-ink-900">Crew work days</div>
         <div class="text-xs text-black/55 mt-0.5">Set which days each crew works inside the office's dates, then confirm each day as worked or not. Crew-days used come from here. A day added outside the dates goes to the office as a date change.</div>
-        <label class="flex items-center gap-2 mt-2 text-xs font-semibold text-ink-900"><button type="button" class="pm-switch ${w.work_weekends ? "on" : ""}" data-weekends aria-pressed="${w.work_weekends}"></button> Crews work weekends on this job</label>
+        <label class="flex items-center gap-2 mt-2 text-xs font-semibold text-ink-900"><button type="button" class="pm-switch ${w.work_weekends ? "on" : ""}" data-weekends aria-pressed="${w.work_weekends}"></button> Crews work weekends on this job <span class="font-normal text-black/50">(on unless you turn it off; Setup can also mark weekends off per date range)</span></label>
       </div>
       <div class="pmb-metric"><div class="pmb-mlabel" style="display:block">Used / quoted</div>
         <div class="text-lg font-extrabold tabular-nums text-ink-900">${t.used} / ${w.quoted ? `${w.quoted_estimated ? "≈" : ""}${w.quoted}` : "—"}</div>

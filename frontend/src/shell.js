@@ -33,7 +33,7 @@ export function showShell() {
   document.getElementById("shellRoot")?.classList.remove("hidden");
 }
 
-export function brandHeader() {
+export function brandHeader(sub = "Internal Ops Portal") {
   return `
   <div class="flex items-center gap-3 min-w-0">
     <img
@@ -46,7 +46,7 @@ export function brandHeader() {
     />
     <div class="min-w-0">
       <div class="text-white font-extrabold leading-tight truncate">OnPoint Installers</div>
-      <div class="text-white/60 text-xs truncate">Internal Ops Portal</div>
+      <div class="text-white/60 text-xs truncate">${sub}</div>
     </div>
   </div>`;
 }

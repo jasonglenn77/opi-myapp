@@ -25,8 +25,8 @@
 // Setup's crew step ("Offer sent outside the app" opens it); it's a real offer,
 // tagged "Outside the app" here. The page itself edits only crew contacts on the
 // Crews tab: crew boss name, phone, email and each crew lead's name, phone, email
-// (GET/PATCH /crew-payments/contacts). Nothing is sent to these emails; they're
-// for crew logins later.
+// (GET/PATCH /crew-payments/contacts). 12/15: these emails are how crews sign in
+// on the one login page (crewauth send_crew_link sends the sign-in link).
 // "Paid in full" (hub.py): QuickBooks paid the scheduled crew pay; those
 // projects get their own tile so the office confirms them in Setup, not chases.
 // Data: GET /api/crew-payments/hub (backend/app/crewpay/hub.py, on top of
@@ -737,7 +737,7 @@ export async function crewPayPage(routeFn) {
     if (!C) return `<div class="ctbar">Loading crew contacts…</div>`;
     if (C.error) return `<div class="ctbar"><span class="neg">Couldn't load crew contacts: ${esc(C.error)}</span></div>`;
     const k = ctCounts();
-    return `<div class="ctbar" id="ctBar"><b class="big">Crew contacts</b><span>Crew bosses with an email: <b>${k.coE} of ${k.cos}</b></span><span>Crew leads with an email: <b>${k.leadE} of ${k.leads}</b></span><span class="faint">Kept for crew logins later. Nothing is sent to these emails.</span>
+    return `<div class="ctbar" id="ctBar"><b class="big">Crew contacts</b><span>Crew bosses with an email: <b>${k.coE} of ${k.cos}</b></span><span>Crew leads with an email: <b>${k.leadE} of ${k.leads}</b></span><span class="faint">A boss or lead signs in on the login page with this email (we send them a sign-in link).</span>
       <span class="r"><button class="pd-btn" type="button" data-ct-all aria-expanded="${st.ctAll}">${st.ctAll ? "Hide the contact list" : "Edit every crew's contacts"}</button></span></div>${st.ctAll ? `<div style="padding:8px 14px 12px">${ctTable(C.companies.filter((c) => c.active))}</div>` : ""}`;
   }
   function ctLine(name) {

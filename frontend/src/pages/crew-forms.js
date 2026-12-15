@@ -186,6 +186,23 @@ export async function crewFormsPage(routeFn) {
     return openProject(p0);
   }
 
+  // 12/15: a sign-in link from the login page's email (#/field?s=<token>): trade it
+  // for a crew session, then drop it from the address bar.
+  const sl = qs0.get("s");
+  if (sl) {
+    history.replaceState(null, "", location.pathname + "#/field");
+    renderShell(`<div class="ff-card" style="text-align:center"><div class="ff-muted" style="padding:18px 0">Signing you in…</div></div>`);
+    try {
+      const d = await crewApi("/crew-auth/login-link", { method: "POST", body: JSON.stringify({ token: sl }) });
+      setSession({ token: d.token, crew: d.crew, role: d.role, label: d.label });
+      C.checked = true; C.dash = null;
+    } catch (e) {
+      clearSession();
+      return renderLogin(e.message || "This sign-in link has expired.");
+    }
+    return renderHome();
+  }
+
   const sess = getSession();
   if (!sess?.token) return renderLogin();
 
@@ -234,6 +251,7 @@ function renderLogin(notice) {
         <div id="ffLoginMsg" class="mt-3" style="min-height:22px"></div>
       </form>
       <div class="ff-hint mt-2" style="text-align:center">4-6 digits. Ask the OPI office if you don't have a code.</div>
+      <div class="ff-hint mt-2" style="text-align:center">No code? <a href="#/login" style="font-weight:700;text-decoration:underline">Sign in with your email</a></div>
     </div>`);
   const input = document.getElementById("ffCode");
   input?.focus();
