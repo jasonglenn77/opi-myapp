@@ -95,16 +95,21 @@ def run(force=False):
     """Create whichever reminder is due now. Returns how many were stored."""
     from app.pm.lifecycle import now_local
     from app.help.notify import notify
+    sent = 0
+    try:   # 12/14: "New job for you" when a PM is put on a job (pm/startup.py), every watcher run
+        from app.pm.startup import assignment_alerts
+        sent += assignment_alerts()
+    except Exception:
+        pass
     t = time.time()
     if not force and t - _last["at"] < MIN_GAP:
-        return 0
+        return sent
     _last["at"] = t
     now = now_local()
     today, hm = now.date(), _hm(now)
-    sent = 0
     with engine.connect() as lockc:
         if not lockc.execute(text("SELECT GET_LOCK('opi_pm_daily', 0)")).scalar():
-            return 0
+            return sent
         try:
             if today.weekday() in DEADLINE_WEEKDAYS and DUE_SOON <= hm < DEADLINE:
                 for j in missing(today, now):

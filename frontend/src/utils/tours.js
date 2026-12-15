@@ -28,7 +28,7 @@ export const TOURS = {
       { el: navGroup("#/setup"), title: "Start projects: from won to ready", body: "• Project Setup: the checklist for every new job (QuickBooks project and estimate, first invoice, PM, crew, dates and schedules).\n• Assignments and Schedules: who is on which job, and when.\n• Crew Operations: crew pay coming up and jobs that still need a crew.\nGo here for: \"What's left to set up?\" or \"Who's free next week?\"" },
       { el: navItem("#/running"), title: "Running Jobs: every job under way", body: "How each job is going: how far along it is against its days, costs against plan, checkpoints and sign-offs, invoices and crew pay, its problems, and the customer and crew updates the PM owes.\nGo here for: \"How is the Amazon job going?\" or \"Which jobs are over budget?\"" },
       { el: navGroup("#/projects"), title: "Run projects: the rest", body: "• All Projects: every project. Click one to open its workspace.\n• PM Portal: the PMs' own page for their jobs, crew forms and receipts.\n• Ashley's Tracker: invoices to send, late and paid.\n• Issues: every problem the app finds, in one list.\n• Project Closeout: finished jobs until they're billed, paid, paid out and closed.\n• Change Orders: every change order from sent to invoiced." },
-      { el: navGroup("#/crew-payments"), title: "Bill & pay", body: "• Contractor Payments: each crew's pay schedule against what QuickBooks shows was paid.\n• Invoice & Pay Dates: every invoice, crew payment and planned expense across all jobs, by date. Change a date here and the job's schedule changes too.\n• Project Money: money in and out per job, by week.\nGo here for: \"What do we owe crews?\" or \"Which invoices are late?\"" },
+      { el: navGroup("#/crew-payments"), title: "Bill & pay", body: "• Contractor Payments: each crew's pay schedule against what QuickBooks shows was paid.\n• Invoices: open A/R, overdue invoices, invoice schedules to review, planned invoices behind or coming up.\n• Invoice & Pay Dates: every invoice, crew payment and planned expense across all jobs, by date. Change a date here and the job's schedule changes too.\n• Project Money: money in and out per job, by week.\nGo here for: \"What do we owe crews?\" or \"Which invoices are late?\"" },
       { el: navGroup("#/financials"), title: "Finance: the company view", body: "• Financials: the owners' page. Today (results and queues), Margins & job cost (by PM and month, cost against estimate), and the Projects ledger (every project's numbers).\n• Cash Flow and Cash Plan: the weeks ahead. Cash Plan adds won jobs not yet scheduled, the weighted pipeline and payroll, prints an owner report, and has a Monthly P&L tab.\n• Assumptions: the averages behind every date and amount." },
       { el: navGroup("#/review"), title: "Data: keeping the numbers honest", body: "• Data Review: every place OPI's sheets, QuickBooks and the app disagree, to fix or set aside.\n• QuickBooks: the connection and the nightly sync.\n• Lookup Values and Rate Tables: the numbers quoting uses." },
       { el: navGroup("#/users"), title: "People & access", body: "Users and their roles, PMs and work crews (with crew passcodes), and the feedback people send from the Help menu.", optional: true },
@@ -150,7 +150,18 @@ export const TOURS = {
       { el: "#pdbTl", title: "Timeline", body: "Each dated job, coloured by stage, with its value on the bar. The white line inside a bar is how much has been billed. Click a job to work on it." },
       { el: "#pdbAtt", title: "Needs attention", body: "Budget lines over, crew-days past the quote, overdue steps and missing daily updates, worst first. Click one to open the job." },
       { el: "#pdbCharts", title: "Charts", body: "Invoiced and won by month (Financials access), the work on each PM's plate (click a PM to filter), and the crew pay coming up." },
-      { title: "Working on a job", body: "A job opens with the other jobs listed on the left, so you can move between them. Its steps show one stage at a time with the next one open; Work days, Checklists, Forms, Money, Documents, Contacts and Crew are the other tabs. Esc or Dashboard goes back; Alt+↑/↓ moves between jobs." },
+      { title: "Working on a job", body: "A job opens with the other jobs listed on the left, so you can move between them. Its steps show one stage at a time with the next one open; Work days, Checklists, Forms, Money, Documents, Contacts and Crew are the other tabs. Esc or Dashboard goes back; Alt+↑/↓ moves between jobs.\nA job still being got ready shows \"Start-up 5/8\" on its row (red when a step is late)." },
+    ],
+  },
+  // 12/14: one job's working page (pages/projects-dashboard.js working mode + pages/pm-startup.js)
+  "#/pm/project": {
+    title: "Working on a job",
+    steps: [
+      { title: "One job, start to finish", body: "Everything a PM needs for one job: the start-up steps, the daily loop while it runs, and the job's tabs (Steps, Work days, Checklists, Forms, Money, Documents, Contacts, Crew)." },
+      { el: "#pstCard", title: "Get the job ready, in order", body: "When you're given a job, work down the list: 1 assigned, 2 customer kickoff call scheduled and the sheet filled, 3 review the whole job, 4 crew lead, 5 crew work days on the calendar, 6 crew kickoff call, 7 crew forms, 8 Ready to start.\nEach step shows done or not, who and when, and a button that opens the tool for it. Red means it's past due. Something that doesn't apply: mark it not needed and say why." },
+      { el: "#pstRun", title: "While the job runs", body: "After Ready to start: the crew's Daily Updates (and any missed days), your last contact with the customer, flags to the office, and receipts. Each has the button to do it." },
+      { el: "#pdbFull", title: "Full screen", body: "Gives the job the whole window: the menu and the job list fold away and the work-days calendar gets bigger. The app remembers it. Esc or the same button leaves it." },
+      { el: "#pdbTabs", title: "The job's tabs", body: "The start-up buttons open these. Work days is the crew calendar: click a day to confirm it." },
     ],
   },
   "#/tracker": {
@@ -212,6 +223,17 @@ export const TOURS = {
       { el: "#cpMoney", title: "Money", body: "What's still to pay on each of the next four pay Fridays (click one to open it on Pay Fridays), the payments left, and the jobs paid over the estimate, paid ahead or with a crew but no pay lines." },
       { el: "#cpr .tabs", title: "Views", body: "• Projects: one row per project; open a row for its pay schedule.\n• Crews: one row per crew company; open it for its jobs and every payment by date.\n• Pay Fridays: crews down the side, every other Friday across.\n• Pay runs: who to pay each payday, to approve or hold.\n• Offers: every crew offer, when it was sent, answered or withdrawn, and by whom.\n• Checks: crew forms missing and every crew pay check." },
       { el: "#cpMain", title: "Open a job", body: "Crew pay details opens the side pane: what needs a look, each crew pay schedule beside its Drive sheet, the QuickBooks bills that paid each payment, lodging and the change log." },
+    ],
+  },
+  "#/invoices": {
+    title: "Invoices",
+    steps: [
+      { title: "Invoices", body: "Everything about invoices on one page: sent invoices not paid yet (open A/R) and the overdue ones, invoice schedules not reviewed in Project Setup, planned invoices behind schedule or coming up, and jobs that ended but aren't fully invoiced. Nothing is edited here: a row opens the job's invoice schedule in Project Setup." },
+      { el: "#ivCounts", title: "What needs a look", body: "Each box counts one kind of problem. Click a box to list only those; click it again to clear. Red numbers need attention." },
+      { el: "#ivMoney", title: "Money", body: "Open A/R by age (not due yet, 1-30, 31-60, 61-90, 90+ days past due, and retainage held): click an age to list those invoices. Then the overdue total, planned invoices behind schedule, what's planned in the next 30 days, and what's not invoiced on ended jobs." },
+      { el: "#ivh .tabs", title: "Views", body: "• Needs attention: one row per job, a chip for each issue and why.\n• Open A/R: every sent invoice with a balance, most overdue first; the invoice number opens it in QuickBooks.\n• Planned invoices: the invoice schedules by week, behind schedule first.\n• By customer: totals per customer; click one to see its jobs." },
+      { el: "#ivCsv", title: "Download", body: "Download the list on the tab you're looking at as a spreadsheet." },
+      { el: "#ivMain", title: "Fix it in Project Setup", body: "Click a row (or Invoice schedule) to open the job's invoice schedule step in Project Setup: change dates or amounts, or mark it reviewed. Close it and this page updates." },
     ],
   },
   "#/pay-dates": {
@@ -409,5 +431,6 @@ export function tourFor(hash) {
   if (h === "#/cashflow-plan" && cashPlanTab(hash) === "pnl") return "#/cashflow-plan:pnl";
   if (TOURS[h]) return h;
   if (h.startsWith("#/entity/project/")) return "#/entity/project";
+  if (h.startsWith("#/pm/project/")) return "#/pm/project";
   return null;
 }

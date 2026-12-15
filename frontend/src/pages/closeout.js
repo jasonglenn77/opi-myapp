@@ -43,6 +43,16 @@ const ANS = { done: ["Done", C.good], not_yet: ["Not yet", C.warn], na: ["N/A", 
 const mdy = (s) => { if (!s) return "—"; const [y, m, d] = String(s).slice(0, 10).split("-"); return d ? `${m}/${d}/${y.slice(2)}` : String(s); };
 const md = (s) => { if (!s) return ""; const [, m, d] = String(s).slice(0, 10).split("-"); return d ? `${m}/${d}` : ""; };
 const done = (s) => s && s.state !== "todo";
+// 12/14 (owner): a job closed with contract money never invoiced says so, with who
+// signed off "we will not collect this", when, and why (the margin step's mark).
+const person = (e) => (!e ? "someone" : String(e).split("@")[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" "));
+function uncollected(j) {
+  if (!j || !j.closed) return null;
+  const u = (j.money_left || []).find((x) => x.key === "unbilled");
+  if (!u || !(u.amount > 1)) return null;
+  const m = (j.steps || []).find((s) => s.key === "margin")?.mark || {};
+  return { amount: u.amount, by: m.by_email, text: `Closed with ${money0(u.amount)} not collected — signed off by ${person(m.by_email)}${m.at ? ` on ${mdy(m.at)}` : ""}${m.note ? `: ${m.note}` : ""}` };
+}
 
 export async function closeoutPage(routeFn) {
   let saved = {};
@@ -143,7 +153,7 @@ export async function closeoutPage(routeFn) {
     return `<button type="button" class="cox-job${j.entity_id === st.sel ? " on" : ""}" data-key="${esc(j.entity_id)}" aria-current="${j.entity_id === st.sel}">
       <div class="flex items-start gap-2"><b class="min-w-0 flex-1 truncate">${esc(j.name)}</b>${tag}</div>
       <div class="s truncate">${esc([j.dealer, (j.pms || [])[0]].filter(Boolean).join(" · ") || "—")}</div>
-      <div class="s">${esc(line2)}</div></button>`;
+      <div class="s">${esc(line2)}</div>${(() => { const u = uncollected(j); return u ? `<div class="s cox-unc" title="${esc(`${u.text}${u.by ? ` (${u.by})` : ""}`)}">${esc(u.text)}</div>` : ""; })()}</button>`;
   }
   function bindList() {
     const L = root.querySelector("#coList");
@@ -411,8 +421,10 @@ export async function closeoutPage(routeFn) {
   }
   function closedBanner(j) {
     const m = stepOf(j, "margin")?.mark || {};
-    const left = j.money_left || [];
+    const unc = uncollected(j);
+    const left = (j.money_left || []).filter((x) => !(unc && x.key === "unbilled"));
     return `<div class="cox-banner" style="background:#f1f5f9"><b>Books closed</b>${m.by_email ? ` by ${esc(m.by_email)}` : ""}${m.at ? ` on ${mdy(m.at)}` : ""}${m.note ? ` (“${esc(m.note)}”)` : ""}. Its plans are out of Cash Flow and Project Setup is read-only.
+      ${unc ? `<div class="mt-1 cox-unc" title="${esc(unc.by || "")}"><b>${esc(unc.text)}</b></div>` : ""}
       ${left.length ? `<div class="mt-1" style="color:#92400e">Still planned when it closed: ${esc(left.map((x) => x.text).join(" · "))}.</div>` : ""}
       <form class="flex flex-wrap gap-2 mt-2" data-reopen><input class="input text-sm flex-1" style="min-width:220px" name="note" maxlength="500" placeholder="Why reopen? e.g. closed too early, still billing the last invoices" aria-label="Why reopen">
         <button type="submit" class="btn-primary">Reopen</button><span class="text-xs self-center" data-rmsg></span></form></div>`;

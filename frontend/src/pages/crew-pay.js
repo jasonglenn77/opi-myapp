@@ -16,9 +16,17 @@
 //   Offers        every crew offer on the open projects: sent, answered, ended
 //   Checks        crew forms missing + links to every crew pay check
 //
-// Nothing on this page edits: "Edit crews" opens Project Setup's own job page
-// at the crew step in an overlay (utils/setup-overlay.js), and the page reloads
-// when it closes with changes. The job side pane is read-only (12/9).
+// Crew, offer and schedule edits are made in Project Setup: "Edit crews" opens
+// Setup's own job page at the crew step in an overlay (utils/setup-overlay.js),
+// and the page reloads when it closes with changes. The job side pane is
+// read-only (12/9). 12/14 (owner): an offer sent outside the app is recorded in
+// Setup's crew step ("Offer sent outside the app" opens it); it's a real offer,
+// tagged "Outside the app" here. The page itself edits only crew contacts on the
+// Crews tab: crew boss name, phone, email and each crew lead's name, phone, email
+// (GET/PATCH /crew-payments/contacts). Nothing is sent to these emails; they're
+// for crew logins later.
+// "Paid in full" (hub.py): QuickBooks paid the scheduled crew pay; those
+// projects get their own tile so the office confirms them in Setup, not chases.
 // Data: GET /api/crew-payments/hub (backend/app/crewpay/hub.py, on top of
 // review.py). Money per job and crew is added up here from the pay lines (moneyOf).
 import { api } from "../api.js";
@@ -130,6 +138,27 @@ const DAY = 864e5;
 .cpr .ck a.lk:hover{background:#f8fafc}
 .cpr .ck a.lk b{display:block}.cpr .ck a.lk span{font-size:12.5px;color:var(--mut)}
 .cpr .tabs .tab{flex:none}
+/* 12/14: outside-the-app tag, paid in full, crew contacts */
+.cpr .o-pf{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.cpr span.hc-tag{display:inline-block;font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.03em;border-radius:6px;padding:0 5px;margin-left:4px;border:1px dashed currentColor;vertical-align:1px}
+.cpr .rv.pf{color:#047857}
+.cpr .ocov{font-size:11.5px;color:var(--mut);margin-top:2px}
+.cpr .ocov b{color:var(--ink)}
+.cpr .ctbar{display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-size:12.5px}
+.cpr .ctbar b.big{font-size:14px}
+.cpr .ctbar .r{margin-left:auto}
+.cpr .ctt{width:100%;font-size:12.5px;border-collapse:collapse}
+.cpr .ctt th{font-size:11px;color:var(--mut);font-weight:700;text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.cpr .ctt td{padding:4px 6px;border-bottom:1px solid rgba(0,0,0,.05);vertical-align:middle}
+.cpr .ctt tr.boss td{background:#f8fafc;font-weight:700}
+.cpr .ctt .input{font-size:12.5px;padding:4px 7px;width:100%;min-width:110px}
+.cpr .ctt td.role{white-space:nowrap;width:1%}
+.cpr .ctt td.sv{white-space:nowrap;width:1%}
+.cpr .ctt td,.cpr .ctt th{text-align:left}
+.cpr .ctt input.input.bad{border-color:#e11d48;box-shadow:0 0 0 2px rgba(225,29,72,.22)}
+.cpr .ctt tr.boss .input{font-weight:400}
+.cpr .ctt [data-ct-save]:disabled{opacity:.45;cursor:default}
+.cpr .ctsm{display:block;color:var(--faint);font-size:11.5px;font-weight:500}
 @media(max-width:700px){.cpr .hub-arrow{display:none}.cpr .hub-t{min-width:130px;padding:7px 10px}.cpr .hub-t b{font-size:20px}.cpr .hub-rule>span{display:none}}`;
   document.head.appendChild(s);
 })();
@@ -170,13 +199,17 @@ const OFFER_TABS = [
   ["", "All"], ["sent", "Waiting for the crew"], ["crew_accepted", "Needs office approval"], ["accepted", "Accepted"],
   ["declined", "Declined"], ["not_approved", "Not approved"], ["withdrawn", "Withdrawn"], ["replaced", "Replaced by a revised offer"],
 ];
-// the funnel: each step counted among the projects that need a crew
+// the funnel: each step counted among the projects that need a crew. 12/14: a
+// project paid in full isn't chased for its offer or schedule review (chase: true);
+// it shows in the "Paid in full, not reviewed" tile instead.
 const STAGES = [
   { k: "assigned", label: "Crew assigned", has: (p) => p.assigned, without: "without a crew company on every estimate" },
-  { k: "sent", label: "Offer sent", has: (p) => p.offer_sent, without: "with a crew still to be sent an offer" },
-  { k: "accepted", label: "Offer accepted", has: (p) => p.offer_accepted, without: "with a crew offer not accepted yet" },
-  { k: "reviewed", label: "Schedule reviewed", has: (p) => p.reviewed, without: "with the crew payment schedule not reviewed" },
+  { k: "sent", label: "Offer sent", has: (p) => p.offer_sent, without: "with a crew still to be sent an offer", chase: true },
+  { k: "accepted", label: "Offer accepted", has: (p) => p.offer_accepted, without: "with a crew offer not accepted yet", chase: true },
+  { k: "reviewed", label: "Schedule reviewed", has: (p) => p.reviewed, without: "with the crew payment schedule not reviewed", chase: true },
 ];
+const pfOpen = (p) => p.needs_crew && p.paid_full && !p.reviewed;
+const EMAIL_RE = /^[^@\s,;]+@[^@\s,;]+\.[A-Za-z]{2,}$/;
 const VIEWS = ["proj", "crews", "fri", "runs", "offers", "checks"];
 
 export async function crewPayPage(routeFn) {
@@ -192,7 +225,9 @@ export async function crewPayPage(routeFn) {
   const hp = new URLSearchParams(location.hash.split("?")[1] || "");
   const v0 = hp.get("v") || saved.v;
   const st = { v: VIEWS.includes(v0) ? v0 : v0 === "paper" ? "checks" : "proj", q: "", crew: "", pm: "", scope: saved.scope || "open", focus: "", stage: "",
-    offF: hp.get("offer") || "", open: new Set(), job: null, jobCrew: null, jobK: null, deciding: null, extra: {} };
+    offF: hp.get("offer") || "", open: new Set(), job: null, jobCrew: null, jobK: null, deciding: null, extra: {},
+    ctAll: false };
+  let C = null;            // crew contacts (Crews tab), loaded when first shown
   const keep = () => localStorage.setItem(LS, JSON.stringify({ v: st.v, scope: st.scope }));
   let D = null, H = null, P = {};
   let J, ANCHOR, curK, TODAY, byE;
@@ -205,7 +240,7 @@ export async function crewPayPage(routeFn) {
     D = await api(`/crew-payments/hub${fresh ? "?fresh=1" : ""}`);
     index();
     clearTimeout(again);
-    if (D.snapshot?.refreshing) again = setTimeout(() => { if (root.isConnected && !st.deciding) refresh(null, true); }, 6000);
+    if (D.snapshot?.refreshing) again = setTimeout(() => { if (root.isConnected && !st.deciding && !root.querySelector("[data-dirty]")) refresh(null, true); }, 6000);
   }
   try { await load(); } catch (e) {
     root.innerHTML = `<div class="card p-6 text-sm text-red-700">Couldn't load crews: ${esc(e?.message || String(e))}</div>`;
@@ -284,8 +319,9 @@ export async function crewPayPage(routeFn) {
     if (st.focus && p.health !== st.focus) return false;
     if (st.stage === "needs" && !p.needs_crew) return false;
     if (st.stage === "waiting" && !(p.offers_waiting || p.offers_to_approve)) return false;
+    if (st.stage === "paidfull" && (p.finished || !pfOpen(p))) return false;
     const sg = STAGES.find((x) => x.k === st.stage);
-    if (sg && (p.finished || !p.needs_crew || sg.has(p))) return false;
+    if (sg && (p.finished || !p.needs_crew || sg.has(p) || (sg.chase && p.paid_full))) return false;
     if (st.q && !`${p.name} ${p.pm || ""} ${crewNames(p).join(" ")}`.toLowerCase().includes(st.q)) return false;
     return true;
   };
@@ -358,15 +394,21 @@ export async function crewPayPage(routeFn) {
         <span class="l">Need a crew</span><b>${need.length}<small>of ${ps.length}</small></b><span class="c">open projects</span></button>`;
     STAGES.forEach((sg) => {
       const n = need.filter(sg.has).length, miss = need.length - n;
-      h += `<span class="hub-arrow" aria-hidden="true">→</span><button class="hub-t" type="button" data-stage="${sg.k}" aria-pressed="${st.stage === sg.k}" title="Show the ${miss} project${miss === 1 ? "" : "s"} ${sg.without}">
-        <span class="l">${sg.label}</span><b>${n}<small>${pct(n)}%</small></b><span class="c">${miss ? `<em>${miss}</em> still to do` : "all done"}</span><span class="bar"><i style="width:${pct(n)}%"></i></span></button>`;
+      // 12/14: a project paid in full isn't chased for its offer or schedule review
+      const pf = sg.chase ? need.filter((p) => !sg.has(p) && p.paid_full).length : 0, chase = miss - pf;
+      const cap = miss ? `${chase ? `<em>${chase}</em> to chase` : "none to chase"}${pf ? ` · ${pf} paid in full` : ""}` : "all done";
+      h += `<span class="hub-arrow" aria-hidden="true">→</span><button class="hub-t" type="button" data-stage="${sg.k}" aria-pressed="${st.stage === sg.k}" title="Show the ${chase} project${chase === 1 ? "" : "s"} ${sg.without}${pf ? ` (${pf} paid in full are left out: see Paid in full, not reviewed)` : ""}">
+        <span class="l">${sg.label}</span><b>${n}<small>${pct(n)}%</small></b><span class="c">${cap}</span><span class="bar"><i style="width:${pct(n)}%"></i></span></button>`;
     });
+    const pfn = need.filter(pfOpen).length;
+    h += `<button class="hub-t" type="button" data-stage="paidfull" aria-pressed="${st.stage === "paidfull"}" title="Projects whose crews QuickBooks has already paid in full but whose crew payment schedule isn't marked reviewed in Setup: confirm them in Setup instead of chasing the offer" style="flex:0 1 170px">
+        <span class="l">Paid in full, not reviewed</span><b>${pfn}</b><span class="c">${pfn ? "confirm in Setup, no chasing" : "none waiting"}</span></button>`;
     const offs = H.offers.filter((o) => pmOk(o.e) && (!st.crew || o.crew === st.crew));
     const wait = offs.filter((o) => o.status === "sent").length, appr = offs.filter((o) => o.status === "crew_accepted").length;
     h += `<button class="hub-t${appr ? " bad" : ""}" type="button" data-stage="waiting" aria-pressed="${st.stage === "waiting"}" title="Show the projects with an offer waiting for an answer or for the office's approval" style="flex:0 1 170px">
         <span class="l">Offers waiting</span><b>${wait + appr}</b><span class="c">${wait} on the crew · ${appr ? `<em>${appr} need approval</em>` : "0 need approval"}</span></button>`;
     $("#cpFunnel").innerHTML = h;
-    $("#cpRule").innerHTML = `<span>${esc(H.rules.open)} ${esc(H.rules.needs_crew)}</span><details><summary>How each step is counted</summary><ul>${["needs_crew", "offers", "reviewed"].map((k) => `<li>${esc(H.rules[k])}</li>`).join("")}<li>Crew assigned: Project Setup's "Crew company assigned" step is done (every accepted estimate has its crew company).</li><li>A change that reopens the schedule step in Setup (a new crew, new dates, a change order) counts as not reviewed until it's re-checked. A crew change shows as "Crew changed" on the project; the crew still counts as assigned.</li><li>Money: the app's crew pay lines, matched to QuickBooks Contract Labor and the crew's own Lodging bills.</li></ul></details>`;
+    $("#cpRule").innerHTML = `<span>${esc(H.rules.open)} ${esc(H.rules.needs_crew)}</span><details><summary>How each step is counted</summary><ul>${["needs_crew", "offers", "reviewed", "outside", "paid_full"].filter((k) => H.rules[k]).map((k) => `<li>${esc(H.rules[k])}</li>`).join("")}<li>Offers are counted per estimate and crew company: "2 of 3 estimates" means 2 of the 3 estimates this crew is still to be paid on have an offer.</li><li>Crew assigned: Project Setup's "Crew company assigned" step is done (every accepted estimate has its crew company).</li><li>A change that reopens the schedule step in Setup (a new crew, new dates, a change order) counts as not reviewed until it's re-checked. A crew change shows as "Crew changed" on the project; the crew still counts as assigned.</li><li>Money: the app's crew pay lines, matched to QuickBooks Contract Labor and the crew's own Lodging bills.</li></ul></details>`;
     // money row
     const es = new Set(plist().filter(pBase).map((p) => p.id));
     const due = (k) => D.lines.filter((l) => l.k === k && es.has(l.e) && (!st.crew || l.crew === st.crew) && l.state !== "marked" && !shutJ(l.e)).reduce((t, l) => t + Math.max(0, l.amount - l.got), 0);
@@ -389,7 +431,7 @@ export async function crewPayPage(routeFn) {
     const n = (s) => es.filter((e) => J[e].status === s).length;
     $("#cpChips").innerHTML = ["look", "good"].map((s) => `<button class="sc" type="button" data-f="${s}" aria-pressed="${st.focus === s}" title="Show only these jobs"><i class="dot-${s}"></i><b>${n(s)}</b>${SL[s].toLowerCase()}</button>`).join("");
     const sg = STAGES.find((x) => x.k === st.stage);
-    const fl = [st.stage === "needs" ? "Projects that need a crew" : st.stage === "waiting" ? "Projects with an offer waiting" : sg ? `Projects ${sg.without}` : "", st.focus ? SL[st.focus] : ""].filter(Boolean);
+    const fl = [st.stage === "needs" ? "Projects that need a crew" : st.stage === "waiting" ? "Projects with an offer waiting" : st.stage === "paidfull" ? "Paid in full, schedule not reviewed" : sg ? `Projects ${sg.without}${sg.chase ? " (not paid in full)" : ""}` : "", st.focus ? SL[st.focus] : ""].filter(Boolean);
     $("#cpFilt").innerHTML = fl.length ? `<button class="hub-filt" type="button" id="cpClear" title="Show every project again">${esc(fl.join(" · "))} ✕</button>` : "";
     const pap = D.issues.filter((i) => PAPER.has(i.type) && inScope(i.entity_id)).length;
     $("#cpPaperN").textContent = pap ? ` ${pap}` : "";
@@ -399,7 +441,7 @@ export async function crewPayPage(routeFn) {
     $("#cpAsof").textContent = `As of ${mdy(TODAY)} · QuickBooks and Drive refresh nightly; your edits show at once`;
   }
   $("#cpKey").innerHTML = `
-    <div class="k"><span class="sw o-acc" style="background:#ecfdf5;color:#047857">MTY</span><span>Crew chip: the crew's offer. Green accepted, blue sent (waiting), red said yes in the crew portal and needs the office's OK, amber withdrawn / declined, grey no offer in the app.</span></div>
+    <div class="k"><span class="sw o-acc" style="background:#ecfdf5;color:#047857">MTY</span><span>Crew chip: the crew's offer. Green accepted, blue sent (waiting), red said yes in the crew portal and needs the office's OK, amber withdrawn / declined, grey no offer in the app. "Outside the app" means the offer was recorded in Setup as sent outside the app (email, text, phone).</span></div>
     <div class="k"><span class="sw" style="background:#fff;border:1px solid rgba(0,0,0,.12)">$4.9K</span><span>Coming up: still to pay that Friday.</span></div>
     <div class="k"><span class="sw" style="background:#ecfdf5;color:#047857">$4.9K</span><span>Past Friday, paid in QuickBooks about as scheduled (small figure = what was scheduled).</span></div>
     <div class="k"><span class="sw" style="background:#fffbeb;color:#b45309">$0</span><span>Past Friday, paid less than scheduled (or not yet).</span></div>
@@ -488,11 +530,32 @@ export async function crewPayPage(routeFn) {
     else if (c.offer === "crew_accepted") sub = `said yes ${d8s(c.answered_at)}: approve it`;
     else if (c.offer === "none" && !c.needs_offer) sub = "on the dates only";
     else if (c.offer === "none" && c.on_pay && !(c.not_offered || []).length) sub = "all paid, no offer needed";
-    const miss = (c.not_offered || []).length;
-    if (miss && c.offer !== "none") sub += ` · ${miss} estimate${miss === 1 ? "" : "s"} not offered`;
+    // 12/14: offers are per estimate: "2 of 3 estimates accepted"
+    const owed = (c.owed || []).length, acc = owed - (c.not_accepted || []).length;
+    if (owed && (owed > 1 || acc < owed) && c.offer !== "none") sub += ` · ${acc} of ${owed} estimate${owed === 1 ? "" : "s"} accepted`;
+    else if (owed && c.offer === "none" && owed > 1) sub += ` · ${owed} estimates to offer`;
+    if (c.paid_full) sub += " · paid in full";
+    const outside = !!c.outside || (c.via_outside || []).length > 0;
     const where = [c.on_estimate && "on an estimate", c.on_dates && "on the dates", c.on_pay && "on crew pay lines"].filter(Boolean).join(", ")
-      + ((c.not_offered || []).length ? `; no offer yet for estimate ${c.not_offered.map((x) => "#" + x).join(", ")}` : "");
-    return `<span class="hc ${cls}" title="${esc(c.name)}${where ? `: ${where}` : ""}${c.offers > 1 ? ` · ${c.offers} offers in all` : ""}">${compact ? `<span>${esc(sub)}</span>` : `${esc(c.name)}<span>${esc(sub)}</span>`}</span>`;
+      + ((c.not_offered || []).length ? `; no offer yet for estimate ${c.not_offered.map((x) => "#" + x).join(", ")}` : "")
+      + ((c.via_outside || []).length ? `; offer recorded as sent outside the app for estimate ${c.via_outside.map((x) => "#" + x).join(", ")}` : "")
+      + (c.paid_full ? `; QuickBooks paid ${money(c.paid)} of ${money(c.sched)} scheduled` : "");
+    const tag = outside ? `<span class="hc-tag">Outside the app</span>` : "";
+    return `<span class="hc ${cls}" title="${esc(c.name)}${where ? `: ${esc(where)}` : ""}${c.offers > 1 ? ` · ${c.offers} offers in all` : ""}">${compact ? `<span>${esc(sub)}${tag}</span>` : `<span style="font-size:12px;font-weight:700">${esc(c.name)}${tag}</span><span>${esc(sub)}</span>`}</span>`;
+  }
+  // 12/14: the offer step per estimate (read-only; offers are sent or recorded in Setup)
+  function offersPerEstimate(p) {
+    let h = "";
+    const rows = p.crews.flatMap((c) => (c.owed || []).map((est) => ({ c, est })));
+    if (rows.length) {
+      h += `<div class="xh">Offers per estimate <span class="faint" style="font-weight:600">(each estimate the crew is still to be paid on needs one)</span></div><div class="ox"><table class="xt"><thead><tr><th>Crew company</th><th>Estimate</th><th>Offer</th></tr></thead><tbody>${rows.map(({ c, est }) => {
+        const no = (c.not_offered || []).includes(est), na = (c.not_accepted || []).includes(est), out = (c.via_outside || []).includes(est);
+        return `<tr><td>${esc(c.name)}</td><td>${est ? `#${esc(est)}` : '<span class="faint">no estimate</span>'}</td><td>${no ? '<span class="hc o-miss">No offer yet</span>' : na ? '<span class="hc o-sent">Sent, not accepted</span>' : '<span class="hc o-acc">Accepted</span>'}${out ? '<span class="hc-tag" style="color:#475569">Outside the app</span>' : ""}</td></tr>`;
+      }).join("")}</tbody></table></div>`;
+    } else if (p.assigned && !p.has_lines) {
+      h += `<div class="faint" style="font-size:12.5px;margin:6px 0">No crew pay lines yet, so no offer is counted. Offers are counted per estimate once the crew pay lines are built in Setup.</div>`;
+    }
+    return h;
   }
   function crewsCell(p) {
     if (p.finished) return (p.crews.map((c) => crewChip(c, p)).join("") || '<span class="faint">—</span>');
@@ -500,6 +563,7 @@ export async function crewPayPage(routeFn) {
     let h = p.crews.map((c) => crewChip(c, p)).join("");
     if (!p.assigned) h += `<span class="hc o-miss" title="${esc(p.assign_detail || "No crew company assigned yet")}">No crew yet<span>${esc((p.assign_detail.match(/no crew yet: ([^·]+)/) || [])[1] || "assign in Setup")}</span></span>`;
     if (p.crew_reopened) h += `<span class="hc o-end" title="${esc(p.crew_reopened)}">Crew changed<span>re-check in Setup</span></span>`;
+    if (p.offer_n) h += `<div class="ocov" title="Each estimate a crew is still to be paid on needs its own offer">Offers: <b>${p.offer_acc_n} of ${p.offer_n}</b> estimate${p.offer_n === 1 ? "" : "s"} accepted${p.offer_sent_n > p.offer_acc_n ? `, ${p.offer_sent_n - p.offer_acc_n} sent` : ""}</div>`;
     return h;
   }
   function reviewedCell(p) {
@@ -507,6 +571,7 @@ export async function crewPayPage(routeFn) {
     if (!p.needs_crew) return '<span class="rv no">not needed</span>';
     if (p.reviewed) return `<span class="rv ok" title="Marked reviewed in Project Setup">✓ Reviewed</span><small>${esc(p.reviewed_by || "")} ${d8s(p.reviewed_at)}</small>`;
     if (p.sched_reopened) return `<span class="rv re" title="${esc(p.sched_reopened)}">Reopened</span><small>a change: re-check it</small>`;
+    if (p.paid_full) return `<span class="rv pf" title="${esc(p.paid_why || "")}. Not marked reviewed: confirm the schedule in Setup.">Paid in full</span><small>not reviewed: confirm in Setup</small>`;
     if (p.sched_state === "locked") return `<span class="rv no">Not yet</span><small>needs dates first</small>`;
     return `<span class="rv no">Not yet</span>`;
   }
@@ -528,6 +593,8 @@ export async function crewPayPage(routeFn) {
       <span class="r">${J[e] ? `<button class="pd-btn" type="button" data-job="${esc(e)}" title="Schedule vs QuickBooks, the Drive sheet and the change log (read-only)">Crew pay details</button>` : ""}${editBtn(e, "Edit in Project Setup")}</span></div>`;
     if (!p.finished && p.needs_crew) {
       h += `<div class="faint" style="font-size:12.5px;margin-bottom:6px">Crew step in Setup: ${esc(p.assign_detail || "—")}${p.crew_reopened ? ` · <b style="color:var(--look)">reopened:</b> ${esc(p.crew_reopened)}` : ""}. Crew pay schedule: ${p.reviewed ? `reviewed by ${esc(p.reviewed_by || "someone")} ${d8s(p.reviewed_at)}` : esc(p.sched_reopened ? `reopened: ${p.sched_reopened}` : p.sched_detail || "not reviewed")}.</div>`;
+      if (p.paid_full && !p.reviewed) h += `<div class="note" style="margin-bottom:6px"><b>Paid in full.</b> ${esc(p.paid_why || "")}. The schedule isn't marked reviewed: confirm it in Setup (${editBtn(e, "Open in Setup")}) rather than chasing the offer.</div>`;
+      h += offersPerEstimate(p);
     }
     const crews = [...new Set(ls.map((l) => l.crew))];
     h += `<div class="xh">Crew pay schedule${crews.length > 1 ? " (every crew company)" : ""}</div>` + linesTable(ls, { crew: crews.length > 1, empty: J[e] ? "No crew pay lines in the app yet: build them in Project Setup's crew pay step." : "No crew pay lines yet. They're built in Project Setup once the dates and crew are set." });
@@ -538,7 +605,7 @@ export async function crewPayPage(routeFn) {
   }
   function renderProjects() {
     const ps = plist().filter(pMatch).map((p) => ({ p, m: moneyOf(p.id, st.crew || null) }));
-    const stg = (p) => p.finished ? 9 : !p.needs_crew ? 8 : p.offers_to_approve ? 0 : !p.assigned ? 1 : !p.offer_sent ? 2 : !p.offer_accepted ? 3 : !p.reviewed ? 4 : 5;
+    const stg = (p) => p.finished ? 9 : !p.needs_crew ? 8 : p.offers_to_approve ? 0 : !p.assigned ? 1 : p.paid_full && !p.reviewed ? 4.5 : !p.offer_sent ? 2 : !p.offer_accepted ? 3 : !p.reviewed ? 4 : 5;
     ps.sort((a, b) => stg(a.p) - stg(b.p) || (a.p.start || "9999").localeCompare(b.p.start || "9999") || a.p.name.localeCompare(b.p.name));
     let h = `<table class="ht"><thead><tr><th class="l">Project</th><th class="l">Crews and their offers</th><th class="l">Crew pay schedule</th><th>Scheduled</th><th>Paid</th><th>Left to pay</th><th>Next payment</th><th class="l">Health</th><th></th></tr></thead><tbody>`;
     if (!ps.length) h += `<tr><td colspan="9"><div class="empty-note">No projects match. Clear the search or the filter.</div></td></tr>`;
@@ -549,7 +616,7 @@ export async function crewPayPage(routeFn) {
         <td class="l" style="max-width:340px">${crewsCell(p)}</td><td class="l">${reviewedCell(p)}</td>
         <td>${m.sched ? money(m.sched) : '<span class="faint">—</span>'}</td><td>${m.paid ? money(m.paid) : '<span class="faint">—</span>'}</td>
         <td>${shutJ(e) ? '<span class="faint">closed out</span>' : m.sched ? `${money(m.left)}<small>${m.n} payment${m.n === 1 ? "" : "s"}${m.past ? `, <span class="neg">${m.past} past due</span>` : ""}</small>` : '<span class="faint">—</span>'}</td>
-        <td>${nextCell(m)}</td><td class="l">${J[e] ? pill(e) : '<span class="faint">—</span>'}</td><td class="acts">${editBtn(e)}</td></tr>`;
+        <td>${nextCell(m)}</td><td class="l">${J[e] ? pill(e) : '<span class="faint">—</span>'}</td><td class="acts">${editBtn(e)}${!p.finished && p.needs_crew ? ` <button class="pd-btn" type="button" data-edit="${esc(e)}" title="Open this job's crew step in Project Setup: on the estimate's crew, open the offer and pick &quot;Sent outside the app&quot; to record when it went out (and if it was accepted)">Offer sent outside the app</button>` : ""}</td></tr>`;
       if (op) h += `<tr class="x"><td colspan="9">${projDetail(p)}</td></tr>`;
     });
     $("#vProj").innerHTML = h + `</tbody></table>`;
@@ -575,20 +642,80 @@ export async function crewPayPage(routeFn) {
       };
     }).sort((a, b) => b.left - a.left || a.name.localeCompare(b.name));
   }
+  // 12/14 (owner): "start entering emails next to each crew boss and next to each
+  // crew lead". work_crews: a company row is the boss, a child row is a lead.
+  async function loadContacts() {
+    try { C = await api("/crew-payments/contacts"); } catch (err) { C = { error: err?.message || String(err), companies: [] }; }
+    if (st.v === "crews" && !root.querySelector("[data-dirty]")) renderCrews();
+  }
+  const coByName = (n) => (C?.companies || []).find((c) => c.name === n);
+  function ctCounts() {
+    const cos = (C?.companies || []).filter((c) => c.active);
+    const leads = cos.flatMap((c) => c.leads.filter((l) => l.active));
+    return { cos: cos.length, coE: cos.filter((c) => c.email).length, leads: leads.length, leadE: leads.filter((l) => l.email).length };
+  }
+  function ctTable(cos) {
+    const row = (co, x, boss) => `<tr class="${boss ? "boss" : ""}" data-ct="${x.id}"><td class="role">${boss ? `${esc(co.name)}<span class="ctsm">crew boss</span>` : `<span class="ctsm" style="padding-left:14px">crew lead</span>`}</td>
+      <td><input class="input" name="${boss ? "boss_name" : "name"}" value="${esc((boss ? x.boss_name : x.name) || "")}" data-orig="${esc((boss ? x.boss_name : x.name) || "")}" placeholder="${boss ? "Boss's name" : "Lead's name"}" maxlength="120" aria-label="${boss ? `${esc(co.name)} boss name` : "Crew lead name"}"></td>
+      <td><input class="input" name="phone" type="tel" value="${esc(x.phone || "")}" data-orig="${esc(x.phone || "")}" placeholder="Phone" maxlength="64" aria-label="Phone"></td>
+      <td><input class="input" name="email" type="email" value="${esc(x.email || "")}" data-orig="${esc(x.email || "")}" placeholder="Email" maxlength="255" aria-label="Email"></td>
+      <td class="sv"><button class="pd-btn" type="button" data-ct-save="${x.id}" disabled>Save</button></td></tr>`;
+    return `<div class="ox"><table class="ctt"><thead><tr><th>Who</th><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${cos.map((co) => row(co, co, true) + co.leads.filter((l) => l.active).map((l) => row(co, l, false)).join("")).join("")}</tbody></table></div>`;
+  }
+  function ctBar() {
+    if (!C) return `<div class="ctbar">Loading crew contacts…</div>`;
+    if (C.error) return `<div class="ctbar"><span class="neg">Couldn't load crew contacts: ${esc(C.error)}</span></div>`;
+    const k = ctCounts();
+    return `<div class="ctbar" id="ctBar"><b class="big">Crew contacts</b><span>Crew bosses with an email: <b>${k.coE} of ${k.cos}</b></span><span>Crew leads with an email: <b>${k.leadE} of ${k.leads}</b></span><span class="faint">Kept for crew logins later. Nothing is sent to these emails.</span>
+      <span class="r"><button class="pd-btn" type="button" data-ct-all aria-expanded="${st.ctAll}">${st.ctAll ? "Hide the contact list" : "Edit every crew's contacts"}</button></span></div>${st.ctAll ? `<div style="padding:8px 14px 12px">${ctTable(C.companies.filter((c) => c.active))}</div>` : ""}`;
+  }
+  function ctLine(name) {
+    const co = coByName(name);
+    if (!C || !co) return "";
+    const bits = [co.boss_name ? esc(co.boss_name) : "boss name not set", co.email ? esc(co.email) : '<span style="color:var(--look)">no email</span>', co.phone ? esc(co.phone) : "no phone"];
+    const le = co.leads.filter((l) => l.active), lw = le.filter((l) => l.email).length;
+    return `<small>Boss: ${bits.join(" · ")}${le.length ? ` · leads with an email ${lw} of ${le.length}` : ""}</small>`;
+  }
+  async function saveContact(tr) {
+    const id = Number(tr.dataset.ct), body = {};
+    let bad = null;
+    tr.querySelectorAll("input[name]").forEach((i) => {
+      const v = i.value.trim();
+      if (v !== (i.dataset.orig || "")) body[i.name] = v || null;
+      if (i.name === "email" && v && !EMAIL_RE.test(v)) bad = v;
+    });
+    if (bad) { toast(`"${bad}" isn't an email address`); return; }
+    if (!Object.keys(body).length) return;
+    const btn = tr.querySelector("[data-ct-save]"); btn.disabled = true; btn.textContent = "Saving…";
+    try {
+      await api(`/crew-payments/contacts/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+      // keep the loaded list current (every copy of this row: the full list and the crew's own)
+      (C.companies || []).forEach((co) => { [co, ...co.leads].forEach((x) => { if (x.id === id) Object.entries(body).forEach(([k, v]) => { x[k] = v; }); }); });
+      root.querySelectorAll(`tr[data-ct="${id}"]`).forEach((r) => {
+        r.querySelectorAll("input[name]").forEach((i) => { if (i.name in body) { i.value = body[i.name] || ""; i.dataset.orig = i.value; } i.classList.remove("bad"); });
+        delete r.dataset.dirty; const b = r.querySelector("[data-ct-save]"); b.disabled = true; b.textContent = "Saved";
+      });
+      const bar = $("#ctBar"); if (bar) { const k = ctCounts(); bar.querySelectorAll("span b")[0].textContent = `${k.coE} of ${k.cos}`; bar.querySelectorAll("span b")[1].textContent = `${k.leadE} of ${k.leads}`; }
+      toast("Contact saved");
+    } catch (err) { btn.disabled = false; btn.textContent = "Save"; toast(`Couldn't save: ${err?.message || err}`); }
+  }
   function renderCrews() {
     const rows = crewRows();
     $("#cpCrewsN").textContent = ` ${rows.length}`;
-    let h = `<table class="ht"><thead><tr><th class="l">Crew company</th><th>Jobs</th><th class="l">Offers</th><th>Scheduled</th><th>Paid</th><th>Left to pay</th><th>Payments left</th><th>Next payment</th></tr></thead><tbody>`;
+    if (!C) loadContacts();
+    let h = ctBar() + `<table class="ht"><thead><tr><th class="l">Crew company</th><th>Jobs</th><th class="l">Offers</th><th>Scheduled</th><th>Paid</th><th>Left to pay</th><th>Payments left</th><th>Next payment</th></tr></thead><tbody>`;
     if (!rows.length) h += `<tr><td colspan="8"><div class="empty-note">No crews match.</div></td></tr>`;
     rows.forEach((r) => {
       const op = st.open.has("c:" + r.name);
       const n = (s) => r.offs.filter((o) => o.status === s).length;
       const oc = [n("crew_accepted") && `<span class="hc o-appr">${n("crew_accepted")} need approval</span>`, n("sent") && `<span class="hc o-sent">${n("sent")} waiting</span>`, n("accepted") && `<span class="hc o-acc">${n("accepted")} accepted</span>`].filter(Boolean).join("") || '<span class="faint">none on these jobs</span>';
-      h += `<tr class="r"><td class="l"><button class="tw2" type="button" data-xcrew="${esc(r.name)}" aria-expanded="${op}" aria-label="Show this crew's jobs and pay schedule">${op ? "▾" : "▸"}</button><button type="button" class="lnk nm" style="font-size:13.5px;color:var(--ink)" data-xcrew="${esc(r.name)}">${esc(r.name)}</button>${r.name === "No crew set" ? '<small>pay lines with no crew company: set it in Setup</small>' : ""}</td>
+      h += `<tr class="r"><td class="l"><button class="tw2" type="button" data-xcrew="${esc(r.name)}" aria-expanded="${op}" aria-label="Show this crew's jobs and pay schedule">${op ? "▾" : "▸"}</button><button type="button" class="lnk nm" style="font-size:13.5px;color:var(--ink)" data-xcrew="${esc(r.name)}">${esc(r.name)}</button>${r.name === "No crew set" ? '<small>pay lines with no crew company: set it in Setup</small>' : ctLine(r.name)}</td>
         <td>${r.jobs.length}<small>${r.running} running</small></td><td class="l">${oc}</td><td>${money(r.sched)}</td><td>${money(r.paid)}</td><td>${money(r.left)}</td>
         <td>${r.n}${r.past ? `<small class="neg">${r.past} past due</small>` : ""}</td><td>${r.nextK != null ? `${d8(friOf(r.nextK))}<small>${money(r.nextAmt)}</small>` : '<span class="faint">—</span>'}</td></tr>`;
       if (!op) return;
-      let x = `<div class="xh" style="margin-top:0">Jobs</div><div class="ox"><table class="xt"><thead><tr><th>Job</th><th>Offer</th><th class="n">Scheduled</th><th class="n">Paid</th><th class="n">Left to pay</th><th class="n">Payments left</th><th>Next payment</th><th></th></tr></thead><tbody>`;
+      const co = coByName(r.name);
+      let x = co ? `<div class="xh" style="margin-top:0">Contacts</div>${ctTable([co])}` : "";
+      x += `<div class="xh"${co ? "" : ' style="margin-top:0"'}>Jobs</div><div class="ox"><table class="xt"><thead><tr><th>Job</th><th>Offer</th><th class="n">Scheduled</th><th class="n">Paid</th><th class="n">Left to pay</th><th class="n">Payments left</th><th>Next payment</th><th></th></tr></thead><tbody>`;
       r.jobs.map((e) => ({ e, m: moneyOf(e, r.name), c: (P[e]?.crews || []).find((c) => c.name === r.name) })).sort((a, b) => b.m.left - a.m.left).forEach(({ e, m, c }) => {
         x += `<tr><td><button type="button" class="lnk" data-job="${esc(e)}" data-jc="${esc(r.name)}"${J[e] ? "" : " disabled"}>${esc(short(e))}</button><small class="faint" style="display:block">${esc(pmOf(e) || "no PM")} · ${stateWord(P[e] || { finished: true })}</small></td>
           <td>${c ? crewChip(c, P[e], true) : '<span class="faint">—</span>'}</td><td class="n">${money(m.sched)}</td><td class="n">${money(m.paid)}</td><td class="n">${shutJ(e) ? "closed out" : money(m.left)}</td><td class="n">${m.n}${m.past ? ` <span class="neg">(${m.past} past due)</span>` : ""}</td><td>${m.nextK != null ? `${d8(friOf(m.nextK))} · ${money(m.nextAmt)}` : "—"}</td><td class="acts" style="text-align:right">${editBtn(e)}</td></tr>`;
@@ -618,15 +745,16 @@ export async function crewPayPage(routeFn) {
   }
   function renderOffers() {
     const base = H.offers.filter((o) => pmOk(o.e) && (!st.crew || o.crew === st.crew) && (!st.q || `${nameOf(o.e)} ${o.crew || ""} ${pmOf(o.e)}`.toLowerCase().includes(st.q)));
+    const tabsH = `<div class="ofc" role="group" aria-label="Offer status">${OFFER_TABS.map(([k, l]) => `<button class="sc" type="button" data-of="${k}" aria-pressed="${st.offF === k}"><b>${k ? base.filter((o) => o.status === k).length : base.length}</b>${l}</button>`).join("")}</div>`;
     const list = base.filter((o) => !st.offF || o.status === st.offF).sort((a, b) => (a.status === "crew_accepted" ? 0 : a.status === "sent" ? 1 : 2) - (b.status === "crew_accepted" ? 0 : b.status === "sent" ? 1 : 2) || String(b.sent_at).localeCompare(String(a.sent_at)));
-    let h = `<div class="ofc" role="group" aria-label="Offer status">${OFFER_TABS.map(([k, l]) => `<button class="sc" type="button" data-of="${k}" aria-pressed="${st.offF === k}"><b>${k ? base.filter((o) => o.status === k).length : base.length}</b>${l}</button>`).join("")}</div>
+    let h = tabsH + `
       <div class="ofn">Every crew offer on the open projects, newest first (offers waiting on top). Sent, accepted and approved come from the offer itself; who withdrew one comes from the app's change log. Click a row to open the job's crew step in Project Setup.</div>`;
     h += `<table class="ht"><thead><tr><th class="l">Sent</th><th class="l">Job</th><th class="l">Crew company</th><th class="l">Estimate</th><th>Offer</th><th class="l">Status</th><th class="l">Answer</th><th>Waiting</th></tr></thead><tbody>`;
     if (!list.length) h += `<tr><td colspan="8"><div class="empty-note">No crew offers${st.offF ? " with this status" : ""} on these projects.</div></td></tr>`;
     list.forEach((o) => {
       h += `<tr class="r" style="cursor:pointer" data-edit="${esc(o.e)}" title="Open this job's crew step in Project Setup"><td class="l">${d8s(o.sent_at)}<small>${o.sent_by ? `by ${esc(o.sent_by)}` : ""}${o.outside ? " · recorded, sent outside the app" : ""}${o.emailed_to ? ` · emailed ${esc(o.emailed_to)}` : ""}</small></td>
         <td class="l"><span class="nm">${esc(short(o.e))}</span><small>${esc(pmOf(o.e) || "no PM")}</small></td><td class="l">${esc(o.crew || "—")}</td><td class="l">${o.est ? `#${esc(o.est)}` : '<span class="faint">whole job</span>'}${o.revises ? '<small>revised offer</small>' : ""}</td>
-        <td>${offerAmt(o)}</td><td class="l">${offerChip(o)}</td><td class="l" style="max-width:360px">${offerAnswer(o)}</td>
+        <td>${offerAmt(o)}</td><td class="l">${offerChip(o)}${o.outside ? '<span class="hc-tag" style="color:#475569">Outside the app</span>' : ""}</td><td class="l" style="max-width:360px">${offerAnswer(o)}</td>
         <td>${o.waiting_days != null ? `<b${o.waiting_days > 7 ? ' class="neg"' : ""}>${o.waiting_days} day${o.waiting_days === 1 ? "" : "s"}</b>` : '<span class="faint">—</span>'}</td></tr>`;
     });
     $("#vOffers").innerHTML = h + `</tbody></table>`;
@@ -957,6 +1085,10 @@ export async function crewPayPage(routeFn) {
   const lists = (ev) => {
     const t = ev.target;
     const pf = t.closest("[data-proof]"); if (pf) { openDocViewer({ id: Number(pf.dataset.proof), filename: pf.dataset.fn }); return; }
+    // 12/14: crew contacts
+    if (t.closest("[data-ct-all]")) { st.ctAll = !st.ctAll; renderCrews(); return; }
+    const cs = t.closest("[data-ct-save]"); if (cs) { saveContact(cs.closest("tr")); return; }
+    if (t.closest("tr[data-ct]")) return;
     const ed = t.closest("[data-edit]"); if (ed) { edit(ed.dataset.edit); return; }
     const xp = t.closest("[data-xpand]"); if (xp) { const k = "p:" + xp.dataset.xpand; st.open.has(k) ? st.open.delete(k) : st.open.add(k); renderView(); return; }
     const xc = t.closest("[data-xcrew]"); if (xc) { const k = "c:" + xc.dataset.xcrew; st.open.has(k) ? st.open.delete(k) : st.open.add(k); renderView(); return; }
@@ -965,6 +1097,15 @@ export async function crewPayPage(routeFn) {
     const jb = t.closest("[data-job]"); if (jb && J[jb.dataset.job]) openJob(jb.dataset.job, jb.dataset.jc || null, jb.dataset.k ? +jb.dataset.k : null);
   };
   ["#vProj", "#vCrews", "#vOffers", "#vChecks"].forEach((s) => on($(s), "click", lists));
+  on($("#vCrews"), "input", (ev) => {
+    const tr = ev.target.closest("tr[data-ct]"); if (!tr) return;
+    const ins = [...tr.querySelectorAll("input[name]")];
+    const dirty = ins.some((i) => i.value.trim() !== (i.dataset.orig || ""));
+    if (dirty) tr.dataset.dirty = "1"; else delete tr.dataset.dirty;
+    const b = tr.querySelector("[data-ct-save]"); b.disabled = !dirty; b.textContent = "Save";
+    if (ev.target.name === "email") ev.target.classList.toggle("bad", !!ev.target.value.trim() && !EMAIL_RE.test(ev.target.value.trim()));
+  });
+  on($("#vCrews"), "keydown", (ev) => { if (ev.key === "Enter") { const tr = ev.target.closest("tr[data-ct]"); if (tr && tr.dataset.dirty) { ev.preventDefault(); saveContact(tr); } } });
   on(pane, "click", (ev) => {
     const t = ev.target;
     if (t.closest("#cpX")) return closeJob();
@@ -984,7 +1125,7 @@ export async function crewPayPage(routeFn) {
   on(document, "keydown", (ev) => { if (ev.key === "Escape" && pane.classList.contains("open") && !document.querySelector(".dv-backdrop, .pd-backdrop")) closeJob(); });
   on(window, "resize", fit);
   // back on this tab (after editing in Setup in another one): show the current figures
-  on(document, "visibilitychange", () => { if (document.visibilityState === "visible" && root.isConnected && !st.deciding && !document.querySelector(".pd-backdrop")) refresh().catch(() => {}); });
+  on(document, "visibilitychange", () => { if (document.visibilityState === "visible" && root.isConnected && !st.deciding && !root.querySelector("[data-dirty]") && !document.querySelector(".pd-backdrop")) refresh().catch(() => {}); });
   fit();
   render();
   const want = hp.get("job");

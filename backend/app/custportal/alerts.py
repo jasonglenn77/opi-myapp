@@ -78,25 +78,36 @@ def _md(d):
 
 
 # ---------------------------------------------------------------- automatic updates
-def sync_auto(projs, inv, waiting, photos, today):
+def sync_auto(projs, inv, waiting, photos, today, dry=False):
     """Make the automatic updates for one customer's projects (idempotent).
-    projs/inv/waiting/photos are what the dashboard just built."""
-    made = 0
+    projs/inv/waiting/photos are what the dashboard just built.
+    dry=True (12/14, staff preview): store nothing; return the updates that would
+    be made now (the ones not stored yet), so the preview shows what the customer
+    will see."""
+    made, would = 0, []
     try:
-        with engine.begin() as conn:
+        with (engine.connect() if dry else engine.begin()) as conn:
             ids = list(projs) or ["-"]
             conn.info["cpn_have"] = {r[0] for r in conn.execute(X("""
                 SELECT dedupe_key FROM customer_portal_notices WHERE project_qbo_id IN :i AND kind IN :k
                   AND dedupe_key IS NOT NULL""", "i", "k"), {"i": ids, "k": list(AUTO)}).all()}
+
+            def add(**v):
+                if not dry:
+                    return bool(_ins(conn, **v))
+                if v["dedupe_key"] not in conn.info["cpn_have"]:
+                    conn.info["cpn_have"].add(v["dedupe_key"])
+                    would.append(v)
+                return False
             for w in waiting:
                 p = projs.get(w["project"])
                 if not p:
                     continue
-                made += bool(_ins(conn, project_qbo_id=w["project"], kind="change_order",
-                                  title=f"Change order to review: {w['title']}",
-                                  body=f"{_m(w['amount'])}. Review it and approve or decline.",
-                                  link=f"#/client/project/{w['project']}?co=1", source_type="change_order",
-                                  source_id=str(w["id"]), dedupe_key=f"co:{w['id']}"))
+                made += add(project_qbo_id=w["project"], kind="change_order",
+                            title=f"Change order to review: {w['title']}",
+                            body=f"{_m(w['amount'])}. Review it and approve or decline.",
+                            link=f"#/client/project/{w['project']}?co=1", source_type="change_order",
+                            source_id=str(w["id"]), dedupe_key=f"co:{w['id']}")
             for i in inv:
                 bal = float(i["balance_amt"] or 0)
                 due = i["due_date"]
@@ -107,16 +118,16 @@ def sync_auto(projs, inv, waiting, photos, today):
                     continue
                 link = f"#/client/project/{i['customer_qbo_id']}?inv={i['qbo_id']}"
                 if due < today:
-                    made += bool(_ins(conn, project_qbo_id=str(i["customer_qbo_id"]), kind="invoice_overdue",
-                                      title=f"Invoice #{i['doc_number']} is past due",
-                                      body=f"{_m(bal)} was due {_md(due)}.", link=link, source_type="invoice",
-                                      source_id=str(i["qbo_id"]), dedupe_key=f"inv_late:{i['qbo_id']}",
-                                      event_at=datetime.combine(due + timedelta(days=1), datetime.min.time())))
+                    made += add(project_qbo_id=str(i["customer_qbo_id"]), kind="invoice_overdue",
+                                title=f"Invoice #{i['doc_number']} is past due",
+                                body=f"{_m(bal)} was due {_md(due)}.", link=link, source_type="invoice",
+                                source_id=str(i["qbo_id"]), dedupe_key=f"inv_late:{i['qbo_id']}",
+                                event_at=datetime.combine(due + timedelta(days=1), datetime.min.time()))
                 elif (due - today).days <= DUE_SOON_DAYS:
-                    made += bool(_ins(conn, project_qbo_id=str(i["customer_qbo_id"]), kind="invoice_due",
-                                      title=f"Invoice #{i['doc_number']} is due {_md(due)}",
-                                      body=f"{_m(bal)} open.", link=link, source_type="invoice",
-                                      source_id=str(i["qbo_id"]), dedupe_key=f"inv_due:{i['qbo_id']}"))
+                    made += add(project_qbo_id=str(i["customer_qbo_id"]), kind="invoice_due",
+                                title=f"Invoice #{i['doc_number']} is due {_md(due)}",
+                                body=f"{_m(bal)} open.", link=link, source_type="invoice",
+                                source_id=str(i["qbo_id"]), dedupe_key=f"inv_due:{i['qbo_id']}")
             by_day = {}
             for ph in photos:
                 if not ph["date"] or (today - datetime.fromisoformat(ph["date"]).date()).days > PHOTO_DAYS:
@@ -126,16 +137,50 @@ def sync_auto(projs, inv, waiting, photos, today):
             for (pid, d), n in by_day.items():
                 if pid not in projs:
                     continue
-                made += bool(_ins(conn, project_qbo_id=pid, kind="photos",
-                                  title=f"{n} new photo{'s' if n != 1 else ''} from the site",
-                                  body=None, link=f"#/client/project/{pid}?photos=all",
-                                  source_type="photos", source_id=f"{pid}:{d}", dedupe_key=f"photos:{pid}:{d}",
-                                  event_at=datetime.fromisoformat(d)))
+                made += add(project_qbo_id=pid, kind="photos",
+                            title=f"{n} new photo{'s' if n != 1 else ''} from the site",
+                            body=None, link=f"#/client/project/{pid}?photos=all",
+                            source_type="photos", source_id=f"{pid}:{d}", dedupe_key=f"photos:{pid}:{d}",
+                            event_at=datetime.fromisoformat(d))
     except Exception:
-        return 0
+        return [] if dry else 0
+    if dry:
+        return would
     if made:
         deliver_emails_later()
     return made
+
+
+# 12/14: a staff preview's would-be automatic updates (per customer) for its Updates list.
+# Nothing is stored for a preview; these show until the customer's own visit makes them.
+_preview_auto = {}
+
+
+def remember_preview(cq, items):
+    _preview_auto[str(cq)] = (datetime.utcnow(), items or [])
+
+
+def _preview_items(conn, c, project=None):
+    """The preview's would-be automatic updates not stored since, shaped like _list's rows."""
+    at, items = _preview_auto.get(str(c["customer_qbo_id"]), (None, []))
+    if not items or at < datetime.utcnow() - timedelta(hours=2):
+        return []
+    items = [v for v in items if project is None or v["project_qbo_id"] == project]
+    if not items:
+        return []
+    have = {r[0] for r in conn.execute(X("SELECT dedupe_key FROM customer_portal_notices WHERE dedupe_key IN :k", "k"),
+                                       {"k": [v["dedupe_key"] for v in items]}).all()}
+    names = dict(conn.execute(X("SELECT qbo_id, display_name FROM qbo_customers WHERE qbo_id IN :i", "i"),
+                              {"i": list({v["project_qbo_id"] for v in items})}).all())
+    out = []
+    for n, v in enumerate(items):
+        if v["dedupe_key"] in have:
+            continue
+        ev = v.get("event_at") or at
+        out.append({"id": -(n + 1), "project": v["project_qbo_id"], "project_name": names.get(v["project_qbo_id"]),
+                    "kind": v["kind"], "title": v["title"], "body": v.get("body"), "link": v.get("link"),
+                    "at": ev.isoformat(timespec="minutes"), "unread": False})
+    return out
 
 
 # ---------------------------------------------------------------- reading them
@@ -206,9 +251,11 @@ def project_issues(conn, c, qbo_id):
 def notices(c=Depends(customer)):
     with engine.connect() as conn:
         L = _list(conn, c)
+        if c.get("preview"):          # 12/14: plus the automatic ones the customer's next visit makes
+            L = sorted(L + _preview_items(conn, c), key=lambda x: x["at"], reverse=True)
         ea = conn.execute(text("SELECT email_alerts FROM customer_portal_access WHERE id = :i"), {"i": c.get("id") or 0}).scalar()
     return {"items": L, "unread": sum(1 for x in L if x["unread"]), "email_alerts": bool(ea),
-            "email": c.get("email"), "preview": bool(c.get("preview"))}
+            "email": c.get("email"), "preview": bool(c.get("preview")), "login": bool(c.get("id"))}
 
 
 class ReadIn(BaseModel):

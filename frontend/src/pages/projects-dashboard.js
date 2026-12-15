@@ -28,6 +28,26 @@ import { mountPmJobTabs, mountMyWork } from "./pm.js";
 import { costCardHtml } from "../utils/jt-view.js";
 import { mountReadyBox } from "../utils/closeout-ready.js";   // 12/14: the PM's "Ready for closeout"
 import { allBody, wireAll, loadAll, allData, allTabCount } from "./projects-portfolio.js";
+import { mountPmStartup } from "./pm-startup.js";   // 12/14: the PM's start-up steps, then the daily loop
+
+// 12/14: the PM's start-up steps on a dashboard row (backend pm/startup.py "su"):
+// "Start-up 5/8" (red when a step is late), "Ready", or "Running".
+const suTip = (su) => `${su.label}${su.late ? ` · late: ${su.late_why}` : ""}${su.next ? ` · next: ${su.next}` : ""}`;
+const suChip = (j, long = false) => {
+  const su = j.su;
+  if (!su) return "";
+  if (su.running && !long) return "";      // the timeline only flags jobs still in start-up
+  const k = su.ready || su.running ? "good" : su.late ? "bad" : "warn";
+  const t = long ? su.label + (su.late ? " · late" : "") : `${su.n}/${su.of}`;   // label: Start-up 5 of 8, Ready to start, Running
+  return `<span class="pdb-st pdb-${k} pdb-su" title="${esc(suTip(su))}">${esc(t)}</span>`;
+};
+// 12/14: full screen working mode (remembered; Esc or the button leaves it)
+const FULL_KEY = "opi_pm_full";
+const fullOn = () => { try { return localStorage.getItem(FULL_KEY) === "1"; } catch (_) { return false; } };
+const applyFull = (on) => document.documentElement.classList.toggle("pdb-fullscreen", !!on);
+const setFull = (on) => { try { localStorage.setItem(FULL_KEY, on ? "1" : "0"); } catch (_) { /* private mode */ } applyFull(on); const b = document.getElementById("pdbFull"); if (b) { b.setAttribute("aria-pressed", String(!!on)); b.innerHTML = fullLabel(on); } };
+const fullLabel = (on) => (on ? "⤡ Exit full screen" : "⤢ Full screen");
+const fullBtn = () => `<button type="button" class="pd-btn pdb-fullbtn" id="pdbFull" aria-pressed="${fullOn()}" title="Give this job the whole window (Esc leaves)">${fullLabel(fullOn())}</button>`;
 
 // 12/8: the Job cost card (job cost & margin tracking, /api/jobtrack/job): per
 // category spent so far vs the estimate, with the heads-up / over flags.
@@ -63,7 +83,7 @@ const ORDER = ["onsite", "soon", "later", "nodates"];
 const PMC = ["#0f766e", "#1d4ed8", "#7c3aed", "#be185d", "#b45309", "#0369a1", "#4d7c0f", "#9f1239"];
 const chip = (t, k) => `<span class="pdb-st pdb-${k}">${esc(t)}</span>`;
 
-let D = null, loadedAt = 0, loading = null;
+let D = null, loadedAt = 0, loading = null, again = null;
 let SD = null, sLoadedAt = 0, sLoading = null;
 let lastMode = null;
 let FL = [], FR = [], PAST = {};   // open flags / help requests on every job, the reasons list, resolved counts per job
@@ -90,7 +110,13 @@ function loadSetup(fresh = false) {
 
 async function load(fresh = false) {
   if (!fresh && D && Date.now() - loadedAt < 60000) return D;
-  if (loading) return loading;
+  // a fresh load asked for while one is running waits for it, then loads again
+  // (12/14: ticking start-up steps quickly left the header a step behind)
+  if (loading) {
+    if (!fresh) return loading;
+    if (!again) again = loading.then(() => { again = null; return load(true); });   // one follow-up, however many asked
+    return again;
+  }
   loading = api(`/pm/dashboard${fresh ? "?fresh=1" : ""}`).then((d) => {
     const today = pd(d.today), soon = new Date(+today + 30 * DAY);
     for (const j of d.jobs) {
@@ -226,7 +252,7 @@ function timeline() {
         return `<span class="bar${a < t0 ? " cl" : ""}${b > t1 ? " cr" : ""}" style="left:${l}%;width:${w}%;--hue:${c1};--hue2:${c2}" data-tip="${esc(tip)}">${w > 9 && !lab++ ? esc(m$(j.val)) : ""}<span class="bf"><i style="width:${pct(j.billed, j.val)}%"></i></span></span>`;
       }).join("");
       const pm = j.pms[0];
-      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${flagsOf(j.id).length ? `<span class="pdb-fl" title="${esc(flagsOf(j.id).map((f) => `${f.kind_label}: ${f.reason}`).join("; "))}">⚑</span>` : j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b>${flagsOf(j.id).length ? "" : pastMark(j.id)}<span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
+      h += `<div class="pdb-tr" tabindex="0" role="button" data-j="${esc(j.id)}"><div class="nm">${pm ? `<span class="pdb-ini" style="--pmc:${pmColor(pm)}" title="${esc(j.pms.join(", "))}">${esc(ini(pm))}</span>` : `<span class="pdb-ini" style="--pmc:#94a3b8" title="No PM yet">?</span>`}${flagsOf(j.id).length ? `<span class="pdb-fl" title="${esc(flagsOf(j.id).map((f) => `${f.kind_label}: ${f.reason}`).join("; "))}">⚑</span>` : j.alerts.length || j.od ? `<i class="dot" title="${j.alerts.length} alerts, ${j.od} steps overdue"></i>` : ""}<b title="${esc(j.name)}">${esc(sn(j.name))}</b>${flagsOf(j.id).length ? "" : pastMark(j.id)}${suChip(j)}<span class="v">${m$(j.val)}</span></div><div class="trk">${gl}${tod}${bars}</div></div>`;
     }
   }
   if (!dated.length) h += `<div class="pdb-empty">No dated jobs for this filter.</div>`;
@@ -247,6 +273,10 @@ function attItems() {
     if (j.next && ["overdue", "due_today"].includes(j.next.state) && j.next.who !== "office")
       it.push({ j, sev: j.next.state === "overdue" ? "warn" : "info", t: `${j.next.state === "overdue" ? "Overdue" : "Due today"}: ${j.next.label}`, w: 2, step: 1 });
     if (j.today && j.today.daily === "missing") it.push({ j, sev: "bad", t: "No Daily Update from the crew today", w: 4 });
+    if (j.su && j.su.late && !j.su.running) {
+      const soon = j.s && days(pd(D.today), pd(j.s)) <= 7;
+      it.push({ j, sev: soon ? "bad" : "warn", t: `Start-up late (${j.su.n} of ${j.su.of} done): ${j.su.late_why}`, w: soon ? 5 : 3 });
+    }
     if (j.today && j.today.to_review) it.push({ j, sev: j.today.flags ? "bad" : "warn", t: `${j.today.to_review} crew form${j.today.to_review === 1 ? "" : "s"} to review${j.today.flags ? ` (${j.today.flags} red flag${j.today.flags === 1 ? "" : "s"})` : ""}`, w: j.today.flags ? 4 : 2, tab: "forms" });
   }
   return it.sort((a, b) => b.w - a.w || b.j.att - a.j.att);
@@ -303,7 +333,7 @@ function refreshDash() {
   set("pdbKpis", kpis()); set("pdbTl", timeline()); set("pdbNod", undated());
   set("pdbAtt", attention()); set("pdbCharts", charts());
   const n = filtered().filter((j) => j.g !== "nodates").length, a = attItems().length;
-  set("pdbTlSub", `${n} dated job${n === 1 ? "" : "s"}, 3 weeks back to 4 months ahead. The white line in a bar is how much is billed.`);
+  set("pdbTlSub", `${n} dated job${n === 1 ? "" : "s"}, 3 weeks back to 4 months ahead. The white line in a bar is how much is billed. 3/8 beside a job: its PM's start-up steps done (red = one is late).`);
   set("pdbAttSub", a ? `${a} item${a === 1 ? "" : "s"}, worst first` : "");
 }
 
@@ -408,7 +438,7 @@ function railHtml(id) {
   for (const j of R) {
     if (j.g !== lg) { h += `<div class="pdb-rg">${G[j.g][0]}</div>`; lg = j.g; }
     const n = j.alerts.length + (j.next && j.next.state === "overdue" && j.next.who !== "office" ? 1 : 0);
-    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${flagsOf(j.id).length ? '<span class="pdb-fl">⚑</span> ' : ""}${esc(sn(j.name))}${flagsOf(j.id).length ? "" : pastMark(j.id)}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
+    h += `<a class="pdb-ri" href="#/pm/project/${encodeURIComponent(j.id)}" aria-current="${j.id === id}" style="--hue:${hue(j)[0]}"><i class="sw"></i><b>${flagsOf(j.id).length ? '<span class="pdb-fl">⚑</span> ' : ""}${esc(sn(j.name))}${flagsOf(j.id).length ? "" : pastMark(j.id)}</b>${n ? `<span class="bd">${n}</span>` : "<span></span>"}<small>${j.su && !j.su.running ? `${j.su.late ? "⚠ " : ""}Start-up ${j.su.n}/${j.su.of}${j.su.next ? ": " + esc(j.su.next) : ""}` : j.next ? esc(j.next.label) : "No open steps"}</small></a>`;
   }
   if (!R.length) h += `<div class="pdb-rg">No jobs in this filter</div>`;
   return h;
@@ -430,7 +460,7 @@ function headHtml(j, id) {
   if (!j) {
     return `<div class="card pdb-c pdb-jh" style="--hue:var(--pdb-nod)"><div><h2 id="pdbJobName">Project ${esc(id)}</h2>
       <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div></div>
-      <div class="pdb-nav"><button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button></div></div>`;
+      <div class="pdb-nav">${fullBtn()}<button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button></div></div>`;
   }
   const R = railJobs(), ix = R.findIndex((x) => x.id === id), pv = R[ix - 1], nx = ix >= 0 ? R[ix + 1] : null;
   const [c1, c2] = hue(j), s0 = pd(j.s), e0 = pd(j.fin || j.e), today = pd(D.today);
@@ -449,8 +479,9 @@ function headHtml(j, id) {
   return `<div class="card pdb-c pdb-jh" style="--hue:${c1}">
       <div class="min-w-0"><h2 id="pdbJobName">${esc(j.name)}</h2>
         <div class="meta">${esc(j.cust)} · PM ${esc(j.pms.join(", ") || "not set")} · ${s0 ? `${fd(s0)} – ${fd(e0)}${j.wd ? ` (${j.wd} work days)` : ""}` : "no dates yet"} · ${j.crews.length ? esc(j.crews.join(", ")) : "no crew yet"}</div>
-        <div class="pdb-chiprow">${stageChip}${setupChip(j)}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
+        <div class="pdb-chiprow">${stageChip}${suChip(j, true)}${setupChip(j)}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
       <div class="pdb-nav">
+        ${fullBtn()}
         <button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button>
         <a class="pd-btn${pv ? "" : " off"}" ${pv ? `href="#/pm/project/${encodeURIComponent(pv.id)}"` : 'aria-disabled="true"'} title="Previous job (Alt+↑)">‹ Prev</a>
         <a class="pd-btn${nx ? "" : " off"}" ${nx ? `href="#/pm/project/${encodeURIComponent(nx.id)}"` : 'aria-disabled="true"'} title="Next job (Alt+↓)">Next ›</a></div>
@@ -459,7 +490,7 @@ function headHtml(j, id) {
       ${meter("Crew-days", cd.u || 0, `of ${pl || "?"} planned${cd.q ? ` · ${cd.q} quoted` : ""}`, pct(cd.u, cd.q || pl), dcol, esc(cd.src || ""))}
       ${meter("Billed", m$(j.billed), `of ${m$(j.val)}`, pct(j.billed, j.val), "var(--pdb-brand)", `${m$(j.ar)} open with the customer`)}
       ${meter("Spend vs budget", m$(j.sp.k), `of ${m$(j.sp.b)}`, pct(j.sp.k, j.sp.b), spc, "QuickBooks costs on this job vs the estimate's budget")}
-      ${meter("Steps", j.done, `of ${j.total} done`, pct(j.done, j.total), "var(--pdb-soon)", `${j.od} overdue${j.dt ? ` · ${j.dt} due today` : ""}`)}
+      ${meter("Job steps", j.done, `of ${j.total} done`, pct(j.done, j.total), "var(--pdb-soon)", `${j.od} overdue${j.dt ? ` · ${j.dt} due today` : ""}`)}
     </div>
     ${jt ? `<div class="card pdb-c"><div class="pdb-hd" style="margin-bottom:0"><h2>Dates</h2><span class="pdb-sub">${j.ranges.length} range${j.ranges.length > 1 ? "s" : ""}; date changes go to the office for review</span></div>${jt}</div>` : ""}`;
 }
@@ -554,6 +585,7 @@ function workHtml(id) {
     <div class="pdb-ws">
       <div id="pdbHead" class="pdb-ws">${headHtml(j, id)}</div>
       <div id="pdbFlagBox">${flagBoxHtml(id)}</div>
+      <div id="pdbStartup" class="pdb-ws"></div>
       <div id="pdbReady"></div>
       <div class="pdb-wcols${j ? "" : " one"}"><div id="pdbTabs"></div><div class="pdb-side" id="pdbSide">${sideHtml(j)}</div></div>
     </div></div>`;
@@ -656,16 +688,36 @@ function wire(routeFn, mode, id) {
     if (sd) sd.innerHTML = sideHtml(j);
     if (hd) hd.innerHTML = headHtml(j, id);
   }).catch(() => {});
-  if (host) mountPmJobTabs(host, id, { onChange: changed, ...(openTab ? { tab: openTab } : {}) });
+  let su = null;
+  const tabsApi = host ? mountPmJobTabs(host, id, { onChange: () => { changed(); su?.reload(); }, ...(openTab ? { tab: openTab } : {}) }) : null;
   const drawFlags = () => {
     const b = document.getElementById("pdbFlagBox"); if (b) b.innerHTML = flagBoxHtml(id);
     const r = document.getElementById("pdbRail"); if (r) r.innerHTML = railHtml(id);
   };
   const reFlags = () => Promise.all([loadFlags(), loadHist(id)]).then(drawFlags);
   reFlags();
+  // 12/14: the start-up steps (pages/pm-startup.js); their buttons open this job's tabs
+  // a tick shows on the header and the rail at once (the dashboard reload follows)
+  const suChanged = (sum) => {
+    const j = D.jobs.find((x) => x.id === id);
+    if (j && sum) {
+      j.su = { ...(j.su || {}), ...sum };
+      const head = document.getElementById("pdbHead"), rail = document.getElementById("pdbRail");
+      if (head) head.innerHTML = headHtml(j, id);
+      if (rail) rail.innerHTML = railHtml(id);
+    }
+    changed();
+  };
+  su = mountPmStartup(document.getElementById("pdbStartup"), id, {
+    switchTab: tabsApi?.switchTab, onChange: suChanged, onFlag: () => openFlagModal(id, () => { reFlags(); su?.reload(); }),
+  });
+  // 12/14: full screen (remembered across jobs and visits; left when the page goes)
+  applyFull(fullOn());
+  pageAc.signal.addEventListener("abort", () => { if (!location.hash.startsWith("#/pm/project/")) applyFull(false); });
   mountReadyBox(document.getElementById("pdbReady"), id);   // 12/14: Ready for closeout (utils/closeout-ready.js)
   root.addEventListener("click", async (e) => {
-    if (e.target.closest("[data-flagnew]")) { openFlagModal(id, reFlags); return; }
+    if (e.target.closest("#pdbFull")) { setFull(!fullOn()); return; }
+    if (e.target.closest("[data-flagnew]")) { openFlagModal(id, () => { reFlags(); su?.reload(); }); return; }
     const rb = e.target.closest("[data-resolve]");
     if (!rb) return;
     const fid = rb.dataset.resolve, note = root.querySelector(`[data-resnote="${fid}"]`)?.value.trim() || "";
@@ -680,7 +732,10 @@ function wire(routeFn, mode, id) {
   }
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input,textarea,select,[contenteditable=true]")) return;
-    if (e.key === "Escape" && ![...document.querySelectorAll("[aria-modal=true], .fixed.inset-0")].some((m) => m.offsetParent || m.getClientRects().length)) { location.hash = "#/pm"; return; }
+    if (e.key === "Escape" && ![...document.querySelectorAll("[aria-modal=true], .fixed.inset-0")].some((m) => m.offsetParent || m.getClientRects().length)) {
+      if (fullOn()) { setFull(false); return; }      // Esc leaves full screen first, then the job
+      location.hash = "#/pm"; return;
+    }
     if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       const R = railJobs(), i = R.findIndex((x) => x.id === id), n = R[i + (e.key === "ArrowDown" ? 1 : -1)];
       if (n) { e.preventDefault(); location.hash = `#/pm/project/${encodeURIComponent(n.id)}`; }

@@ -5,8 +5,9 @@ Crews hub (2026-12-14, owner): one page for everything about crews on projects.
                                       per project crew status, the offer log,
                                       and the rules behind every count
 
-Read-only. Every edit is made in Project Setup (the page opens Setup's own job
-page in an overlay), so nothing here writes.
+Read-only. Every crew / offer / schedule edit is made in Project Setup (the page
+opens Setup's own job page in an overlay). The page itself writes only crew boss /
+crew lead contacts (routes.py, 12/14 owner).
 
 Which projects ("open projects")
   running or not started        the job-cost state (jobcost.service), the same
@@ -29,6 +30,14 @@ read with re-reviews set aside, so a reopened step shows as reopened, not undone
   offer accepted      every one of those has an accepted offer
   schedule reviewed   "Crew payment schedule reviewed" is marked in Setup and
                       no change has reopened it
+Offers are counted per estimate x crew company (12/14: "2 of 3 estimates"). An
+offer recorded in Setup as "sent outside the app" is a real offer and counts like
+any other; it's tagged "Outside the app" (see `outside` in the offer log).
+Paid in full (12/14 owner): QuickBooks has paid each crew at least its scheduled
+crew pay (within $250 or 1%) and every accepted estimate with contract
+labor has crew pay lines, or else the labor paid covers the accepted estimates'
+contract labor. Shown so the office can confirm those schedules in Setup instead
+of chasing offers; nothing is marked reviewed here.
 Money (per crew and job) is the review's pay lines matched to QuickBooks bills;
 the page adds them up (frontend/src/pages/crew-pay.js, moneyOf).
 """
@@ -117,7 +126,9 @@ def build(fresh=False):
                    o.approved_at, o.replaced_at, o.replaces_offer_id, o.conditional_plan_id, o.emailed_to,
                    o.proof_document_id, pd.original_filename AS proof_name, o.created_at, o.updated_at,
                    cu.email AS sent_by, ru.email AS answered_by, au.email AS approved_by, xu.email AS replaced_by,
-                   t.doc_number AS est_doc
+                   t.doc_number AS est_doc,
+                   (o.lines_json IS NOT NULL AND o.script_html IS NULL) AS crew_step_outside,
+                   (o.script_text LIKE 'Sent outside the app%%') AS outside_txt
             FROM work_offers o
             LEFT JOIN users cu ON cu.id = o.created_by_user_id
             LEFT JOIN users ru ON ru.id = o.responded_by_user_id
@@ -187,7 +198,9 @@ def build(fresh=False):
             "days": float(o["est_days"]) if o["est_days"] is not None else None,
             "status": st, "word": STATUS_WORD.get(st, st),
             "sent_at": _s(sent_at), "sent_by": actor(o["sent_by"] or (sent_ev or {}).get("actor_email")),
-            "outside": bool(sent_ev and sent_ev["action"] != "crew_offer.sent"),
+            # recorded as sent outside the app: the older Setup form (its own audit action),
+            # or Setup's crew step (a per-crew offer saved with no offer text from the app)
+            "outside": bool((sent_ev and sent_ev["action"] != "crew_offer.sent") or o["crew_step_outside"] or o["outside_txt"]),
             "emailed_to": o["emailed_to"],
             "answered_at": _s(o["responded_at"]) if o["status"] != "sent" else None,
             "answered_by": actor(o["answered_by"]), "via": VIA.get(o["accepted_via"] or "", o["accepted_via"]),
@@ -196,6 +209,8 @@ def build(fresh=False):
             "revises": o["replaces_offer_id"], "conditional": o["conditional_plan_id"] is not None,
             "waiting_days": waiting,
         })
+
+    cid_by_name = {v["company"]: v["company_id"] for v in idx.values() if v.get("company")}
 
     # ---- per project ----
     pairs_by_e = defaultdict(list)
@@ -220,6 +235,18 @@ def build(fresh=False):
         mine = [o for o in offs if o["crew"] == crew and (o["whole_job"] or str(o["est"] or "") == est)]
         return next((o for o in reversed(mine) if o["status"] in OPEN_OFFER), None) or (mine[-1] if mine else None)
 
+    SENTISH = ("sent", "crew_accepted", "accepted")
+
+    def standing(offs, est, crew):
+        """Where one estimate x crew stands: {"status", "outside": recorded as sent outside the app}."""
+        o = offer_for(offs, est, crew)
+        return {"status": o["status"] if o else None, "outside": bool(o and o["outside"])}
+
+    def tol(v):
+        # paid in full: short by no more than $250 or 1% (the review's 5% is for one payment;
+        # on a $1.4M job 5% would hide $70K still owed)
+        return max(250.0, 0.01 * abs(v or 0))
+
     projects = {}
     for e in open_e:
         row, raw, ec = srows.get(e, (None, {}, []))
@@ -236,6 +263,7 @@ def build(fresh=False):
         est_crews = {r["crew"] for r in ec if r.get("crew") and r.get("crew_id")}
         need_offer = sorted(est_crews | sched_crews.get(e, set()))
         offs = log_by_e.get(e, [])
+        pr_by_crew = {p["crew"]: p for p in pairs_by_e.get(e, [])}
         crews = []
         for cname in sorted(set(need_offer) | range_crews.get(e, set()) | {o["crew"] for o in offs if o["crew"]}
                             | {p["crew"] for p in pairs_by_e.get(e, []) if p["has_sched"] and p["crew"] != "No crew set"}):
@@ -246,21 +274,52 @@ def build(fresh=False):
                   else "accepted" if any(o["status"] == "accepted" for o in mine)
                   else (mine[-1]["status"] if mine else "none"))
             pick = next((o for o in reversed(mine) if o["status"] == st), None)
+            sent_at = pick["sent_at"] if pick else None
+            answered_at = (pick or {}).get("approved_at") or (pick or {}).get("answered_at") if pick else None
+            pr = pr_by_crew.get(cname) or {}
+            sched, paid = float(pr.get("schedule") or 0), float(pr.get("paid") or 0)
             crews.append({
-                "name": cname, "on_estimate": cname in est_crews, "on_dates": cname in range_crews.get(e, set()),
+                "name": cname, "crew_id": cid_by_name.get(cname), "on_estimate": cname in est_crews, "on_dates": cname in range_crews.get(e, set()),
                 "on_pay": cname in sched_crews.get(e, set()), "needs_offer": cname in need_offer,
-                "offer": st, "offer_id": pick["id"] if pick else None, "sent_at": pick["sent_at"] if pick else None,
-                "answered_at": (pick or {}).get("approved_at") or (pick or {}).get("answered_at") if pick else None,
+                "offer": st, "offer_id": pick["id"] if pick else None, "sent_at": sent_at,
+                "answered_at": answered_at,
                 "waiting_days": pick["waiting_days"] if pick else None, "offers": len(mine), "live": len(live),
+                "outside": bool(pick and pick["outside"]),
+                "sched": round(sched, 2), "paid": round(paid, 2),
+                "paid_full": sched > 0.005 and paid >= sched - tol(sched),
             })
-        stand = {pr: offer_for(offs, *pr) for pr in owed.get(e, set())}
+        stand = {pr: standing(offs, *pr) for pr in owed.get(e, set())}
         for c in crews:
-            c["not_offered"] = sorted(est for (est, cr), o in stand.items()
-                                      if cr == c["name"] and (not o or o["status"] not in ("sent", "crew_accepted", "accepted")))
-            c["not_accepted"] = sorted(est for (est, cr), o in stand.items() if cr == c["name"] and (not o or o["status"] != "accepted"))
+            c["not_offered"] = sorted(est for (est, cr), s in stand.items() if cr == c["name"] and s["status"] not in SENTISH)
+            c["not_accepted"] = sorted(est for (est, cr), s in stand.items() if cr == c["name"] and s["status"] != "accepted")
+            c["owed"] = sorted(est for (est, cr) in stand if cr == c["name"])
+            c["via_outside"] = sorted(est for (est, cr), s in stand.items() if cr == c["name"] and s["outside"])
         # no crew pay lines yet: nothing can be offered, so not done; every line paid: nothing left to offer
-        sent_all = assigned and e in has_lines and all(o and o["status"] in ("sent", "crew_accepted", "accepted") for o in stand.values())
-        acc_all = assigned and e in has_lines and all(o and o["status"] == "accepted" for o in stand.values())
+        sent_all = assigned and e in has_lines and all(s["status"] in SENTISH for s in stand.values())
+        acc_all = assigned and e in has_lines and all(s["status"] == "accepted" for s in stand.values())
+        # 12/14 (owner): paid in full = QuickBooks paid each crew its scheduled crew pay, and the
+        # schedules cover every accepted estimate with contract labor (else the labor paid covers it)
+        pp = [p for p in pairs_by_e.get(e, []) if p["schedule"] > 0.005 or p["paid"] > 0.005]
+        sp = [p for p in pp if p["schedule"] > 0.005]
+        lab_rows = [r for r in ec if not r.get("pass_through") and float(r.get("labor") or 0) > 0.005]
+        lab_total = sum(float(r["labor"]) for r in lab_rows)
+        uncovered = [r for r in lab_rows if float(r.get("crew_pay") or 0) <= 0.005]
+        paid_total = sum(p["paid"] for p in pp)
+        labor_paid = sum(p["paid"] - (p.get("housing_bills") or 0) for p in pp)
+        sched_total = sum(p["schedule"] for p in sp)
+        sp_paid = all(p["paid"] >= p["schedule"] - tol(p["schedule"]) for p in sp)
+        by_labor = lab_total > 0.005 and labor_paid >= lab_total - tol(lab_total)
+        paid_full = bool(needs and paid_total > 0.005 and sp_paid and ((sp and not uncovered) or by_labor))
+        paid_why = None
+        if paid_full:
+            paid_why = (f"QuickBooks paid ${paid_total:,.0f} of ${sched_total:,.0f} scheduled crew pay" if sp and not uncovered
+                        else f"QuickBooks paid ${labor_paid:,.0f} of labor against ${lab_total:,.0f} contract labor on the accepted estimates")
+        ests = []
+        for r in ec:
+            c = idx.get(int(r["crew_id"])) if r.get("crew_id") else None
+            ests.append({"doc": r.get("doc_number"), "qbo_id": str(r["qbo_id"]), "crew": c["company"] if c else None,
+                         "crew_id": c["company_id"] if c else None, "labor": round(float(r.get("labor") or 0), 2),
+                         "pt": bool(r.get("pass_through"))})
         state = j.get("state") or ("upcoming" if (row or {}).get("start") else "setup")
         projects[e] = {
             "id": e, "name": j.get("name") or (row or {}).get("project_name") or e,
@@ -276,6 +335,11 @@ def build(fresh=False):
             "offer_sent": sent_all, "offer_accepted": acc_all,
             "offers_waiting": sum(1 for o in offs if o["status"] == "sent"),
             "offers_to_approve": sum(1 for o in offs if o["status"] == "crew_accepted"),
+            # per estimate x crew still to be paid (12/14): "2 of 3 estimates"
+            "offer_n": len(stand), "offer_sent_n": sum(1 for s in stand.values() if s["status"] in SENTISH),
+            "offer_acc_n": sum(1 for s in stand.values() if s["status"] == "accepted"),
+            "has_lines": e in has_lines, "estimates": ests,
+            "paid_full": paid_full, "paid_why": paid_why,
             "crews": crews,     # money per crew and job: the review's pay lines (computed on the page)
             "health": rj.get("status"),
         }
@@ -287,6 +351,8 @@ def build(fresh=False):
             "needs_crew": "A project needs a crew unless every accepted estimate is pass-through or has no contract labor.",
             "offers": "Offer sent / accepted: every crew still to be paid on an accepted estimate has an offer for that estimate (Setup's \"not sent\" count); a job with no crew pay lines yet isn't counted; one whose crew pay is all paid needs no offer.",
             "reviewed": "Schedule reviewed: \"Crew payment schedule reviewed\" is marked in Project Setup and no change has reopened it.",
+            "outside": "An offer recorded in Project Setup as sent outside the app (email, text, phone, the Drive sheet) is a real offer: it counts like any other and is tagged \"Outside the app\".",
+            "paid_full": "Paid in full: QuickBooks has paid each crew at least its scheduled crew pay (within $250 or 1%) and every accepted estimate with contract labor has crew pay lines, or else the labor paid covers the accepted estimates' contract labor. These need confirming in Setup, not chasing; nothing is marked reviewed for you.",
         },
         "ms": round((time.time() - t0) * 1000),
     }}

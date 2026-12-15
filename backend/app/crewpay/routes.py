@@ -9,6 +9,8 @@ Contractor Payments API.
   POST /api/crew-payments/decision            record a decision on an issue
   POST /api/crew-payments/approval            approve / hold upcoming payments
   POST /api/crew-payments/schedule/{id}/lodging   lodging included in a schedule
+  GET  /api/crew-payments/contacts            crew bosses and crew leads: name, phone, email
+  PATCH /api/crew-payments/contacts/{crew_id} edit one crew boss / crew lead contact
 
 Viewing needs page.cashflow (crew pay across jobs is office and owner data).
 Decisions on issues are open to the same people; approving or holding a payment
@@ -166,3 +168,79 @@ def set_lodging(sid: int, body: LodgingIn, user=Depends(get_current_user)):
     record_audit(user, "crew_schedule.lodging", "crew_schedule", sid, old["source_file_name"],
                  {"entity_id": old["entity_id"], "changes": {"lodging_included": [old["lodging_included"], body.amount]}, "note": body.note})
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# 12/14 (owner): crew contacts (Crews page)
+# ---------------------------------------------------------------------------
+import re
+
+EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[A-Za-z]{2,}$")
+
+
+@router.get("/contacts")
+def crew_contacts(user=Depends(get_current_user)):
+    """Every crew company (the boss) and its crew leads, with phone and email
+    (work_crews: a company row is the boss, a child row is a lead). Nothing is
+    sent to these emails; they're kept for crew logins later."""
+    _require(user)
+    with engine.connect() as conn:
+        rows = [dict(r) for r in conn.execute(text("""
+            SELECT id, name, boss_name, parent_id, phone, email, COALESCE(is_active, 1) AS active
+            FROM work_crews ORDER BY sort_order, name""")).mappings()]
+    leads = {}
+    for r in rows:
+        if r["parent_id"] is not None:
+            leads.setdefault(int(r["parent_id"]), []).append(
+                {"id": r["id"], "name": r["name"], "phone": r["phone"], "email": r["email"], "active": bool(r["active"])})
+    cos = [{"id": r["id"], "name": r["name"], "boss_name": r["boss_name"], "phone": r["phone"], "email": r["email"],
+            "active": bool(r["active"]), "leads": leads.get(int(r["id"]), [])} for r in rows if r["parent_id"] is None]
+    return {"companies": cos}
+
+
+class ContactIn(BaseModel):
+    boss_name: Optional[str] = None   # a crew company (boss) only
+    name: Optional[str] = None        # a crew lead only (a company's name is its QuickBooks vendor match)
+    phone: Optional[str] = None
+    email: Optional[str] = None
+
+
+@router.patch("/contacts/{crew_id}")
+def edit_crew_contact(crew_id: int, body: ContactIn, user=Depends(get_current_user)):
+    _require(user)
+    sent = body.model_fields_set
+    with engine.begin() as conn:
+        cur = conn.execute(text("SELECT name, boss_name, parent_id, phone, email FROM work_crews WHERE id = :i"),
+                           {"i": crew_id}).mappings().first()
+        if not cur:
+            raise HTTPException(status_code=404, detail="Crew not found")
+        is_lead = cur["parent_id"] is not None
+        new = {}
+        if "email" in sent:
+            em = (body.email or "").strip() or None
+            if em and not EMAIL_RE.match(em):
+                raise HTTPException(status_code=400, detail=f"\"{em}\" isn't an email address")
+            new["email"] = em[:255] if em else None
+        if "phone" in sent:
+            ph = " ".join((body.phone or "").split()) or None
+            if ph and len(re.sub(r"\D", "", ph)) < 7:
+                raise HTTPException(status_code=400, detail="That phone number looks too short")
+            new["phone"] = ph[:64] if ph else None
+        if "boss_name" in sent:
+            if is_lead:
+                raise HTTPException(status_code=400, detail="A crew lead has no boss name")
+            new["boss_name"] = " ".join((body.boss_name or "").split())[:120] or None
+        if "name" in sent:
+            if not is_lead:
+                raise HTTPException(status_code=400, detail="A crew company's name isn't changed here")
+            nm = " ".join((body.name or "").split())[:120]
+            if not nm:
+                raise HTTPException(status_code=400, detail="A crew lead needs a name")
+            new["name"] = nm
+        changes = {k: [cur[k], v] for k, v in new.items() if (cur[k] or None) != v}
+        if changes:
+            conn.execute(text(f"UPDATE work_crews SET {', '.join(f'{k} = :{k}' for k in changes)} WHERE id = :i"),
+                         {**{k: v[1] for k, v in changes.items()}, "i": crew_id})
+    if changes:
+        record_audit(user, "crew.contact", "work_crew", crew_id, cur["name"], {"changes": changes, "from": "crews page"})
+    return {"ok": True, "changed": sorted(changes)}

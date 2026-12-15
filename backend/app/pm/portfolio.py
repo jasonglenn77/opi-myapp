@@ -121,6 +121,14 @@ def build():
             flags[str(e)] = int(n)
         ready = {str(e): at for e, at in _safe(c, """
             SELECT entity_id, ready_at FROM project_closeout_ready WHERE status = 'ready' AND cleared_at IS NULL""")}
+        # 12/14: the PM's start-up steps (pm/startup.py) for jobs not yet finished:
+        # su = {n, of, ready, running, label, late, late_n, late_why, next, next_key}
+        try:
+            from app.pm.startup import summaries as su_summaries
+            su = su_summaries(c, [e for e, x in st.items() if x.get("status") in ("setup", "scheduled", "in_progress")], today)
+        except Exception:
+            c.rollback()
+            su = {}
 
     out = []
     for r in rows:
@@ -150,6 +158,7 @@ def build():
             "profit": _f(r["ap"] if status in ("closed", "history") else r["pp"]),
             "ph7": n7, "ph_last": str(lastp) if lastp else None,
             "du_last": str(daily[e]) if daily.get(e) else None, "flags": flags.get(e, 0),
+            "su": su.get(e),
         })
     out.sort(key=lambda j: (j["e"] or j["s"] or "0000"), reverse=True)
     return {"today": str(today), "jobs": out, "built_at": time.time()}

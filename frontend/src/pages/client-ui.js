@@ -18,6 +18,25 @@ export function clearSession() {
   else localStorage.removeItem(KEY);
 }
 
+// 12/14 View as customer: the banner's customer switcher calls the staff endpoints
+// with the staff sign-in of this browser (never the customer session). No staff
+// sign-in here (e.g. the link was opened elsewhere) = no switcher, just Exit.
+export const staffToken = () => localStorage.getItem("token") || sessionStorage.getItem("token");
+export async function sapi(path, opts = {}) {
+  const t = staffToken();
+  if (!t) { const e = new Error("Sign in to the OPI app to switch customers."); e.status = 401; throw e; }
+  const res = await fetch(`/api/customer-portal${path}`, { ...opts, headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(body.detail || "Something went wrong"); e.status = res.status; throw e; }
+  return body;
+}
+// body: {customer_qbo_id} or {access_id}. Keeps the new preview session in this tab only.
+export async function startPreview(body) {
+  const r = await sapi("/preview", { method: "POST", body: JSON.stringify(body) });
+  sessionStorage.setItem(PKEY, r.session);
+  return r;
+}
+
 export async function capi(path, opts = {}) {
   const t = ctoken();
   const res = await fetch(`/api/customer-portal${path}`, { ...opts, headers: { "Content-Type": "application/json", ...(t ? { Authorization: `Bearer ${t}` } : {}) } });
@@ -79,7 +98,11 @@ export function wireTips(root, signal) {
 
 // Swap the page's content, with a view transition when the browser has one.
 export function swap(fn, animate = true) {
-  if (animate && document.startViewTransition && !reduced()) document.startViewTransition(fn); else fn();
+  if (animate && document.startViewTransition && !reduced()) {
+    const t = document.startViewTransition(fn);
+    t.ready?.catch(() => {});        // 12/14: a newer page swap skipped this one (quick switching): not an error
+    t.finished?.catch(() => {});
+  } else fn();
 }
 
 // ── lightbox ────────────────────────────────────────────────────────────────
@@ -237,7 +260,9 @@ export async function openUpdates(onChange) {
     L.innerHTML = d.items.length ? d.items.map((x) => updateRow(x)).join("") : `<div class="cpx-empty">No updates yet. When there's news about your projects (an issue, new dates, a change order or invoice, new photos) it shows here.</div>`;
     box.querySelector("#cpxUpAll").hidden = !d.unread;
     const f = box.querySelector("#cpxUpF");
-    f.innerHTML = d.preview ? `<span class="cpx-sub">Staff preview: the customer's own read marks and email setting aren't shown.</span>`
+    f.innerHTML = d.preview ? `<span class="cpx-sub">${d.login
+      ? "Staff preview of this login: its read marks show as they are. Marking updates read and the email switch are off."
+      : "Staff preview: read marks and the email switch belong to each customer login, so they aren't shown here."}</span>`
       : d.email ? `<label class="cpx-sw"><input type="checkbox" id="cpxUpEm"${d.email_alerts ? " checked" : ""}> <span>Email me updates at <b>${esc(d.email)}</b></span></label>`
         : `<span class="cpx-sub">Want updates by email? Ask your project manager to add your email to your portal access.</span>`;
     f.querySelector("#cpxUpEm")?.addEventListener("change", async (e) => {

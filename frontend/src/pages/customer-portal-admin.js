@@ -9,6 +9,9 @@
 //   Logins          give one person a private link, see who has one and when they last
 //                   used it, revoke links. "View as customer" opens the portal as that
 //                   customer sees it, in a new tab, read-only (12/7).
+//   View as customer (12/14) the box above the tabs: any customer (login or not, QuickBooks
+//                   history only too), one login, or a project (opens on that project).
+//                   Also on every customer row, login and project here.
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
@@ -31,9 +34,10 @@ export async function customerPortalAdminPage(routeFn) {
   setShell({
     title: "Customer Portal",
     subtitle: "Give customers access to their projects (status and dates, photos, invoices, documents, change orders) and tell them about issues and date changes. View as customer shows you exactly what they see.",
-    bodyHtml: `<div id="cpaTabs" class="mb-3"></div><div id="cpaRoot"><div class="card p-6 text-sm text-black/45">Loading…</div></div>`, routeFn,
+    bodyHtml: `<div id="cpaView" class="mb-3"></div><div id="cpaTabs" class="mb-3"></div><div id="cpaRoot"><div class="card p-6 text-sm text-black/45">Loading…</div></div>`, routeFn,
   });
   const root = document.getElementById("cpaRoot"), tabsEl = document.getElementById("cpaTabs");
+  viewBox(document.getElementById("cpaView"));
   let tab = localStorage.getItem(TAB_KEY) || "give";
   const T = [["give", "Give access"], ["tell", "Tell customers"], ["links", "Logins"]];
   const drawTabs = () => {
@@ -52,17 +56,58 @@ export async function customerPortalAdminPage(routeFn) {
 
 // Open the tab first (in the click) so the browser doesn't block it, then point it
 // at the portal with the preview session (kept in that tab only).
-async function viewAs(cq) {
+// cq: a QuickBooks customer id, or {access_id} for one login; project: open on that project.
+async function viewAs(cq, project = null) {
   const w = window.open("", "_blank");
   try {
-    const r = await api("/customer-portal/preview", { method: "POST", body: JSON.stringify({ customer_qbo_id: cq }) });
-    const url = `${location.origin}${location.pathname}#/client?preview=${encodeURIComponent(r.session)}`;
+    const body = cq && typeof cq === "object" ? cq : { customer_qbo_id: cq };
+    const r = await api("/customer-portal/preview", { method: "POST", body: JSON.stringify(body) });
+    const url = `${location.origin}${location.pathname}#/client${project ? `/project/${encodeURIComponent(project)}` : ""}?preview=${encodeURIComponent(r.session)}`;
     if (w) w.location.href = url; else location.href = url;
   } catch (e) {
     if (w) w.close();
     toast(`Couldn't open the preview: ${e?.message || e}`);
   }
 }
+
+// ── View as customer (12/14) ────────────────────────────────────────────────
+// One box for every way in: a customer company (with or without a login, or only
+// QuickBooks history), one person's login, or a project.
+function viewBox(el) {
+  el.innerHTML = `<section class="card p-4"><div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div class="font-extrabold text-ink-900">View as customer</div>
+      <div class="text-xs text-black/50 flex-1 min-w-[220px]">Open the portal exactly as a customer sees it, in a new tab, to check it or to help them find their way. Read-only: nothing you do there changes their portal.</div></div>
+    <div class="relative mt-2"><input id="cpvQ" class="input" placeholder="Customer, person's email or project #" autocomplete="off" aria-label="Find a customer, login or project to view as">
+      <div id="cpvHits" class="grid gap-1 mt-1"></div></div></section>`;
+  const q = el.querySelector("#cpvQ"), hits = el.querySelector("#cpvHits");
+  let t, seq = 0;
+  const row = (k, i, title, sub, tag) => `<button type="button" class="text-left text-sm px-2 py-1.5 rounded-lg hover:bg-slate-100 flex flex-wrap items-center gap-x-2" data-k="${k}" data-i="${i}">
+      <b class="text-ink-900">${esc(title)}</b><span class="text-black/50">${esc(sub)}</span>${tag || ""}<span class="ml-auto text-xs font-bold text-sky-700">View as customer ›</span></button>`;
+  const head = (l) => `<div class="text-[11px] font-bold uppercase tracking-wide text-black/45 px-2 pt-1">${l}</div>`;
+  q.addEventListener("input", () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const v = q.value.trim(), my = ++seq;
+      if (v.length < 2) { hits.innerHTML = ""; return; }
+      let r;
+      try { r = await api(`/customer-portal/preview/options?q=${encodeURIComponent(v)}`); } catch (e) { hits.innerHTML = `<div class="text-xs text-rose-700 px-2">${esc(e.message)}</div>`; return; }
+      if (my !== seq) return;
+      const CU = r.customers, L = r.logins, P = r.projects;
+      hits.innerHTML = (CU.length ? head("Customers") + CU.map((c, i) => row("c", i, c.name, [plural(c.projects, "project"), c.invoices ? plural(c.invoices, "QuickBooks invoice") : ""].filter(Boolean).join(" · "),
+          c.logins ? chip(plural(c.logins, "login"), C.good) : c.projects ? chip("No login yet", C.warn) : chip("QuickBooks history only", C.quiet))).join("") : "")
+        + (L.length ? head("Logins") + L.map((a, i) => row("l", i, a.name || a.email || "Login", [a.name && a.email ? a.email : "", a.customer].filter(Boolean).join(" · "), a.active ? "" : chip("Ended", C.quiet))).join("") : "")
+        + (P.length ? head("Projects") + P.map((p, i) => row("p", i, p.name, p.customer || "")).join("") : "")
+        || `<div class="text-xs text-black/45 px-2">Nothing matches. Customers show here when they have projects or QuickBooks invoices.</div>`;
+      hits.querySelectorAll("[data-k]").forEach((b) => b.addEventListener("click", () => {
+        const i = +b.dataset.i;
+        if (b.dataset.k === "c") viewAs(CU[i].qbo_id);
+        else if (b.dataset.k === "l") viewAs({ access_id: L[i].id });
+        else viewAs(P[i].customer_qbo_id, P[i].qbo_id);
+      }));
+    }, 250);
+  });
+}
+const plural = (n, w) => `${n} ${n === 1 ? w : w + "s"}`;
 
 function copy(text, done = "Copied.") {
   navigator.clipboard.writeText(text).then(() => toast(done), () => toast("Couldn't copy. Select the text and copy it."));
@@ -224,7 +269,8 @@ async function tellCustomers(root) {
   const sugHtml = (x) => `<div class="px-4 py-3 border-t border-black/[0.05] grid gap-2" data-s="${esc(`${x.type}:${x.source_id}:${x.kind}`)}">
       <div class="flex flex-wrap items-center gap-2"><b class="text-ink-900">${esc(x.project_name || x.project)}</b><span class="text-xs text-black/50">${esc(x.customer || "")}</span>
         ${chip(x.type === "flag" ? (x.kind === "issue_resolved" ? "Flag resolved" : "Open flag") : "Dates changed", x.type === "flag" && x.kind === "issue" ? C.bad : C.info)}
-        ${x.has_login ? chip("Has a login", C.good) : chip("No login yet", C.warn)}<span class="text-xs text-black/45 ml-auto">${mdy(x.at)}</span></div>
+        ${x.has_login ? chip("Has a login", C.good) : chip("No login yet", C.warn)}<span class="text-xs text-black/45 ml-auto">${mdy(x.at)}</span>
+        ${x.customer_qbo_id ? `<button type="button" class="pd-btn" data-viewp title="See this project in the portal exactly as the customer does, in a new tab (read-only)">View as customer</button>` : ""}</div>
       <div class="text-xs text-black/55"><b>Internal (not shown):</b> ${esc(x.internal)}${x.by && !String(x.internal).includes(x.by) ? ` · ${esc(x.by)}` : ""}</div>
       <input class="input text-sm" data-title value="${esc(x.title)}" maxlength="200" aria-label="Headline">
       <textarea class="input text-sm" rows="2" data-body placeholder="${x.type === "flag" ? "e.g. Material for aisle 4 arrives Thursday; the crew keeps working on aisles 1-3 meanwhile." : ""}" aria-label="Message">${esc(x.body)}</textarea>
@@ -262,6 +308,7 @@ async function tellCustomers(root) {
       const [type, sid, kind] = row.dataset.s.split(":");
       const x = d.suggestions.find((y) => `${y.type}:${y.source_id}:${y.kind}` === row.dataset.s);
       row.querySelector("[data-skip]").addEventListener("click", () => { skipped.add(row.dataset.s); draw(); });
+      row.querySelector("[data-viewp]")?.addEventListener("click", () => viewAs(x.customer_qbo_id, x.project));
       row.querySelector("[data-tell]").addEventListener("click", async (e) => {
         const body = row.querySelector("[data-body]").value.trim();
         if (body.length < 3) { toast("Write the message the customer will see."); row.querySelector("[data-body]").focus(); return; }
@@ -313,7 +360,7 @@ async function links(root) {
               <div class="min-w-0 flex-1"><div class="font-semibold text-ink-900">${esc(a.customer || a.customer_qbo_id)} ${a.active ? chip("Active", C.good) : chip("Revoked", C.quiet)}</div>
                 <div class="text-xs text-black/55">${esc([a.name, a.email].filter(Boolean).join(" · ") || "No name")} · made ${day(a.created_at)} by ${esc(a.created_by || "")}</div>
                 <div class="text-xs text-black/45">${a.last_used_at ? `Last opened ${day(a.last_used_at)}` : "Not opened yet"}${a.expires_at ? ` · works until ${day(a.expires_at)}` : ""}</div></div>
-              <button type="button" class="pd-btn" data-view="${esc(a.customer_qbo_id)}" title="See the portal exactly as this customer does, in a new tab (read-only)">View as customer</button>
+              <button type="button" class="pd-btn" data-viewl="${a.id}" title="See the portal exactly as this person does (their name and which updates they've read), in a new tab, read-only">View as customer</button>
               ${a.active ? `<button type="button" class="pd-btn !text-rose-700" data-revoke="${a.id}">Revoke</button>` : ""}
             </div>`).join("") : `<div class="p-6 text-sm text-black/50">No links yet.</div>`}
         </section>
@@ -346,7 +393,7 @@ async function links(root) {
       if (!picked) { toast("Pick a customer first."); return; }
       viewAs(picked.id);
     });
-    root.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => viewAs(b.dataset.view)));
+    root.querySelectorAll("[data-viewl]").forEach((b) => b.addEventListener("click", () => viewAs({ access_id: +b.dataset.viewl })));
     root.querySelector("#cpaCopy")?.addEventListener("click", async () => {
       const v = root.querySelector("#cpaLink").value;
       try { await navigator.clipboard.writeText(v); toast("Link copied."); } catch (_) { root.querySelector("#cpaLink").select(); }

@@ -12,6 +12,8 @@ import {
 
 const cache = {};          // id -> {at, d}
 const ui = { set: "all", more: 0 };
+// 12/14: a staff preview switching customer or login starts from fresh data
+export function clearProjectCache() { for (const k of Object.keys(cache)) delete cache[k]; }
 
 function railHtml(D, id) {
   let h = `<a class="cpx-back" href="#/client">← All projects</a>`;
@@ -263,7 +265,7 @@ function coHtml(d) {
   return `<section class="card cpx-c${w ? " cpx-cow" : ""}" id="cpxCoCard"><div class="cpx-hd"><h2>Change orders</h2><span class="cpx-sub">${w ? `${w} waiting for your answer` : "all answered"}</span></div>
     <div class="cpx-cos">${d.change_orders.map((c) => `<div class="cpx-co" data-co="${esc(c.id)}">
       <div class="h"><div class="min-w-0"><b>${esc(c.title)}${c.number && !String(c.title).includes(c.number) ? ` <span class="cpx-sub">#${esc(c.number)}</span>` : ""}</b>
-        ${c.scope || c.reason ? `<p>${esc(c.scope || c.reason)}</p>` : ""}${c.date ? `<span class="cpx-sub">${fdy(c.date)}</span>` : ""}</div>
+        ${c.date ? `<span class="cpx-sub">${fdy(c.date)}</span>` : ""}</div>
         <div class="a"><b>${m2(c.amount)}</b>${c.status === "sent" ? chip("Waiting on you", "warn") : c.status === "approved" ? chip("Approved", "good") : chip("Declined", "bad")}</div></div>
       ${coDetail(c)}
       ${c.response ? `<div class="cpx-sub">${c.response.decision === "approved" ? "Approved" : "Declined"} by ${esc(c.response.by)} on ${esc(c.response.at)}${c.response.note ? `: “${esc(c.response.note)}”` : ""}</div>` : ""}

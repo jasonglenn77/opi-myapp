@@ -119,6 +119,14 @@ def build():
                 SELECT DATE_FORMAT(txn_date, '%Y-%m') ym, SUM(total_amt) amt FROM qbo_transactions
                 WHERE entity_type = '{et}' AND txn_date >= DATE_SUB(:t, INTERVAL 13 MONTH) {extra}
                 GROUP BY ym ORDER BY ym"""), {"t": today}).mappings()]
+        # 12/14: the PM's start-up steps per job (pm/startup.py): "Start-up 5 of 8",
+        # "Running", late. Never break the dashboard over it.
+        try:
+            from app.pm.startup import summaries as su_summaries
+            su = su_summaries(c, eids, today)
+        except Exception:
+            c.rollback()
+            su = {}
         company = {
             "invoiced": monthly("Invoice"),
             "won": monthly("Estimate", "AND JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.TxnStatus')) = 'Accepted'"),
@@ -155,6 +163,7 @@ def build():
             "next": {k: nx.get(k) for k in ("key", "label", "due", "state", "who", "email")} if nx else None,
             "done": j["steps_done"], "total": j["steps_total"], "setup": j["setup_open"],
             "today": j.get("today") or {}, "crews": sorted(crw.get(e, set())), "cp": cp.get(e, {}),
+            "su": su.get(e),
         })
     return {"today": str(today), "jobs": out, "pms": pms, "company": company,
             "deadline_hour": b.get("deadline_hour"), "built_at": time.time()}

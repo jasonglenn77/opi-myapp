@@ -16,9 +16,9 @@
 import { showAuth } from "../shell.js";
 import {
   KEY, PKEY, ctoken, isPreview, clearSession, DAY as DAYMS, capi, esc, pd, days, fd, fdy, range, m$, m0, pct, plural, ini, G, ORDER, tone, chip, invChip,
-  SETS, MON, wireTips, swap, lazyImages, miniSteps, openUpdates,
+  SETS, MON, wireTips, swap, lazyImages, miniSteps, openUpdates, staffToken, sapi, startPreview,
 } from "./client-ui.js";
-import { projectHtml, wireProject } from "./client-project.js";
+import { projectHtml, wireProject, clearProjectCache } from "./client-project.js";
 
 let D = null, loadedAt = 0, loadedFor = null, loading = null;
 let lastMode = null;
@@ -47,7 +47,7 @@ function root() {
 
 function frame(inner, d) {
   const who = d ? `<div class="cpx-who"><b>${esc(d.customer || "")}</b>${d.name ? `<span>${esc(d.name)}</span>` : ""}</div>` : "";
-  const pv = isPreview() && d ? `<div class="cpx-preview" role="status"><b>Staff preview of ${esc(d.customer || "this customer")}:</b> what this customer sees. Approve/Decline is turned off.<button type="button" id="cpxEndPv">End preview</button></div>` : "";
+  const pv = isPreview() && d ? previewBar(d) : "";
   return `<div class="cpx" id="cpx">${pv}
     <header class="cpx-top"><div class="cpx-topin">
       <a class="cpx-brand" href="#/client" aria-label="Your projects"><img src="/assets/opi-wordmark-light.webp" alt="" width="40" height="40">
@@ -59,6 +59,76 @@ function frame(inner, d) {
     <main class="cpx-main">${inner}</main>
     <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</footer>
   </div>`;
+}
+
+// 12/14 View as customer (owner): OPI staff see the portal exactly as the customer
+// does, to check it and to walk a customer through it. The bar says whose portal it
+// is, switches to another customer, login or project, and exits. Read-only: Approve/
+// Decline, read marks and the email switch are off (the server refuses them too).
+function previewBar(d) {
+  const lg = d.preview_login, who = lg ? [lg.name, lg.email].filter(Boolean).join(" · ") : "";
+  return `<div class="cpx-preview" role="region" aria-label="Staff preview">
+    <span class="cpx-pvt"><b>Viewing as ${esc(d.customer || "this customer")}</b>${who ? ` <span class="cpx-pvlg">${esc(who)}'s login</span>` : ""} — this is what they see. Read-only: nothing you do here changes their portal.</span>
+    ${staffToken() ? `<span class="cpx-pvsw"><input type="search" id="cpxPvQ" autocomplete="off" placeholder="Switch customer, login or project…" aria-label="Switch to another customer, login or project" aria-controls="cpxPvHits" aria-expanded="false">
+      <div class="cpx-pvhits" id="cpxPvHits" role="listbox" hidden></div></span>` : ""}
+    <button type="button" id="cpxEndPv">Exit preview</button></div>`;
+}
+
+function wirePreviewBar(r, sig) {
+  r.querySelector("#cpxEndPv")?.addEventListener("click", () => {
+    sessionStorage.removeItem(PKEY); D = null;
+    try { window.close(); } catch (_) { /* not opened by the app */ }
+    setTimeout(() => { location.hash = "#/customer-portal"; }, 150);   // the tab stayed open: back to the office page
+  }, sig);
+  const q = r.querySelector("#cpxPvQ"), box = r.querySelector("#cpxPvHits");
+  if (!q || !box) return;
+  let t, seq = 0, res = null;
+  const close = () => { box.hidden = true; q.setAttribute("aria-expanded", "false"); };
+  const row = (k, i, title, sub) => `<button type="button" role="option" data-pk="${k}" data-pi="${i}"><b>${esc(title)}</b><small>${esc(sub)}</small></button>`;
+  const draw = () => {
+    const C = res.customers || [], L = res.logins || [], P = res.projects || [];
+    const cs = (c) => [c.projects != null ? plural(c.projects, "project") : "", c.invoices ? `${plural(c.invoices, "QuickBooks invoice")}` : "",
+      c.logins ? plural(c.logins, "login") : "no login yet"].filter(Boolean).join(" · ");
+    box.innerHTML = (C.length ? `<div class="h">Customers</div>${C.map((c, i) => row("c", i, c.name, cs(c))).join("")}` : "")
+      + (L.length ? `<div class="h">Logins</div>${L.map((a, i) => row("l", i, a.name || a.email || "Login", [a.email && a.name ? a.email : "", a.customer, a.active ? "" : "ended"].filter(Boolean).join(" · "))).join("")}` : "")
+      + (P.length ? `<div class="h">Projects</div>${P.map((p, i) => row("p", i, p.name, p.customer || "")).join("")}` : "")
+      || `<div class="e">${q.value.trim().length < 2 ? "Type a customer, email or project." : "Nothing matches."}</div>`;
+    box.hidden = false; q.setAttribute("aria-expanded", "true");
+  };
+  const find = async () => {
+    const my = ++seq;
+    try { const x = await sapi(`/preview/options?q=${encodeURIComponent(q.value.trim())}`); if (my === seq) { res = x; draw(); } }
+    catch (e) { if (my === seq) { box.innerHTML = `<div class="e">${esc(e.message)}</div>`; box.hidden = false; } }
+  };
+  q.addEventListener("focus", () => { if (res) draw(); else find(); }, sig);
+  q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(find, 220); }, sig);
+  q.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { close(); q.blur(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); box.querySelector("button")?.focus(); }
+  }, sig);
+  box.addEventListener("keydown", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); (b.nextElementSibling?.tagName === "BUTTON" ? b.nextElementSibling : b.nextElementSibling?.nextElementSibling)?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); const p = b.previousElementSibling?.tagName === "BUTTON" ? b.previousElementSibling : b.previousElementSibling?.previousElementSibling; (p || q).focus(); }
+    else if (e.key === "Escape") { close(); q.focus(); }
+  }, sig);
+  document.addEventListener("click", (e) => { if (!e.target.closest(".cpx-pvsw")) close(); }, sig);
+  box.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-pk]");
+    if (!b || !res) return;
+    const i = +b.dataset.pi, k = b.dataset.pk;
+    const x = k === "c" ? res.customers[i] : k === "l" ? res.logins[i] : res.projects[i];
+    const body = k === "l" ? { access_id: x.id } : { customer_qbo_id: k === "p" ? x.customer_qbo_id : x.qbo_id };
+    box.innerHTML = `<div class="e">Opening ${esc(k === "p" ? x.customer || x.name : x.customer || x.name || x.email || "")}…</div>`;
+    try {
+      await startPreview(body);
+    } catch (err) { box.innerHTML = `<div class="e">${esc(err.message)}</div>`; return; }
+    D = null; clearProjectCache();
+    Object.assign(st, { kf: null, kx: null, grp: "all", q: "", inv: "open", age: null, showDone: false, invAll: false });
+    const h = k === "p" ? `#/client/project/${encodeURIComponent(x.qbo_id)}` : "#/client";
+    if (location.hash === h) clientPage(); else location.hash = h;
+  }, sig);
 }
 
 // 12/14: the Updates bell, with the number not read yet.
@@ -188,7 +258,7 @@ export async function clientPage() {
     if (e.status === 401) {
       const wasPv = isPreview();
       clearSession(); D = null;
-      if (wasPv) { message("The preview ended", "Staff previews last 2 hours. Open it again from Customer Portal → View as customer."); return; }
+      if (wasPv) { message("The preview ended", "A preview lasts 2 hours and needs access to the Customer Portal page. Open it again from Customer Portal → View as customer."); return; }
       return clientPage();
     }
     message("Something went wrong", e.message, "bad");
@@ -221,11 +291,7 @@ function wireCommon(r) {
   pageAc?.abort();
   pageAc = new AbortController();
   const sig = { signal: pageAc.signal };
-  r.querySelector("#cpxEndPv")?.addEventListener("click", () => {
-    sessionStorage.removeItem(PKEY); D = null;
-    message("Preview ended", "You can close this tab.");
-    try { window.close(); } catch (_) {}
-  }, sig);
+  wirePreviewBar(r, sig);
   r.querySelector("#cpxBell")?.addEventListener("click", () => openUpdates(setUnread), sig);
   r.querySelector("#cpxOut")?.addEventListener("click", () => {
     clearSession(); D = null;

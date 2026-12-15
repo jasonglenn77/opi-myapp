@@ -13,7 +13,8 @@ customer endpoints below and only for that customer's projects.
     GET  /api/customer-portal/access                every link, who it's for, last used
     POST /api/customer-portal/access                {customer_qbo_id, name, email, contact_id, days} -> {link}
     POST /api/customer-portal/access/{id}/revoke
-    POST /api/customer-portal/preview               {customer_qbo_id} -> 2-hour read-only preview session
+    POST /api/customer-portal/preview               {customer_qbo_id} or {access_id} -> 2-hour read-only preview session
+    GET  /api/customer-portal/preview/options?q=    customers, logins and projects to preview (preview.py)
   Public
     POST /api/customer-portal/login                 {token} -> customer session
     POST /api/customer-portal/request-link          {email} -> same answer whatever the email (12/9)
@@ -158,7 +159,8 @@ def create_access(body: AccessIn, user=Depends(require_capability(STAFF))):
 
 
 class PreviewIn(BaseModel):
-    customer_qbo_id: str
+    customer_qbo_id: Optional[str] = None
+    access_id: Optional[int] = None       # 12/14: preview one login (its name and read marks)
 
 
 PREVIEW_HOURS = 2
@@ -168,17 +170,34 @@ PREVIEW_HOURS = 2
 def preview(body: PreviewIn, user=Depends(require_capability(STAFF))):
     """12/7 (owner): staff (page.customers) see the portal exactly as this customer
     does, read-only: a 2-hour preview session, no link made, nothing written to the
-    customer's access rows. Approve/Decline refuse preview sessions."""
+    customer's access rows. Approve/Decline refuse preview sessions.
+    12/14: by QuickBooks customer (with or without a login) or by one login
+    (access_id). Every request made with the session checks again that the staff
+    user is active and still has page.customers (customer() below)."""
+    aid, login = None, None
     with engine.connect() as conn:
-        cust = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :q"),
-                            {"q": body.customer_qbo_id}).scalar()
+        if body.access_id:
+            login = conn.execute(text("SELECT id, customer_qbo_id, name, email FROM customer_portal_access WHERE id = :i"),
+                                 {"i": body.access_id}).mappings().first()
+            if not login:
+                raise HTTPException(404, "Login not found")
+            aid, cq = login["id"], str(login["customer_qbo_id"])
+        elif body.customer_qbo_id:
+            cq = str(body.customer_qbo_id)
+        else:
+            raise HTTPException(400, "Pick a customer or a login")
+        cust = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :q"), {"q": cq}).scalar()
     if not cust:
         raise HTTPException(404, "Customer not found")
-    tok = jwt.encode({"cust_session": True, "preview": True, "cq": str(body.customer_qbo_id),
-                      "by": user.get("email"), "exp": datetime.utcnow() + timedelta(hours=PREVIEW_HOURS)},
-                     JWT_SECRET, algorithm=JWT_ALG)
-    record_audit(user, "customer_portal.preview", "customer", body.customer_qbo_id, cust)
-    return {"session": tok, "customer": cust, "hours": PREVIEW_HOURS}
+    claims = {"cust_session": True, "preview": True, "cq": cq, "by": user.get("email"),
+              "exp": datetime.utcnow() + timedelta(hours=PREVIEW_HOURS)}
+    if aid:
+        claims["aid"] = aid
+    tok = jwt.encode(claims, JWT_SECRET, algorithm=JWT_ALG)
+    record_audit(user, "custportal.preview", "customer", cq, cust,
+                 {"access_id": aid, "login": (login["email"] or login["name"]) if login else None})
+    return {"session": tok, "customer": cust, "hours": PREVIEW_HOURS, "access_id": aid,
+            "login": {"name": login["name"], "email": login["email"]} if login else None}
 
 
 @router.post("/access/{aid}/revoke")
@@ -337,12 +356,23 @@ def customer(authorization: str = Header(default="")):
         raise HTTPException(401, "Customer session required")
     if p.get("preview"):
         # 12/7: a staff preview (POST /preview): what this customer sees, read-only.
-        # No access row, so nothing is written to the customer's links or last-used.
+        # Nothing is written to the customer's links, last-used or read marks.
+        # 12/14: the staff user who opened it must still be active with page.customers.
+        from app.permissions import load_capabilities
         with engine.connect() as conn:
+            u = conn.execute(text("SELECT id, role, is_active FROM users WHERE email = :e LIMIT 1"),
+                             {"e": str(p.get("by") or "").lower()}).mappings().first()
             name = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :q"),
                                 {"q": str(p.get("cq") or "")}).scalar()
-        if not name:
+            a = conn.execute(text("""SELECT id, customer_qbo_id, name, email, active, expires_at FROM customer_portal_access
+                                     WHERE id = :i"""), {"i": p["aid"]}).mappings().first() if p.get("aid") else None
+        if not u or int(u["is_active"] or 0) != 1 or STAFF not in load_capabilities(u["id"], u["role"]):
             raise HTTPException(401, "Preview ended. Open it again from Customer Portal.")
+        if not name or (p.get("aid") and (not a or str(a["customer_qbo_id"]) != str(p["cq"]))):
+            raise HTTPException(401, "Preview ended. Open it again from Customer Portal.")
+        if a:          # one login: its name and read marks show (read-only)
+            return {**dict(a), "customer_qbo_id": str(p["cq"]), "display_name": name, "preview": True,
+                    "preview_by": p.get("by")}
         return {"id": None, "customer_qbo_id": str(p["cq"]), "name": None, "email": None, "active": 1,
                 "expires_at": None, "display_name": name, "preview": True, "preview_by": p.get("by")}
     with engine.connect() as conn:
@@ -438,6 +468,15 @@ def _cos(conn, qbo_id):
         for r in conn.execute(text("SELECT co_id, decision, signer_name, note, at FROM change_order_responses WHERE co_id IN :i ORDER BY at")
                               .bindparams(bindparam("i", expanding=True)), {"i": ids}).mappings():
             resp[r["co_id"]] = {"decision": r["decision"], "by": r["signer_name"], "note": r["note"], "at": str(r["at"])[:16]}
+    # 12/14 (owner): only what the change-order PDF shows: title, amount, status, date
+    # and its lines (_co_details). The internal "reason" (and scope note) stay in the app.
+    made = {}
+    app_ids = [o["id"] for o in ov if not o["qbo_estimate_id"] and o["kind"] == "change_order"]
+    if app_ids:
+        for r in conn.execute(text("""SELECT id, created_at, JSON_UNQUOTE(JSON_EXTRACT(pdf_model, '$.quote_date')) qd
+                                      FROM project_change_orders WHERE id IN :i""").bindparams(bindparam("i", expanding=True)),
+                              {"i": app_ids}).mappings():
+            made[r["id"]] = (r["qd"] if r["qd"] and r["qd"] != "null" else None) or (str(r["created_at"])[:10] if r["created_at"] else None)
     out = []
     for e in ests[1:]:   # the oldest estimate is the original contract
         o = by_q.get(str(e["qbo_id"]))
@@ -445,13 +484,13 @@ def _cos(conn, qbo_id):
         if st == "draft":
             continue
         out.append({"id": f"q{e['qbo_id']}", "number": e["doc_number"], "title": (o and o["title"]) or f"Estimate {e['doc_number']}",
-                    "reason": o and o["reason"], "scope": o and o["scope"], "amount": float(e["amount"] or 0),
+                    "amount": float(e["amount"] or 0),
                     "status": st, "date": str(e["txn_date"]) if e["txn_date"] else None, "response": resp.get(o["id"]) if o else None})
     for o in ov:
         if o["qbo_estimate_id"] or o["kind"] != "change_order" or o["status"] not in ("sent", "approved", "rejected"):
             continue
-        out.append({"id": f"a{o['id']}", "number": o["co_number"], "title": o["title"] or "Change order", "reason": o["reason"],
-                    "scope": o["scope"], "amount": float(o["amount"] or 0), "status": o["status"], "date": None,
+        out.append({"id": f"a{o['id']}", "number": o["co_number"], "title": o["title"] or "Change order",
+                    "amount": float(o["amount"] or 0), "status": o["status"], "date": made.get(o["id"]),
                     "response": resp.get(o["id"])})
     out.sort(key=lambda x: (x["status"] != "sent", x["date"] or ""))
     return out
@@ -1048,8 +1087,11 @@ def _build_dashboard(c):
     acts += list(grp.values())
     acts.sort(key=lambda a: (a["date"] or "", a["kind"] == "photos"), reverse=True)
     _warm(list(dict.fromkeys(warm[:80] + ahead[:240])))
-    from app.custportal.alerts import sync_auto      # 12/14: automatic customer updates
-    sync_auto(projs, inv, waiting, recent, today)
+    from app.custportal.alerts import sync_auto, remember_preview      # 12/14: automatic customer updates
+    if c.get("preview"):           # a staff preview writes nothing: it shows the ones not made yet
+        remember_preview(c["customer_qbo_id"], sync_auto(projs, inv, waiting, recent, today, dry=True))
+    else:
+        sync_auto(projs, inv, waiting, recent, today)
 
     return {"customer": c["display_name"], "name": c["name"], "today": str(today),
             "projects": sorted(projs.values(), key=lambda p: (["onsite", "soon", "sched", "done"].index(p["group"]),
@@ -1068,10 +1110,13 @@ def dashboard(fresh: int = 0, c=Depends(customer)):
         out = hit[1]
     else:
         out = _build_dashboard(c)
-        with _dash_lock:
-            _dash_cache[key] = (_time.time(), out)
+        if not c.get("preview"):       # 12/14: a preview's build (no automatic updates made) isn't shared
+            with _dash_lock:
+                _dash_cache[key] = (_time.time(), out)
     from app.custportal.alerts import unread_counts
-    return {**out, "name": c["name"], "unread": unread_counts(c), "preview": bool(c.get("preview"))}
+    return {**out, "name": c["name"], "unread": unread_counts(c), "preview": bool(c.get("preview")),
+            **({"preview_login": {"name": c.get("name"), "email": c.get("email")} if c.get("id") else None}
+               if c.get("preview") else {})}
 
 
 def _invoice_lines(conn, qbo_ids):
@@ -1201,7 +1246,8 @@ def _render_now(d, w, path):
     import io
     from PIL import Image, ImageOps
     from app.s3 import AWS_BUCKET, s3_client
-    data = s3_client.get_object(Bucket=AWS_BUCKET, Key=d["s3_key"])["Body"].read()
+    with _s3_lock:          # 12/15: one S3 download at a time; parallel TLS handshakes segfaulted the worker
+        data = s3_client.get_object(Bucket=AWS_BUCKET, Key=d["s3_key"])["Body"].read()
     try:
         if _ext(d["original_filename"]) in ("heic", "heif") or "hei" in (d["content_type"] or ""):
             _heif()
@@ -1234,6 +1280,7 @@ WARM_WORKERS, WARM_MAX = 2, 3000
 _asking, _ask_lock = 0, threading.Lock()     # photo requests being answered right now
 _render_sem = threading.BoundedSemaphore(int(os.getenv("CPX_RENDER_MAX", "4")))
 _heif_lock, _heif_ok = threading.Lock(), None
+_s3_lock = threading.Lock()
 
 
 def _warm(doc_ids, w=360):
@@ -1289,3 +1336,4 @@ def file_view(doc_id: int, c=Depends(customer)):
 # 12/14: customer updates (alerts.py) and access for every customer (accounts.py)
 # add their endpoints to this router.
 from app.custportal import alerts as _alerts, accounts as _accounts  # noqa: E402,F401
+from app.custportal import preview as _preview  # noqa: E402,F401  (12/14: View as customer)

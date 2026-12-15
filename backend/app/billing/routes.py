@@ -2684,3 +2684,12 @@ def run_month_end_replan(eids=None):
                 done["projects"] += 1
                 done["plans"] += n
     return done
+
+# 2026-12-14 (owner): the Invoices page (#/invoices). Read only: everything about
+# invoices in one place (billing/hub.py); edits happen in Project Setup.
+@router.get("/hub")
+def invoices_hub(fresh: bool = False, user=Depends(get_current_user)):
+    if not has_capability(user, "page.cashflow"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    from app.billing import hub as HUB
+    return HUB.build(fresh=fresh)

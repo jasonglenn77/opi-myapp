@@ -77,6 +77,7 @@ NOTIFICATION_KINDS = [
     ("change.order", "Change orders added or approved"),
     ("change.billing", "Invoice or crew-pay schedule changed"),
     ("schedule.overdue", "Invoices or crew pay overdue"),
+    ("pm.assigned", "A job was assigned to me as PM"),
     ("pm.daily", "Crew Daily Update reminders: due 7 PM, missed at 9 PM, yesterday's misses at 7 AM (my jobs; every job if alerts for every project is on)"),
     ("closeout.ready", "Jobs ready to close out"),
     ("jobcost.alert", "Job cost alerts: a cost category at 90% or over its estimate, crew pay scheduled over the estimate, a job's margin when it ends and when it's ready to sign off (my jobs; every job for execs)"),
@@ -436,7 +437,7 @@ KIND_TAG = {
     "change.dates": "Dates", "change.crew": "Crew / PM", "change.order": "Change order",
     "setup.review": "Back to Setup", "setup.note": "Setup note", "jobschedule.differs": "Job Schedule differs",
     "crew.paid_differs": "Crew paid differs", "schedule.overdue": "Overdue", "closeout.ready": "Closeout",
-    "pm.complete": "PM complete", "pm.reopen": "PM reopened", "pm.daily": "Daily Update",
+    "pm.complete": "PM complete", "pm.reopen": "PM reopened", "pm.daily": "Daily Update", "pm.assigned": "New job",
 }
 _ACTOR = re.compile(r"^(?:By |Changed in |Re-check the steps|Open (?:Crew payments|the job's dates))", re.I)
 _FIELD = re.compile(r"^(.{1,60}?): (.*?) → (.*)$")

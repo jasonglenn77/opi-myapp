@@ -42,6 +42,7 @@ import { closeoutPage } from "./pages/closeout.js";
 import { issuesPage } from "./pages/issues.js";
 import { changeOrdersRegisterPage } from "./pages/change-orders-register.js";
 import { payDatesPage } from "./pages/pay-dates.js";
+import { invoicesHubPage } from "./pages/invoices-hub.js";
 import { cashPlanPage } from "./pages/cash-plan.js";
 import { clientPage } from "./pages/client.js";
 import { customerPortalAdminPage } from "./pages/customer-portal-admin.js";
@@ -74,6 +75,7 @@ const ROUTE_CAPS = {
   "#/issues":     "page.customers",
   "#/change-orders": "page.customers",
   "#/pay-dates":  "page.cashflow",
+  "#/invoices":   "page.cashflow",   // Invoices hub (12/14): ?v=att|ar|plan|cust&f=<filter>
   "#/cashflow-plan": "page.cashflow",
   "#/customer-portal": "page.customers",
   "#/margins":    "page.financials",
@@ -324,6 +326,7 @@ async function routePage() {
   if (hash === "#/issues") return issuesPage(route);
   if (hash === "#/change-orders") return changeOrdersRegisterPage(route);
   if (hash === "#/pay-dates") return payDatesPage(route);
+  if (hash.split("?")[0] === "#/invoices") return invoicesHubPage(route);
   if (hash.split("?")[0] === "#/cashflow-plan") return cashPlanTab(hash) === "pnl" ? revenuePage(route) : cashPlanPage(route);
   if (hash === "#/customer-portal") return customerPortalAdminPage(route);
   if (hash === "#/margins") { location.replace("#/financials?tab=margins"); return; }
