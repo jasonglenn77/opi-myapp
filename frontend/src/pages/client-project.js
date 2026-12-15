@@ -7,7 +7,7 @@
 // Query options: ?photos=before|progress|completion, ?inv=1|<invoice id>, ?co=1.
 import {
   capi, esc, pd, days, fd, fdy, range, m$, m0, m2, pct, plural, ini, G, ORDER, tone, chip, invChip, SETS,
-  DAY, openLightbox, isPreview,
+  DAY, openLightbox, isPreview, lazyImages, updateRow, stepOf,
 } from "./client-ui.js";
 
 const cache = {};          // id -> {at, d}
@@ -25,8 +25,8 @@ function railHtml(D, id) {
   return h;
 }
 
-function meter(k, v, sm, p, col, c) {
-  return `<div class="card cpx-c cpx-mt"><div class="k">${k}</div><div class="v">${v} <small>${sm}</small></div><div class="cpx-pb"><i style="width:${p}%;background:${col}"></i></div><div class="c">${c}</div></div>`;
+function meter(k, v, sm, p, col, c, id = "") {
+  return `<div class="card cpx-c cpx-mt"${id ? ` id="${id}"` : ""}><div class="k">${k}</div><div class="v">${v} <small>${sm}</small></div><div class="cpx-pb"><i style="width:${p}%;background:${col}"></i></div><div class="c">${c}</div></div>`;
 }
 
 function pmHtml(p) {
@@ -63,6 +63,7 @@ export function projectHtml(D, id) {
     return `<div class="cpx-work"><nav class="cpx-rail" aria-label="Your projects">${railHtml(D, id)}</nav>
       <div class="cpx-ws"><div class="card cpx-c cpx-msg"><h1>Project not found</h1><p>This project isn't in your list. It may have been canceled, or the link is for another company's project.</p></div></div></div>`;
   }
+  if (p.legacy) return legacyHtml(D, id, p);
   const s = pd(p.start), e = pd(p.end);
   const wdc = p.group === "done" ? (e ? `finished ${fdy(e)}` : "finished")
     : p.group === "onsite" ? (p.wd_total ? `day ${Math.min(p.wd_done, p.wd_total)} of ${p.wd_total}${e ? ` · planned to finish ${fd(e)}` : ""}` : "on site")
@@ -78,19 +79,106 @@ export function projectHtml(D, id) {
         ${pmHtml(p)}
       </section>
       <div class="cpx-meters">
-        ${meter("Work days", p.wd_total ? p.wd_done : "—", p.wd_total ? `of ${p.wd_total}` : "", p.wd_total ? pct(p.wd_done, p.wd_total) : 0, G[p.group].c, wdc)}
+        ${meter("Work days", p.wd_total ? p.wd_done : "—", p.wd_total ? `of ${p.wd_total}` : "", p.wd_total ? pct(p.wd_done, p.wd_total) : 0, G[p.group].c, wdc, "cpxWdM")}
         ${meter("Billed", m$(p.invoiced), `of ${m$(p.contract)}`, pct(p.invoiced, p.contract), "var(--cpx-brand)", p.contract ? `${Math.round(pct(p.invoiced, p.contract))}% of the contract · ${m$(Math.max(0, p.contract - p.invoiced))} still to bill` : "no contract amount yet")}
         ${meter("Paid", m$(p.paid), `of ${m$(p.invoiced)}`, pct(p.paid, p.invoiced), "var(--cpx-on)", p.invoiced ? `${Math.round(pct(p.paid, p.invoiced))}% of what's been invoiced` : "nothing invoiced yet")}
         ${meter("Open balance", m$(p.open), "", pct(p.past_due, p.open || 1), p.past_due > 0 ? "#e11d48" : "var(--cpx-soon)", p.past_due > 0 ? `<b class="cpx-badt">${m0(p.past_due)} past due</b>` : p.open > 0 ? "none of it past due" : p.invoiced ? "all paid. Thank you!" : "nothing owed")}
       </div>
+      <section class="card cpx-c" id="cpxWhere">${whereHtml(p, null, today)}</section>
+      <div id="cpxUpd"></div>
       ${datesHtml(p, today)}
       <div id="cpxCo"></div>
       <section class="card cpx-c" id="cpxPhotos">${photosHtml(null, pc, nPh)}</section>
       <div class="cpx-2c">
-        <section class="card cpx-c" id="cpxPinv"><div class="cpx-hd"><h2>Invoices</h2><span class="cpx-sub">${plural(p.n_invoices, "invoice")}</span></div><div class="cpx-loading sm">Loading…</div></section>
+        <section class="card cpx-c" id="cpxPinv"><div class="cpx-hd"><h2>Money</h2><span class="cpx-sub">${plural(p.n_invoices, "invoice")}</span></div><div class="cpx-loading sm">Loading…</div></section>
         <section class="card cpx-c" id="cpxDocs"><div class="cpx-hd"><h2>Documents</h2></div><div class="cpx-loading sm">Loading…</div></section>
       </div>
     </div></div>`;
+}
+
+// 12/14: QuickBooks-era records (before the app's projects): invoices and payments only.
+function legacyHtml(D, id, p) {
+  return `<div class="cpx-work">
+    <nav class="cpx-rail" aria-label="Your projects">${railHtml(D, id)}</nav>
+    <div class="cpx-ws">
+      <section class="card cpx-c cpx-jh" style="--hue:${G.done.c}">
+        <div class="l"><div class="cpx-chiprow">${chip("Earlier work", "q")}${p.past_due > 0 ? chip(`${m0(p.past_due)} past due`, "bad") : ""}</div>
+          <h1 id="cpxPName">${esc(p.company ? `Billed to ${p.name}` : p.name)}</h1>
+          <div class="meta">${p.start ? `${fdy(p.start)} – ${fdy(p.end)}` : ""} · ${plural(p.n_invoices, "invoice")}</div>
+          <p class="cpx-sub cpx-mt">Work billed through QuickBooks before OnPoint's project system. These records have the invoices and payments; photos and documents for this work aren't in the portal.</p></div>
+      </section>
+      <div class="cpx-meters">
+        ${meter("Invoiced", m$(p.invoiced), "", 100, "var(--cpx-brand)", plural(p.n_invoices, "invoice"))}
+        ${meter("Paid", m$(p.paid), `of ${m$(p.invoiced)}`, pct(p.paid, p.invoiced), "var(--cpx-on)", `${Math.round(pct(p.paid, p.invoiced))}% paid`)}
+        ${meter("Open balance", m$(p.open), "", pct(p.past_due, p.open || 1), p.past_due > 0 ? "#e11d48" : "var(--cpx-soon)", p.past_due > 0 ? `<b class="cpx-badt">${m0(p.past_due)} past due</b>` : p.open > 0 ? "none of it past due" : "all paid. Thank you!")}
+      </div>
+      <section class="card cpx-c" id="cpxPinv"><div class="cpx-hd"><h2>Invoices</h2></div><div class="cpx-loading sm">Loading…</div></section>
+      <div id="cpxWhere" hidden></div><div id="cpxUpd"></div><div id="cpxCo"></div><div id="cpxPhotos" hidden></div><div id="cpxDocs" hidden></div>
+    </div></div>`;
+}
+
+// ── where it is (12/14): four steps, today's status, the crew's days on site ──
+function todayLine(p, d, today) {
+  const cd = d?.crew_days;
+  if (p.group === "done") return p.end ? `Finished ${fdy(p.end)}.` : "Finished.";
+  if (p.status === "On hold") return "On hold. Your project manager will let you know when it restarts.";
+  if (cd?.today) return "A crew is on site today.";
+  if (cd?.next) return `Next crew day: ${fdy(cd.next)}${days(today, pd(cd.next)) > 0 ? ` (in ${plural(days(today, pd(cd.next)), "day")})` : ""}.`;
+  if (p.start && pd(p.start) > today) return `Starts ${fdy(p.start)} (in ${plural(days(today, pd(p.start)), "day")}).`;
+  if (!p.start) return "Dates are being set. Your project manager will confirm them.";
+  return p.status === "Finishing up" ? "Finishing up." : "Underway.";
+}
+
+function crewCal(cd, today) {
+  if (!cd || !cd.days.length) return "";
+  const by = Object.fromEntries(cd.days.map((x) => [x.day, x]));
+  const first = pd(cd.days[0].day), last = pd(cd.days[cd.days.length - 1].day);
+  const months = [];
+  for (let m = new Date(first.getFullYear(), first.getMonth(), 1); m <= last && months.length < 8; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) months.push(m);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const cal = (m) => {
+    let h = `<div class="cpx-cal"><div class="mh">${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m.getMonth()]} ${m.getFullYear()}</div><div class="g">${["S", "M", "T", "W", "T", "F", "S"].map((x) => `<span class="wd">${x}</span>`).join("")}`;
+    for (let i = 0; i < m.getDay(); i++) h += "<span></span>";
+    for (let d = new Date(m); d.getMonth() === m.getMonth(); d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+      const x = by[iso(d)], t = +d === +today;
+      h += `<span class="d${x ? " " + x.state : ""}${t ? " tdy" : ""}"${x ? ` title="${esc(`${fdy(d)}: ${x.state === "planned" ? "crew planned" : x.state === "today" ? "crew on site today" : "crew on site"}${x.crews > 1 ? ` (${x.crews} crews)` : ""}`)}"` : ""}>${d.getDate()}${x && x.crews > 1 ? `<sup>${x.crews}</sup>` : ""}</span>`;
+    }
+    return h + "</div></div>";
+  };
+  return `<div class="cpx-cdh"><b>Crew on site</b><span class="cpx-sub">${plural(cd.done, "day")} done${cd.planned - cd.done > 0 ? ` · ${plural(cd.planned - cd.done, "day")} planned` : ""}</span>
+      <span class="cpx-leg cpx-r"><span><i style="background:var(--cpx-on)"></i>On site</span><span><i style="background:#fff;border:2px solid var(--cpx-on)"></i>Planned</span></span></div>
+    <div class="cpx-cals">${months.map(cal).join("")}</div>`;
+}
+
+function whereHtml(p, d, today) {
+  const c = stepOf(p);
+  const S = d?.stages || ["Scheduled", "On site", "Finishing", "Complete"].map((label, i) => ({ label, state: c === 3 || i < c ? "done" : i === c ? "now" : "next" }));
+  return `<div class="cpx-hd"><h2>Where it is</h2><span class="cpx-sub cpx-todayl"><b>Today:</b> ${esc(todayLine(p, d, today))}</span></div>
+    <ol class="cpx-steps">${S.map((x, i) => `<li class="${x.state}"><i>${x.state === "done" ? "✓" : i + 1}</i><b>${esc(x.label)}</b><small>${x.caption ? esc(x.caption) + (x.date ? " " + fdy(x.date) : "") : ""}</small></li>`).join("")}</ol>
+    ${d ? crewCal(d.crew_days, today) : `<div class="cpx-loading sm">Loading the crew's days…</div>`}`;
+}
+
+// ── updates and issues OnPoint shared (12/14) ───────────────────────────────
+function updHtml(d) {
+  const U = d.updates || [];
+  const open = U.filter((x) => x.status === "open").length;
+  return `<section class="card cpx-c${open ? " cpx-updw" : ""}" id="cpxUpdCard"><div class="cpx-hd"><h2>Updates and issues</h2><span class="cpx-sub">${open ? `${plural(open, "open issue")}` : U.length ? "from your OnPoint team" : ""}</span></div>
+    ${U.length ? `<div class="cpx-ups">${U.map((x) => updateRow(x, { showProject: false })).join("")}</div>` : `<div class="cpx-empty">No issues reported. Your project manager posts any issue or date change here.</div>`}</section>`;
+}
+
+// ── money (12/14): the contract from the customer's side, then the invoices ──
+function moneyHtml(p) {
+  const k = p.contract_parts;
+  const rows = [];
+  if (k) {
+    rows.push(["Original contract", m2(k.original)]);
+    if (k.approved || k.n_approved) rows.push([`Approved change orders${k.n_approved ? ` (${k.n_approved})` : ""}`, m2(k.approved)]);
+  }
+  rows.push(["Contract total", m2(p.contract), "t"]);
+  if (k && k.pending) rows.push([`Waiting on your answer (${k.n_pending})`, m2(k.pending), "w"]);
+  rows.push(["Invoiced", m2(p.invoiced)], ["Paid", m2(p.paid)], ["Open balance", m2(p.open), p.past_due > 0 ? "bad" : ""]);
+  if (p.contract > p.invoiced) rows.push(["Still to bill", m2(p.contract - p.invoiced), "q"]);
+  return `<table class="cpx-lines cpx-money"><tbody>${rows.map(([l, v, c]) => `<tr class="${c || ""}"><td>${esc(l)}</td><td class="r">${v}</td></tr>`).join("")}</tbody></table>`;
 }
 
 // ── photos ──────────────────────────────────────────────────────────────────
@@ -104,7 +192,7 @@ function photosHtml(d, counts, n) {
   if (!d) return head + (total ? `<div class="cpx-loading sm">Loading photos…</div>` : `<div class="cpx-empty">No photos yet. Your project manager shares before, progress and completion photos here as the work happens.</div>`);
   if (!total) return head + `<div class="cpx-empty">No photos yet. Your project manager shares before, progress and completion photos here as the work happens.</div>`;
   const L = d.photos.filter((x) => ui.set === "all" || x.set === ui.set);
-  const cap = 48 + ui.more * 96, shown = L.slice(0, cap);
+  const cap = 120 + ui.more * 120, shown = L.slice(0, cap);
   const byDay = [];
   for (const x of shown) {
     const k = x.date || "";
@@ -114,7 +202,8 @@ function photosHtml(d, counts, n) {
   let ix = 0;
   return head + `<div class="cpx-gal">${byDay.map((g) => `<div class="cpx-gday"><div class="cpx-gdh">${g.k ? fdy(g.k) : "Undated"} <span>${g.L.length}</span></div>
     <div class="cpx-gg">${g.L.map((x) => `<button type="button" class="cpx-gi${x.kind === "video" ? " vid" : ""}" data-ix="${ix++}" aria-label="${esc(`${SETS[x.set]} ${x.kind}${x.date ? " from " + fdy(x.date) : ""}`)}">
-      ${x.kind === "image" ? `<img src="${esc(x.thumb)}" alt="" loading="lazy" decoding="async">` : `<span class="pl">▶</span><span class="vl">Video</span>`}
+      ${x.kind === "image" ? `<img data-src="${esc(x.thumb)}" alt="" decoding="async" width="360" height="270">` : `<span class="pl">▶</span><span class="vl">Video</span>`}
+      ${x.kind === "image" ? `<span class="nx">Photo can't be previewed. Tap to open.</span>` : ""}
       ${ui.set === "all" ? `<span class="tg">${SETS[x.set]}</span>` : ""}</button>`).join("")}</div></div>`).join("")}</div>
     ${L.length > cap ? `<button type="button" class="pd-btn cpx-more" data-phmore="1">Show more (${L.length - cap} left)</button>` : ""}`;
 }
@@ -123,7 +212,7 @@ function photosHtml(d, counts, n) {
 function invoicesHtml(d, openId) {
   const I = d.invoices;
   const open = I.filter((i) => i.balance > 0).reduce((s, i) => s + i.balance, 0);
-  const head = `<div class="cpx-hd"><h2>Invoices</h2><span class="cpx-sub">${plural(I.length, "invoice")}${open > 0 ? ` · ${m0(open)} open` : I.length ? " · all paid" : ""}</span></div>`;
+  const head = `<div class="cpx-hd"><h2>${d.legacy ? "Invoices" : "Money"}</h2><span class="cpx-sub">${plural(I.length, "invoice")}${open > 0 ? ` · ${m0(open)} open` : I.length ? " · all paid" : ""}</span></div>${d.legacy ? "" : moneyHtml(d)}<div class="cpx-k cpx-mt">Invoices</div>`;
   if (!I.length) return head + `<div class="cpx-empty">No invoices yet.</div>`;
   return head + `<div class="cpx-il">${I.map((i) => `<details class="cpx-iv" id="inv-${esc(i.id)}"${String(openId) === String(i.id) ? " open" : ""}>
     <summary><span class="no">#${esc(i.doc || "")}</span><span class="dt">${fdy(i.date)}</span><span class="am">${m2(i.amount)}</span><span class="cpx-sc">${invChip(i)}</span><span class="cv" aria-hidden="true">›</span></summary>
@@ -189,7 +278,7 @@ function coHtml(d) {
 }
 
 // ── wiring ──────────────────────────────────────────────────────────────────
-export function wireProject(D, id, hash, { signal, reload }) {
+export function wireProject(D, id, hash, { signal, reload, setUnread }) {
   const sig = { signal };
   const q = new URLSearchParams((hash.split("?")[1] || ""));
   ui.set = SETS[q.get("photos")] ? q.get("photos") : "all";
@@ -201,11 +290,37 @@ export function wireProject(D, id, hash, { signal, reload }) {
   const fill = () => {
     if (!document.getElementById("cpxPName")) return false;
     const set = (k, h) => { const e = document.getElementById(k); if (e) e.innerHTML = h; };
-    set("cpxCo", coHtml(d));
-    set("cpxPhotos", photosHtml(d));
+    const cd = d.crew_days;
+    if (!d.legacy && cd && cd.planned) {   // 12/14: the PM's record of days on site, when there is one
+      const el = document.getElementById("cpxWdM");
+      if (el) el.outerHTML = meter("Days on site", cd.done, `of ${cd.planned}`, pct(cd.done, cd.planned), G[p.group].c,
+        cd.today ? "a crew is on site today" : cd.next ? `next crew day ${fdy(cd.next)}` : p.group === "done" ? "all done" : `${plural(cd.planned - cd.done, "day")} to go`, "cpxWdM");
+    }
+    if (!d.legacy) {
+      set("cpxWhere", whereHtml(p, d, pd(d.today)));
+      set("cpxUpd", updHtml(d));
+      set("cpxCo", coHtml(d));
+      set("cpxPhotos", photosHtml(d));
+      set("cpxDocs", docsHtml(d));
+    }
     set("cpxPinv", invoicesHtml(d, q.get("inv")));
-    set("cpxDocs", docsHtml(d));
+    lazyImages(document.getElementById("cpx"));
+    markRead();
     return true;
+  };
+  // 12/14: opening the project reads its updates (they stay marked "New" on this view)
+  let marked = false;
+  const markRead = () => {
+    const ids = d.unread_ids || [];
+    if (marked || !ids.length || isPreview()) return;
+    marked = true;
+    capi("/notices/read", { method: "POST", body: JSON.stringify({ ids }) }).then((r) => {
+      const u = D.unread || { total: 0, by_project: {} };
+      if (u.by_project) delete u.by_project[id];
+      setUnread?.(Math.max(0, (u.total || 0) - (r.marked || 0)));
+      d.unread_ids = [];
+      if (cache[id]) cache[id].d.unread_ids = [];
+    }).catch(() => {});
   };
   const go = (fresh) => {
     const c = cache[id];
@@ -214,7 +329,7 @@ export function wireProject(D, id, hash, { signal, reload }) {
       if (signal.aborted) return;
       d = x;
       if (!fill()) return;
-      const target = q.get("co") ? "cpxCoCard" : q.get("photos") ? "cpxPhotos" : q.get("inv") ? (q.get("inv") === "1" ? "cpxPinv" : `inv-${q.get("inv")}`) : null;
+      const target = q.get("co") ? "cpxCoCard" : q.get("updates") ? "cpxUpdCard" : q.get("photos") ? "cpxPhotos" : q.get("inv") ? (q.get("inv") === "1" ? "cpxPinv" : `inv-${q.get("inv")}`) : null;
       if (target && !fresh) setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
     }).catch((e) => {
       if (signal.aborted) return;
@@ -232,9 +347,10 @@ export function wireProject(D, id, hash, { signal, reload }) {
       ui.set = t.dataset.set; ui.more = 0;
       const pc = p.photos || {};
       document.getElementById("cpxPhotos").innerHTML = photosHtml(d, pc, (pc.before || 0) + (pc.progress || 0) + (pc.completion || 0));
+      lazyImages(document.getElementById("cpxPhotos"));
       return;
     }
-    if (t.dataset.phmore) { ui.more++; document.getElementById("cpxPhotos").innerHTML = photosHtml(d); return; }
+    if (t.dataset.phmore) { ui.more++; document.getElementById("cpxPhotos").innerHTML = photosHtml(d); lazyImages(document.getElementById("cpxPhotos")); return; }
     if (t.dataset.ix && d) {
       const L = d.photos.filter((x) => ui.set === "all" || x.set === ui.set);
       openLightbox(L, Number(t.dataset.ix), p.name);

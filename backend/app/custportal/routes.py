@@ -369,14 +369,32 @@ def _project_ids(conn, cq):
     return ids
 
 
+def _legacy_ids(conn, cq, exclude=None):
+    """12/14: QuickBooks-era records under the customer: sub-customers in the tree
+    that aren't app projects (old ones named for the customer's people, e.g. a buyer)
+    but carry invoices, plus invoices billed to the company itself. Shown with the
+    finished work so the customer sees ALL their history."""
+    tree = _tree_ids(conn, cq)
+    with_app = {str(r[0]) for r in conn.execute(X("""
+        SELECT qc.qbo_id FROM qbo_customers qc JOIN projects p ON p.qbo_customer_id = qc.id
+        WHERE qc.qbo_id IN :i""", "i"), {"i": list(tree)}).all()}
+    rest = [i for i in tree if i not in with_app and i not in (exclude or set())]
+    if not rest:
+        return set()
+    return {str(r[0]) for r in conn.execute(X("""SELECT DISTINCT customer_qbo_id FROM qbo_transactions
+                                                WHERE entity_type = 'Invoice' AND customer_qbo_id IN :i""", "i"), {"i": rest}).all()}
+
+
 def _own(conn, c, qbo_id):
-    if str(qbo_id) not in _project_ids(conn, c["customer_qbo_id"]):
+    if str(qbo_id) not in _project_ids(conn, c["customer_qbo_id"]) and str(qbo_id) not in _legacy_ids(conn, c["customer_qbo_id"]):
         raise HTTPException(404, "Project not found")
 
 
 @router.get("/me")
 def me(c=Depends(customer)):
-    return {"customer": c["display_name"], "name": c["name"], "email": c["email"], "preview": bool(c.get("preview"))}
+    from app.custportal.alerts import unread_counts
+    return {"customer": c["display_name"], "name": c["name"], "email": c["email"], "preview": bool(c.get("preview")),
+            "unread": unread_counts(c)["total"]}
 
 
 def _sched(conn, ids):
@@ -660,6 +678,7 @@ import re
 import tempfile
 import threading
 import time as _time
+from collections import deque
 from datetime import date as _date
 
 from fastapi.responses import Response
@@ -671,7 +690,8 @@ IMG_EXT = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"}
 VID_EXT = {"mp4", "mov", "webm", "m4v"}
 IMG_W = (360, 800, 1600)
 IMG_MAX_BYTES = 60 * 1024 * 1024
-_IMG_DIR = os.path.join(tempfile.gettempdir(), "cpx_img")
+# 12/14: CPX_IMG_DIR can point at a kept volume so thumbnails survive a deploy
+_IMG_DIR = os.getenv("CPX_IMG_DIR") or os.path.join(tempfile.gettempdir(), "cpx_img")
 _dash_cache, _dash_lock = {}, threading.Lock()
 DASH_TTL = 60
 
@@ -694,8 +714,13 @@ def _sig(doc_id, exp):
     return hmac.new(JWT_SECRET.encode(), f"cpx-img:{doc_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
+IMG_URL_WEEK = 7 * 86400
+
+
 def _img_url(doc_id, w=360):
-    exp = (int(_time.time()) // 86400 + 2) * 86400        # stable for a day, so the browser can cache it
+    # 12/14: the same URL for a whole week (it was a day), so the browser keeps the
+    # photo in its cache across visits; valid for one more week after that.
+    exp = (int(_time.time()) // IMG_URL_WEEK + 2) * IMG_URL_WEEK
     return f"/api/customer-portal/img/{doc_id}?w={w}&x={exp}&s={_sig(doc_id, exp)}"
 
 
@@ -755,9 +780,11 @@ def _portfolio(conn, cq, only=None):
     from app.pm.lifecycle import today_local
     today = today_local()
     pids = _project_ids(conn, cq)
+    legacy = _legacy_ids(conn, cq)            # 12/14: QuickBooks-era records, with the history
     if only is not None:
         pids = {only} & pids
-    if not pids:
+        legacy = {only} & legacy
+    if not pids and not legacy:
         return today, {}, []
     base = conn.execute(X("""
         SELECT qc.qbo_id, qc.display_name, p.id pid, p.status pst,
@@ -766,7 +793,7 @@ def _portfolio(conn, cq, only=None):
                pfs.estimate_line_amt contract
         FROM qbo_customers qc JOIN projects p ON p.qbo_customer_id = qc.id
         LEFT JOIN project_financial_summary pfs ON pfs.qbo_customer_id = qc.id
-        WHERE qc.qbo_id IN :ids""", "ids"), {"ids": list(pids)}).mappings().all()
+        WHERE qc.qbo_id IN :ids""", "ids"), {"ids": list(pids) or ["-"]}).mappings().all()
     projs = {}
     for r in base:
         if r["st"] == "canceled" or r["pst"] == "canceled":
@@ -774,9 +801,23 @@ def _portfolio(conn, cq, only=None):
         projs[str(r["qbo_id"])] = {"id": str(r["qbo_id"]), "name": r["display_name"], "_pid": r["pid"], "_st": r["st"], "_pst": r["pst"],
                                   "contract": float(r["contract"] or 0), "ranges": [], "pms": [],
                                   "_nw": set(), "_wo": False}
+    # 12/14: the contract = what they agreed to (accepted estimates + approved change
+    # orders), not every estimate line on file. Falls back to the summary when the
+    # project has no QuickBooks estimate.
+    from app.custportal.detail import contracts as _contracts
+    for e, k in _contracts(conn, list(projs)).items():
+        if k["contract"] > 0:
+            projs[e]["contract"] = k["contract"]
+        projs[e]["_k"] = k
+    if legacy:
+        for r in conn.execute(X("SELECT qbo_id, display_name, is_project FROM qbo_customers WHERE qbo_id IN :i", "i"),
+                              {"i": list(legacy)}).mappings():
+            projs[str(r["qbo_id"])] = {"id": str(r["qbo_id"]), "name": r["display_name"], "_pid": None, "_st": "completed",
+                                      "_pst": "completed", "contract": 0.0, "ranges": [], "pms": [], "_nw": set(), "_wo": False,
+                                      "legacy": True, "company": str(r["qbo_id"]) == str(cq)}
     if not projs:
         return today, {}, []
-    by_pid = {p["_pid"]: p for p in projs.values()}
+    by_pid = {p["_pid"]: p for p in projs.values() if p["_pid"] is not None}
     items = conn.execute(X("""
         SELECT psi.id, psi.project_id, psi.start_date, psi.end_date, psi.overage_days, psi.status, psi.non_working,
                ph.name pk, ph.seq
@@ -877,6 +918,14 @@ def _portfolio(conn, cq, only=None):
         if g == "done":
             p["wd_done"] = p["wd_total"]
         p["ranges"] = [{k: r[k] for k in ("s", "e", "ov", "pk")} for r in rs]
+        k = p.pop("_k", None)
+        if k:
+            p["contract_parts"] = {"original": k["original"], "approved": k["approved"], "pending": k["pending"],
+                                   "n_approved": k["n_approved"], "n_pending": k["n_pending"]}
+        if p.get("legacy"):          # QuickBooks-era record: its invoices are its history
+            ds = sorted(str(i["txn_date"]) for i in P if i["txn_date"])
+            p["start"], p["end"] = (ds[0] if ds else None), (ds[-1] if ds else None)
+            p["group"], p["status"], p["wd_total"], p["wd_done"] = "done", "Complete", 0, 0
         for k in ("_pid", "_st", "_pst", "_nw", "_wo"):
             p.pop(k, None)
     return today, projs, inv
@@ -933,11 +982,14 @@ def _build_dashboard(c):
                                   {"e": ids, "f": list(PHOTO_FOLDERS)}).mappings():
                 counts.setdefault(str(r["entity_id"]), {})[PHOTO_FOLDERS[r["folder"]]] = int(r["n"])
         recent = _photo_rows(conn, ids, since=datetime.utcnow() - timedelta(days=90), limit=400)
-        cover, warm = {}, []
+        cover, warm, ahead, per = {}, [], [], {}
         for ph in _photo_rows(conn, [p for p in ids if projs[p]["group"] != "done"], limit=600):
             if ph["kind"] == "image" and ph["project"] not in cover:
                 cover[ph["project"]] = ph["thumb"]
                 warm.append(ph["id"])
+            elif ph["kind"] == "image" and per.get(ph["project"], 0) < 36:
+                per[ph["project"]] = per.get(ph["project"], 0) + 1      # 12/14: an active project's newest
+                ahead.append(ph["id"])                                   # photos, ready before it's opened
         waiting = []
         for e in ids:
             if projs[e]["group"] == "done" and not projs[e]["open"]:
@@ -995,7 +1047,9 @@ def _build_dashboard(c):
             warm.append(ph["id"])
     acts += list(grp.values())
     acts.sort(key=lambda a: (a["date"] or "", a["kind"] == "photos"), reverse=True)
-    _warm(warm[:80])
+    _warm(list(dict.fromkeys(warm[:80] + ahead[:240])))
+    from app.custportal.alerts import sync_auto      # 12/14: automatic customer updates
+    sync_auto(projs, inv, waiting, recent, today)
 
     return {"customer": c["display_name"], "name": c["name"], "today": str(today),
             "projects": sorted(projs.values(), key=lambda p: (["onsite", "soon", "sched", "done"].index(p["group"]),
@@ -1016,7 +1070,8 @@ def dashboard(fresh: int = 0, c=Depends(customer)):
         out = _build_dashboard(c)
         with _dash_lock:
             _dash_cache[key] = (_time.time(), out)
-    return {**out, "name": c["name"]}
+    from app.custportal.alerts import unread_counts
+    return {**out, "name": c["name"], "unread": unread_counts(c), "preview": bool(c.get("preview"))}
 
 
 def _invoice_lines(conn, qbo_ids):
@@ -1057,7 +1112,7 @@ def project_detail(qbo_id: str, c=Depends(customer)):
         if not p:
             raise HTTPException(404, "Project not found")
         photos = _photo_rows(conn, [qbo_id])
-        _warm([x["id"] for x in photos if x["kind"] == "image"][:48])
+        _warm([x["id"] for x in photos if x["kind"] == "image"][:400])     # 12/14: the whole gallery, newest first
         lines = _invoice_lines(conn, [i["qbo_id"] for i in inv])
         docs = _doc_rows(conn, qbo_id)
         cos = _co_details(conn, qbo_id, _cos(conn, qbo_id), docs)
@@ -1076,8 +1131,15 @@ def project_detail(qbo_id: str, c=Depends(customer)):
         o.update(lines.get(o["id"], {}))
         o["payments"] = sorted(({"date": x["date"], "amount": x["amount"]} for x in i["payments"]), key=lambda x: x["date"])
         invs.append(o)
+    # 12/14: where it is (four steps), the crew's days on site (no names), what OPI told them
+    from app.custportal.detail import stages, crew_days
+    from app.custportal.alerts import project_issues
+    with engine.connect() as conn:
+        days = crew_days(conn, qbo_id, today) if not p.get("legacy") else {"days": [], "done": 0, "planned": 0}
+        issues, unread = project_issues(conn, c, str(qbo_id))
     return {**p, "today": str(today), "customer": c["display_name"], "photos": photos, "invoices": invs,
-            "documents": shared, "change_orders": cos}
+            "documents": shared, "change_orders": cos, "stages": stages(p, today), "crew_days": days, "updates": issues,
+            "unread_ids": unread}
 
 
 @router.get("/img/{doc_id}")
@@ -1088,7 +1150,18 @@ def image(doc_id: int, w: int = 360, x: int = 0, s: str = ""):
     if x < _time.time() or not hmac.compare_digest(s or "", _sig(doc_id, x)):
         raise HTTPException(403, "This photo link has expired. Reload the page.")
     w = min(IMG_W, key=lambda v: abs(v - w))
-    return Response(content=_render(doc_id, w), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    # 12/14: the bytes behind a signed URL never change: cache until the link expires
+    age = max(60, min(int(x - _time.time()), 14 * 86400))
+    global _asking
+    with _ask_lock:
+        _asking += 1               # 12/14: photos on the customer's screen go before background warming
+    try:
+        body = _render(doc_id, w)
+    finally:
+        with _ask_lock:
+            _asking -= 1
+    return Response(content=body, media_type="image/jpeg",
+                    headers={"Cache-Control": f"private, max-age={age}, immutable"})
 
 
 def _render(doc_id, w, quiet=False):
@@ -1104,19 +1177,41 @@ def _render(doc_id, w, quiet=False):
         raise HTTPException(404, "Photo not found")
     if (d["size_bytes"] or 0) > IMG_MAX_BYTES:
         raise HTTPException(413, "Photo too large")
+    with _render_sem:          # 12/14: a few at a time (memory on a small server; S3 TLS under load)
+        if os.path.exists(path):          # made by another request while this one waited
+            with open(path, "rb") as fh:
+                return fh.read()
+        return _render_now(d, w, path)
+
+
+def _heif():
+    global _heif_ok
+    with _heif_lock:          # register the HEIC reader once, not per photo from many threads
+        if _heif_ok is None:
+            try:
+                import pillow_heif
+                pillow_heif.register_heif_opener()
+                _heif_ok = True
+            except Exception:
+                _heif_ok = False
+    return _heif_ok
+
+
+def _render_now(d, w, path):
     import io
     from PIL import Image, ImageOps
     from app.s3 import AWS_BUCKET, s3_client
     data = s3_client.get_object(Bucket=AWS_BUCKET, Key=d["s3_key"])["Body"].read()
     try:
         if _ext(d["original_filename"]) in ("heic", "heif") or "hei" in (d["content_type"] or ""):
-            import pillow_heif
-            pillow_heif.register_heif_opener()
+            _heif()
         im = Image.open(io.BytesIO(data))
+        if im.format == "JPEG":
+            im.draft("RGB", (w * 2, w * 2))      # 12/14: decode a big camera JPEG at 1/2-1/8 size (much faster)
         im = ImageOps.exif_transpose(im).convert("RGB")
         im.thumbnail((w, w * 2) if w < 1600 else (w, w))
         buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=80 if w < 1600 else 85, optimize=True, progressive=True)
+        im.save(buf, "JPEG", quality=74 if w < 800 else 80 if w < 1600 else 85, optimize=True, progressive=True)
         out = buf.getvalue()
     except Exception:
         raise HTTPException(415, "This photo can't be shown in the browser")
@@ -1133,32 +1228,52 @@ def _render(doc_id, w, quiet=False):
 
 _warm_lock = threading.Lock()
 _warming = set()
+_warm_q = deque()
+_warm_workers = []
+WARM_WORKERS, WARM_MAX = 2, 3000
+_asking, _ask_lock = 0, threading.Lock()     # photo requests being answered right now
+_render_sem = threading.BoundedSemaphore(int(os.getenv("CPX_RENDER_MAX", "4")))
+_heif_lock, _heif_ok = threading.Lock(), None
 
 
 def _warm(doc_ids, w=360):
-    """Make the first thumbnails of a gallery in the background (4 at a time), so the
-    page's photos appear quickly the first time anyone opens the project."""
+    """Make a gallery's thumbnails in the background so its photos appear quickly the
+    first time anyone opens the project. 12/14: one shared queue and two workers for
+    the whole app (was a new pool per page view); the latest page's photos go first,
+    and photos someone is looking at right now go before any of them."""
     todo = [i for i in doc_ids if not os.path.exists(os.path.join(_IMG_DIR, f"{i}_{w}.jpg"))]
     with _warm_lock:
         todo = [i for i in todo if i not in _warming]
         _warming.update(todo)
-    if not todo:
-        return
+        for i in reversed(todo):
+            _warm_q.appendleft((i, w))
+        while len(_warm_q) > WARM_MAX:
+            _warming.discard(_warm_q.pop()[0])
+        while todo and len(_warm_workers) < WARM_WORKERS:
+            t = threading.Thread(target=_warm_worker, daemon=True)
+            _warm_workers.append(t)
+            t.start()
 
-    def run():
-        from concurrent.futures import ThreadPoolExecutor
 
-        def one(i):
-            try:
-                _render(i, w)
-            except Exception:
-                pass
-            finally:
-                with _warm_lock:
-                    _warming.discard(i)
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            list(ex.map(one, todo))
-    threading.Thread(target=run, daemon=True).start()
+def _warm_worker():
+    while True:
+        with _warm_lock:
+            job = _warm_q.popleft() if _warm_q else None
+            if job is None:
+                _warm_workers.remove(threading.current_thread())
+                return
+        i, w = job
+        try:
+            for _ in range(200):          # let the photos someone is looking at go first (up to 10 s)
+                if _asking <= 0:
+                    break
+                _time.sleep(0.05)
+            _render(i, w)
+        except Exception:
+            pass
+        finally:
+            with _warm_lock:
+                _warming.discard(i)
 
 
 @router.get("/file/{doc_id}/view")
@@ -1169,3 +1284,8 @@ def file_view(doc_id: int, c=Depends(customer)):
         d = _doc_for_customer(conn, c, doc_id)
     return {"url": signed_file_url(d["s3_key"], disposition="inline", content_type=MIME.get(_ext(d["original_filename"]))),
             "name": d["original_filename"]}
+
+
+# 12/14: customer updates (alerts.py) and access for every customer (accounts.py)
+# add their endpoints to this router.
+from app.custportal import alerts as _alerts, accounts as _accounts  # noqa: E402,F401

@@ -156,3 +156,112 @@ export function openLightbox(items, i = 0, title = "") {
   show(i);
   lb.querySelector("#cpxLbX").focus();
 }
+
+// ── photos load fast (12/14) ────────────────────────────────────────────────
+// Grid photos are <img data-src>: the src is set only when the tile is near the
+// screen (IntersectionObserver, 600px ahead), so a project with hundreds of photos
+// asks the server for the ones the customer can see. A photo that can't be shown
+// (e.g. an odd format) gets a plain tile instead of a broken image.
+let lazyIO = null;
+export function lazyImages(root) {
+  const imgs = root.querySelectorAll("img[data-src]");
+  if (!imgs.length) return;
+  const load = (im) => {
+    if (!im.dataset.src) return;
+    im.addEventListener("load", () => im.closest(".cpx-gi, .cv")?.classList.add("ok"), { once: true });
+    im.addEventListener("error", () => { const t = im.closest(".cpx-gi"); if (t) { t.classList.add("bad"); im.remove(); } }, { once: true });
+    im.src = im.dataset.src;
+    im.removeAttribute("data-src");
+  };
+  if (!("IntersectionObserver" in window)) { imgs.forEach(load); return; }
+  lazyIO ||= new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) { lazyIO.unobserve(e.target); load(e.target); }
+  }, { rootMargin: "600px 400px" });
+  imgs.forEach((im) => lazyIO.observe(im));
+}
+
+// ── where the project is (12/14) ────────────────────────────────────────────
+// Scheduled → On site → Finishing → Complete; `stages` from the project detail, or
+// worked out from the card's status on the dashboard.
+const STEP_OF = { "Dates being set": 0, Scheduled: 0, "Starting soon": 0, "On hold": 0, "On site now": 1, "In progress": 1, "Finishing up": 2, Complete: 3 };
+export const stepOf = (p) => STEP_OF[p.status] ?? 0;
+export function miniSteps(p) {
+  const c = stepOf(p), L = ["Scheduled", "On site", "Finishing", "Complete"];
+  return `<span class="cpx-ms" aria-label="${esc(`Stage: ${L[c]}`)}" title="${esc(L.map((l, i) => (i === c ? `[${l}]` : l)).join(" → "))}">${L.map((l, i) => `<i class="${i < c || c === 3 ? "d" : i === c ? "n" : ""}"></i>`).join("")}<em>${esc(L[c])}</em></span>`;
+}
+
+// ── updates (12/14): what OnPoint told the customer + automatic ones ─────────
+export const UPD = {
+  issue: ["!", "warn", "Issue"], issue_resolved: ["✓", "good", "Resolved"], schedule: ["◷", "info", "Dates"], message: ["✉", "info", "Note"],
+  change_order: ["!", "warn", "Change order"], invoice_due: ["$", "info", "Invoice due"], invoice_overdue: ["$", "bad", "Past due"], photos: ["▣", "v", "Photos"],
+};
+export function fwhen(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.length > 10 ? iso + "Z" : iso + "T12:00:00");
+  return isNaN(d) ? "" : `${MON[d.getMonth()]} ${d.getDate()}${d.getFullYear() !== new Date().getFullYear() ? ", " + d.getFullYear() : ""}`;
+}
+export function updateRow(x, { showProject = true } = {}) {
+  const [ic, k] = UPD[x.kind] || ["•", "q"];
+  const st = x.status === "open" ? chip("Open", "warn") : x.status === "resolved" ? chip(`Resolved${x.resolved_at ? " " + fwhen(x.resolved_at) : ""}`, "good") : "";
+  return `<a class="cpx-up${x.unread ? " new" : ""}" href="${esc(x.link || "#/client")}" data-nid="${x.id}">
+    <span class="ic cpx-${k}">${ic}</span>
+    <span class="t"><b>${esc(x.title)}${x.unread ? ` <span class="cpx-newdot">New</span>` : ""}</b>${x.body ? `<span class="bd">${esc(x.body)}</span>` : ""}
+      <small>${showProject && x.project_name ? `${esc(x.project_name)} · ` : ""}${fwhen(x.at)}</small>${st ? `<span class="st">${st}</span>` : ""}</span></a>`;
+}
+
+// The Updates panel (from the header bell). onChange(unreadTotal) after anything is read.
+export async function openUpdates(onChange) {
+  document.getElementById("cpxUp")?.remove();
+  const box = document.createElement("div");
+  box.id = "cpxUp";
+  box.className = "cpx-upd";
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-modal", "true");
+  box.setAttribute("aria-label", "Updates");
+  box.innerHTML = `<div class="cpx-upd-p"><div class="cpx-upd-h"><b>Updates</b><button type="button" class="pd-btn" id="cpxUpAll" hidden>Mark all as read</button>
+      <button type="button" class="cpx-upd-x" id="cpxUpX" aria-label="Close">✕</button></div>
+    <div class="cpx-upd-l" id="cpxUpL"><div class="cpx-loading sm">Loading…</div></div>
+    <div class="cpx-upd-f" id="cpxUpF"></div></div>`;
+  document.body.appendChild(box);
+  const prev = document.activeElement;
+  const ac = new AbortController(), sig = { signal: ac.signal };
+  const close = () => { ac.abort(); box.remove(); prev?.focus?.(); };
+  box.querySelector("#cpxUpX").addEventListener("click", close, sig);
+  box.addEventListener("click", (e) => { if (e.target === box) close(); }, sig);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, sig);
+  window.addEventListener("hashchange", close, sig);
+  box.querySelector("#cpxUpX").focus();
+  let d;
+  const draw = () => {
+    const L = box.querySelector("#cpxUpL");
+    L.innerHTML = d.items.length ? d.items.map((x) => updateRow(x)).join("") : `<div class="cpx-empty">No updates yet. When there's news about your projects (an issue, new dates, a change order or invoice, new photos) it shows here.</div>`;
+    box.querySelector("#cpxUpAll").hidden = !d.unread;
+    const f = box.querySelector("#cpxUpF");
+    f.innerHTML = d.preview ? `<span class="cpx-sub">Staff preview: the customer's own read marks and email setting aren't shown.</span>`
+      : d.email ? `<label class="cpx-sw"><input type="checkbox" id="cpxUpEm"${d.email_alerts ? " checked" : ""}> <span>Email me updates at <b>${esc(d.email)}</b></span></label>`
+        : `<span class="cpx-sub">Want updates by email? Ask your project manager to add your email to your portal access.</span>`;
+    f.querySelector("#cpxUpEm")?.addEventListener("change", async (e) => {
+      const on = e.target.checked;
+      e.target.disabled = true;
+      try { await capi("/settings", { method: "POST", body: JSON.stringify({ email_alerts: on }) }); d.email_alerts = on; }
+      catch (err) { e.target.checked = !on; alert(err.message); }
+      finally { e.target.disabled = false; }
+    }, sig);
+  };
+  const read = async (body) => {
+    if (d.preview) return;
+    try { await capi("/notices/read", { method: "POST", body: JSON.stringify(body) }); } catch (_) { return; }
+    for (const x of d.items) if (body.all || (body.ids || []).includes(x.id)) x.unread = false;
+    d.unread = d.items.filter((x) => x.unread).length;
+    onChange?.(d.unread);
+  };
+  box.querySelector("#cpxUpAll").addEventListener("click", async () => { await read({ all: true }); draw(); }, sig);
+  box.querySelector("#cpxUpL").addEventListener("click", (e) => {
+    const a = e.target.closest("[data-nid]");
+    if (!a) return;
+    const id = Number(a.dataset.nid), x = d.items.find((y) => y.id === id);
+    if (x?.unread) read({ ids: [id] });
+  }, sig);
+  try { d = await capi("/notices"); draw(); }
+  catch (e) { box.querySelector("#cpxUpL").innerHTML = `<div class="cpx-empty cpx-badt">${esc(e.message)}</div>`; }
+}

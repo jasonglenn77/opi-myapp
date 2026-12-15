@@ -16,7 +16,7 @@
 import { showAuth } from "../shell.js";
 import {
   KEY, PKEY, ctoken, isPreview, clearSession, DAY as DAYMS, capi, esc, pd, days, fd, fdy, range, m$, m0, pct, plural, ini, G, ORDER, tone, chip, invChip,
-  SETS, MON, wireTips, swap,
+  SETS, MON, wireTips, swap, lazyImages, miniSteps, openUpdates,
 } from "./client-ui.js";
 import { projectHtml, wireProject } from "./client-project.js";
 
@@ -53,11 +53,30 @@ function frame(inner, d) {
       <a class="cpx-brand" href="#/client" aria-label="Your projects"><img src="/assets/opi-wordmark-light.webp" alt="" width="40" height="40">
         <span><b>OnPoint Installers</b><small>Customer portal</small></span></a>
       ${who}
+      ${d ? bellHtml(d) : ""}
       ${d && !isPreview() ? `<button type="button" class="cpx-out" id="cpxOut">Sign out</button>` : ""}
     </div></header>
     <main class="cpx-main">${inner}</main>
     <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</footer>
   </div>`;
+}
+
+// 12/14: the Updates bell, with the number not read yet.
+function bellHtml(d) {
+  const n = d.unread?.total || 0;
+  return `<button type="button" class="cpx-bell" id="cpxBell" aria-label="${n ? `Updates, ${n} new` : "Updates"}" aria-haspopup="dialog">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/></svg>
+    <span>Updates</span>${n ? `<span class="n" id="cpxBellN">${n > 99 ? "99+" : n}</span>` : ""}</button>`;
+}
+function setUnread(n) {
+  if (!D) return;
+  D.unread = { ...(D.unread || {}), total: n };
+  if (!n) D.unread.by_project = {};
+  const b = document.getElementById("cpxBell");
+  if (b) b.outerHTML = bellHtml(D);
+  document.getElementById("cpxBell")?.addEventListener("click", () => openUpdates(setUnread), pageSignal() ? { signal: pageSignal() } : undefined);
+  const nb = document.getElementById("cpxNews");
+  if (nb) nb.outerHTML = newsHtml();
 }
 
 // 12/9 (owner): the website's Customer Login lands here. With no session, the
@@ -183,7 +202,7 @@ export async function clientPage() {
     swap(() => {
       r.innerHTML = frame(projectHtml(D, id), D);
       const signal = wireCommon(r);
-      wireProject(D, id, hash, { signal, reload: () => load(true) });
+      wireProject(D, id, hash, { signal, reload: () => load(true), setUnread });
       window.scrollTo({ top: 0 });
     }, flip);
     return;
@@ -192,6 +211,7 @@ export async function clientPage() {
     r.innerHTML = frame(dashHtml(), D);
     wireCommon(r);
     wireDash();
+    lazyImages(r);
   }, flip);
   if (flip) window.scrollTo({ top: 0 });
 }
@@ -206,6 +226,7 @@ function wireCommon(r) {
     message("Preview ended", "You can close this tab.");
     try { window.close(); } catch (_) {}
   }, sig);
+  r.querySelector("#cpxBell")?.addEventListener("click", () => openUpdates(setUnread), sig);
   r.querySelector("#cpxOut")?.addEventListener("click", () => {
     clearSession(); D = null;
     history.replaceState(null, "", location.pathname + "#/client");
@@ -243,6 +264,7 @@ function dashHtml() {
       <p>${esc(D.customer)} · ${plural(act.length, "active project")} with OnPoint Installers</p></div>
       <button type="button" class="pd-btn" id="cpxRefresh" title="Load the latest">Refresh</button></div>
     ${waitingHtml()}
+    ${newsHtml()}
     <div class="cpx-kpis" id="cpxKpis">${kpis()}</div>
     <div class="cpx-r2">
       <section class="card cpx-c"><div class="cpx-hd"><h2>Timeline</h2><span class="cpx-sub">last month to 4 months ahead; the white line in a bar is how far along the work is</span>
@@ -259,6 +281,13 @@ function waitingHtml() {
   if (!D.waiting.length) return "";
   return `<div class="cpx-wait">${D.waiting.map((w) => `<a href="#/client/project/${encodeURIComponent(w.project)}?co=1" class="cpx-waitrow">
     <span class="ic">!</span><span class="t"><b>Waiting on you: ${esc(w.title)}</b><small>${esc(D.P[w.project]?.name || "")} · ${m0(w.amount)} · review and approve or decline</small></span><span class="go">Review ›</span></a>`).join("")}</div>`;
+}
+
+function newsHtml() {
+  const n = D.unread?.total || 0;
+  if (!n) return `<div id="cpxNews" hidden></div>`;
+  return `<button type="button" class="cpx-news" id="cpxNews" data-news="1"><span class="ic">${n > 99 ? "99+" : n}</span>
+    <span class="t"><b>${n === 1 ? "1 new update" : `${n} new updates`} on your projects</b><small>Issues, new dates, change orders, invoices and photos. Open to read them.</small></span><span class="go">See updates ›</span></button>`;
 }
 
 function kpis() {
@@ -322,7 +351,7 @@ function activity() {
     if (a.kind === "photos") {
       return `<a class="cpx-ai" href="#/client/project/${encodeURIComponent(a.project)}?photos=${a.set}"><span class="ic cpx-v">▣</span>
         <span class="t"><b>${plural(a.n, `${SETS[a.set].toLowerCase()} photo`)} added</b><small>${nm} · ${fd(a.date)}</small>
-        ${a.thumbs.length ? `<span class="th">${a.thumbs.map((u) => `<img src="${esc(u)}" alt="" loading="lazy">`).join("")}</span>` : ""}</span></a>`;
+        ${a.thumbs.length ? `<span class="th">${a.thumbs.map((u) => `<img data-src="${esc(u)}" alt="" decoding="async">`).join("")}</span>` : ""}</span></a>`;
     }
     if (a.kind === "invoice") {
       return `<a class="cpx-ai" href="#/client/project/${encodeURIComponent(a.project)}?inv=1"><span class="ic cpx-info">$</span>
@@ -385,10 +414,21 @@ function projectsHtml() {
 function card(p) {
   const prog = p.wd_total ? pct(p.wd_done, p.wd_total) : 0, bill = pct(p.invoiced, p.contract);
   const pm = p.pms[0];
+  const nPh = Object.values(p.photos || {}).reduce((s, n) => s + n, 0), nNew = D.unread?.by_project?.[p.id] || 0;
+  if (p.legacy) {   // 12/14: QuickBooks-era records: invoices and payments only
+    return `<a class="cpx-pc cpx-pc-old" href="#/client/project/${encodeURIComponent(p.id)}" style="--hue:${G.done.c}">
+      <span class="cv none"><span>QB</span></span>
+      <span class="bd"><span class="top">${chip("Earlier work", "q")}${p.past_due > 0 ? chip("Past due", "bad") : ""}</span>
+        <b class="nm">${esc(p.company ? `Billed to ${p.name}` : p.name)}</b>
+        <span class="dt">${p.start ? esc(p.start.slice(0, 4) === (p.end || "").slice(0, 4) ? p.start.slice(0, 4) : `${p.start.slice(0, 4)} – ${(p.end || "").slice(0, 4)}`) : ""} · ${plural(p.n_invoices, "invoice")} in QuickBooks</span>
+        <span class="ln"><span>Invoiced ${m$(p.invoiced)}</span><span class="${p.open > 0 ? (p.past_due > 0 ? "cpx-badt" : "b") : "cpx-goodt"}">${p.open > 0 ? `${m$(p.open)} open` : "Paid"}</span></span>
+        <span class="cpx-pb"><i style="width:${pct(p.paid, p.invoiced)}%;background:var(--cpx-on)"></i></span></span></a>`;
+  }
   return `<a class="cpx-pc" href="#/client/project/${encodeURIComponent(p.id)}" style="--hue:${G[p.group].c}">
-    ${p.cover ? `<span class="cv"><img src="${esc(p.cover)}" alt="" loading="lazy"></span>` : `<span class="cv none"><span>${esc(ini(p.name.replace(/^\d+\s*-\s*/, "").replace(/[^A-Za-z\s]/g, " ").trim()))}</span></span>`}
-    <span class="bd"><span class="top">${chip(p.status, tone(p))}${p.cos_waiting ? chip("Needs your approval", "warn") : ""}${p.past_due > 0 ? chip("Past due", "bad") : ""}</span>
+    ${p.cover ? `<span class="cv"><img data-src="${esc(p.cover)}" alt="" decoding="async">${nPh ? `<span class="cpx-phn">${plural(nPh, "photo")}</span>` : ""}</span>` : `<span class="cv none"><span>${esc(ini(p.name.replace(/^\d+\s*-\s*/, "").replace(/[^A-Za-z\s]/g, " ").trim()))}</span>${nPh ? `<span class="cpx-phn">${plural(nPh, "photo")}</span>` : ""}</span>`}
+    <span class="bd"><span class="top">${chip(p.status, tone(p))}${p.cos_waiting ? chip("Needs your approval", "warn") : ""}${p.past_due > 0 ? chip("Past due", "bad") : ""}${nNew ? chip(`${nNew} new`, "info") : ""}</span>
       <b class="nm">${esc(p.name)}</b>
+      ${miniSteps(p)}
       <span class="dt">${esc(range(p.start, p.end))}${pm ? ` · PM ${esc(pm.name)}` : ""}</span>
       ${p.group !== "done" && p.wd_total ? `<span class="ln"><span>Work days</span><span>${p.wd_done} of ${p.wd_total}</span></span><span class="cpx-pb"><i style="width:${prog}%;background:${G[p.group].c}"></i></span>` : ""}
       <span class="ln"><span>Billed ${m$(p.invoiced)} of ${m$(p.contract)}</span><span class="${p.open > 0 ? (p.past_due > 0 ? "cpx-badt" : "b") : "cpx-goodt"}">${p.open > 0 ? `${m$(p.open)} open` : p.invoiced > 0 ? "Paid" : ""}</span></span>
@@ -431,6 +471,8 @@ function refresh(parts = ["k", "tl", "c", "p", "i"]) {
     if (focused) { const n = document.getElementById("cpxQ"); n.focus(); try { n.setSelectionRange(pos, pos); } catch (_) { /* search inputs */ } wireSearch(); } else wireSearch();
   }
   if (parts.includes("i")) set("cpxInvoices", invoicesHtml());
+  const c = document.getElementById("cpx");
+  if (c) lazyImages(c);
 }
 
 function wireSearch() {
@@ -442,9 +484,10 @@ function wireDash() {
   const r = document.getElementById("cpx"), sig = { signal: pageSignal() };
   wireSearch();
   r.addEventListener("click", (e) => {
-    const t = e.target.closest("[data-p],[data-k],[data-g],[data-inv],[data-age],[data-age-clear],[data-more],[data-inv-all],[data-clear]");
+    const t = e.target.closest("[data-p],[data-k],[data-g],[data-inv],[data-age],[data-age-clear],[data-more],[data-inv-all],[data-clear],[data-news]");
     if (!t || !r.contains(t)) return;
     const d = t.dataset;
+    if (d.news) { openUpdates(setUnread); return; }
     if (d.p) { location.hash = `#/client/project/${encodeURIComponent(d.p)}`; return; }
     if (d.k) {
       const same = st.kf === d.k && (st.kx || null) === (d.x || null);
@@ -473,7 +516,7 @@ function wireDash() {
   }, sig);
   document.getElementById("cpxRefresh")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
-    try { await load(true); swap(() => { document.querySelector("#cpx .cpx-main").innerHTML = dashHtml(); wireSearch(); }); }
+    try { await load(true); swap(() => { document.querySelector("#cpx .cpx-main").innerHTML = dashHtml(); wireSearch(); lazyImages(document.getElementById("cpx")); }); }
     catch (err) { alert(err.message); }
     finally { const b = document.getElementById("cpxRefresh"); if (b) b.disabled = false; }
   }, sig);

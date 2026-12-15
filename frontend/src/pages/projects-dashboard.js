@@ -26,6 +26,7 @@ import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { mountPmJobTabs, mountMyWork } from "./pm.js";
 import { costCardHtml } from "../utils/jt-view.js";
+import { mountReadyBox } from "../utils/closeout-ready.js";   // 12/14: the PM's "Ready for closeout"
 import { allBody, wireAll, loadAll, allData, allTabCount } from "./projects-portfolio.js";
 
 // 12/8: the Job cost card (job cost & margin tracking, /api/jobtrack/job): per
@@ -553,6 +554,7 @@ function workHtml(id) {
     <div class="pdb-ws">
       <div id="pdbHead" class="pdb-ws">${headHtml(j, id)}</div>
       <div id="pdbFlagBox">${flagBoxHtml(id)}</div>
+      <div id="pdbReady"></div>
       <div class="pdb-wcols${j ? "" : " one"}"><div id="pdbTabs"></div><div class="pdb-side" id="pdbSide">${sideHtml(j)}</div></div>
     </div></div>`;
 }
@@ -661,6 +663,7 @@ function wire(routeFn, mode, id) {
   };
   const reFlags = () => Promise.all([loadFlags(), loadHist(id)]).then(drawFlags);
   reFlags();
+  mountReadyBox(document.getElementById("pdbReady"), id);   // 12/14: Ready for closeout (utils/closeout-ready.js)
   root.addEventListener("click", async (e) => {
     if (e.target.closest("[data-flagnew]")) { openFlagModal(id, reFlags); return; }
     const rb = e.target.closest("[data-resolve]");

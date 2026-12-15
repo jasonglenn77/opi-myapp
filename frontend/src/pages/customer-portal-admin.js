@@ -1,37 +1,290 @@
-// Staff page for the customer portal (#/customer-portal): give a customer or
-// dealer a private link to their projects, see who has one and when they last
-// used it, and revoke links. The link is shown once, when it's made.
-// 12/7 (owner): "View as customer" opens the portal as that customer sees it, in a
-// new tab, read-only (a 2-hour staff preview session; Approve/Decline turned off).
+// Staff page for the customer portal (#/customer-portal).
+//   Give access     (12/14) every customer company with active or recent projects, the
+//                   emails we have for its people, and who already has a login. Create a
+//                   login per row or for many at once. No email is sent: the customer signs
+//                   in with their email on the website's "Customer login" (#/client).
+//   Tell customers  (12/14) what the customer sees in the portal's Updates: open PM flags
+//                   and date changes to pass on in plain words, a note to any project, and
+//                   what was told lately (can be taken back).
+//   Logins          give one person a private link, see who has one and when they last
+//                   used it, revoke links. "View as customer" opens the portal as that
+//                   customer sees it, in a new tab, read-only (12/7).
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C, day } from "../utils/ui.js";
 import { toast } from "../utils/help.js";
 
+const mdy = (s) => {
+  if (!s) return "—";
+  if (String(s).length > 10) {        // a UTC timestamp: show the local date
+    const t = new Date(String(s).replace(" ", "T") + "Z");
+    if (!isNaN(t)) return `${String(t.getMonth() + 1).padStart(2, "0")}/${String(t.getDate()).padStart(2, "0")}/${String(t.getFullYear()).slice(2)}`;
+  }
+  const [y, m, d] = String(s).slice(0, 10).split("-");
+  return `${m}/${d}/${y.slice(2)}`;
+};
+const TAB_KEY = "opi_cpa_tab";
+const KIND = { message: "Note", schedule: "Dates", issue: "Issue", issue_resolved: "Resolved" };
+
 export async function customerPortalAdminPage(routeFn) {
   setShell({
     title: "Customer Portal",
-    subtitle: "Give a customer a private link to their projects: status and dates, invoices and balances, documents, and change orders to approve. View as customer shows you exactly what they see.",
-    bodyHtml: `<div id="cpaRoot"><div class="card p-6 text-sm text-black/45">Loading…</div></div>`, routeFn,
+    subtitle: "Give customers access to their projects (status and dates, photos, invoices, documents, change orders) and tell them about issues and date changes. View as customer shows you exactly what they see.",
+    bodyHtml: `<div id="cpaTabs" class="mb-3"></div><div id="cpaRoot"><div class="card p-6 text-sm text-black/45">Loading…</div></div>`, routeFn,
   });
-  const root = document.getElementById("cpaRoot");
-  let picked = null;
+  const root = document.getElementById("cpaRoot"), tabsEl = document.getElementById("cpaTabs");
+  let tab = localStorage.getItem(TAB_KEY) || "give";
+  const T = [["give", "Give access"], ["tell", "Tell customers"], ["links", "Logins"]];
+  const drawTabs = () => {
+    tabsEl.innerHTML = `<div class="tabs" role="tablist">${T.map(([k, l]) => `<button type="button" role="tab" class="tab" data-t="${k}" aria-selected="${tab === k}">${l}</button>`).join("")}</div>`;
+    tabsEl.querySelectorAll("[data-t]").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.t; localStorage.setItem(TAB_KEY, tab); go(); }));
+  };
+  const go = () => {
+    drawTabs();
+    root.innerHTML = `<div class="card p-6 text-sm text-black/45">Loading…</div>`;
+    (tab === "give" ? giveAccess : tab === "tell" ? tellCustomers : links)(root).catch((e) => {
+      root.innerHTML = `<div class="card p-6 text-sm text-rose-700">${esc(e?.message || e)}</div>`;
+    });
+  };
+  go();
+}
 
-  // Open the tab first (in the click) so the browser doesn't block it, then point it
-  // at the portal with the preview session (kept in that tab only).
-  async function viewAs(cq) {
-    const w = window.open("", "_blank");
-    try {
-      const r = await api("/customer-portal/preview", { method: "POST", body: JSON.stringify({ customer_qbo_id: cq }) });
-      const url = `${location.origin}${location.pathname}#/client?preview=${encodeURIComponent(r.session)}`;
-      if (w) w.location.href = url; else location.href = url;
-    } catch (e) {
-      if (w) w.close();
-      toast(`Couldn't open the preview: ${e?.message || e}`);
-    }
+// Open the tab first (in the click) so the browser doesn't block it, then point it
+// at the portal with the preview session (kept in that tab only).
+async function viewAs(cq) {
+  const w = window.open("", "_blank");
+  try {
+    const r = await api("/customer-portal/preview", { method: "POST", body: JSON.stringify({ customer_qbo_id: cq }) });
+    const url = `${location.origin}${location.pathname}#/client?preview=${encodeURIComponent(r.session)}`;
+    if (w) w.location.href = url; else location.href = url;
+  } catch (e) {
+    if (w) w.close();
+    toast(`Couldn't open the preview: ${e?.message || e}`);
   }
+}
 
+function copy(text, done = "Copied.") {
+  navigator.clipboard.writeText(text).then(() => toast(done), () => toast("Couldn't copy. Select the text and copy it."));
+}
+
+// ── Give access (12/14) ─────────────────────────────────────────────────────
+async function giveAccess(root) {
+  const st = { q: "", showHave: false, days: 365, sel: new Set(), made: null };
+  let d = await api(`/customer-portal/candidates?recent_days=${st.days}`);
+  const pick = {};          // qbo_id -> {email, name, contact_id}
+  const firstPick = (c) => {
+    const e = c.emails.find((x) => !x.has_login && x.source !== "QuickBooks billing email") || c.emails.find((x) => !x.has_login);
+    return e ? { email: e.email, name: e.name || "", contact_id: e.contact_id } : { email: "", name: "", contact_id: null };
+  };
+  const rowsOf = () => d.items.filter((c) => (st.showHave || !c.logins.length) && (!st.q || (c.name || "").toLowerCase().includes(st.q.toLowerCase())));
+  const draw = () => {
+    const s = d.summary, R = rowsOf();
+    for (const c of d.items) pick[c.qbo_id] ||= firstPick(c);
+    const nSel = [...st.sel].filter((q) => pick[q]?.email).length;
+    root.innerHTML = `
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 mb-3">
+        ${[["Customers with active or recent work", s.customers, `projects underway or finished in the last ${st.days >= 700 ? "2 years" : "12 months"}`],
+          ["Have a login", s.with_login, "can sign in today"],
+          ["Need a login", s.without_login, "no portal access yet"],
+          ["No email on file", s.no_email, s.only_billing_email ? `${s.only_billing_email} more have only a QuickBooks billing email` : "add a contact with an email first"]]
+          .map(([l, v, c], i) => `<div class="card px-4 py-3"><div class="text-[11px] font-bold uppercase tracking-wide text-black/55">${l}</div>
+            <div class="text-2xl font-extrabold tabular-nums ${i === 3 && v ? "text-rose-600" : "text-ink-900"}">${v}</div><div class="text-xs text-black/50">${esc(c)}</div></div>`).join("")}
+      </div>
+      ${st.made ? madeHtml(st.made) : ""}
+      <section class="card overflow-hidden">
+        <div class="px-4 py-3 flex flex-wrap items-center gap-2 border-b border-black/5">
+          <div class="font-extrabold text-ink-900 mr-auto">Customers <span class="text-black/45 font-semibold">${R.length}</span></div>
+          <input id="cpgQ" class="input !w-56" placeholder="Search customers" value="${esc(st.q)}">
+          <select id="cpgDays" class="input !w-auto"><option value="365"${st.days === 365 ? " selected" : ""}>Work in the last 12 months</option><option value="730"${st.days === 730 ? " selected" : ""}>Last 2 years</option></select>
+          <label class="text-sm text-black/60 flex items-center gap-1.5"><input type="checkbox" id="cpgHave"${st.showHave ? " checked" : ""}> Show ones with a login</label>
+          <button type="button" class="btn-primary disabled:opacity-50" id="cpgBulk"${nSel ? "" : " disabled"}>Create ${nSel || ""} login${nSel === 1 ? "" : "s"}</button>
+        </div>
+        <div class="px-4 py-2 text-xs text-black/50 border-b border-black/5">No email is sent. Each person signs in on the website's <b>Customer login</b> by typing the email you pick here${d.email_configured ? "; the app emails them a sign-in link" : "; until the app can send email, the office gets a bell with their sign-in link to pass on"}. Pick the email of the person who follows the projects (a main contact on a job is best; a QuickBooks billing email usually goes to accounts payable).</div>
+        ${R.length ? `<div class="divide-y divide-black/[0.05]">${R.map(rowHtml).join("")}</div>` : `<div class="p-6 text-sm text-black/50">${st.showHave ? "No customers match." : "Every customer with recent work has a login. Tick “Show ones with a login” to see them."}</div>`}
+      </section>`;
+    wire();
+  };
+  const rowHtml = (c) => {
+    const p = pick[c.qbo_id], other = p.email && !c.emails.some((e) => e.email === p.email);
+    return `<div class="px-4 py-3 grid gap-2 lg:grid-cols-[24px_minmax(0,1.2fr)_minmax(0,1.6fr)_auto] items-start" data-c="${esc(c.qbo_id)}">
+      <input type="checkbox" class="mt-1" data-sel${st.sel.has(c.qbo_id) ? " checked" : ""} aria-label="Select ${esc(c.name)}">
+      <div class="min-w-0"><div class="font-semibold text-ink-900">${esc(c.name)}</div>
+        <div class="text-xs text-black/55">${c.active ? `${c.active} active` : ""}${c.active && c.recent ? " · " : ""}${c.recent ? `${c.recent} finished recently` : ""} · ${c.last && c.last > new Date().toISOString().slice(0, 10) ? "work planned through" : "last activity"} ${mdy(c.last)}</div>
+        ${c.logins.length ? `<div class="mt-1 flex flex-wrap gap-1">${c.logins.map((l) => chip(`${l.email || l.name || "Link"}${l.last_used ? ` · opened ${mdy(l.last_used)}` : " · not opened yet"}`, C.good)).join("")}</div>` : ""}</div>
+      <div class="grid gap-1.5 sm:grid-cols-2">
+        <select class="input text-sm" data-em aria-label="Email for ${esc(c.name)}">
+          ${c.emails.map((e) => `<option value="${esc(e.email)}"${p.email === e.email ? " selected" : ""}${e.has_login ? " disabled" : ""}>${esc(e.email)}${e.name ? ` (${esc(e.name)})` : ""} · ${esc(e.has_login ? "has a login" : e.source)}</option>`).join("")}
+          <option value=""${!c.emails.length && !other ? " selected" : ""}>${c.emails.length ? "Another email…" : "No email on file: type one…"}</option>
+          ${other ? `<option value="${esc(p.email)}" selected>${esc(p.email)}</option>` : ""}</select>
+        <input class="input text-sm" data-nm placeholder="Their name" value="${esc(p.name || "")}" aria-label="Name">
+        <input class="input text-sm sm:col-span-2" data-other placeholder="name@company.com" value="${other ? esc(p.email) : ""}"${!p.email || other ? "" : " hidden"} aria-label="Type an email">
+      </div>
+      <div class="flex gap-2 flex-wrap"><button type="button" class="pd-btn" data-one>Create login</button><button type="button" class="pd-btn" data-view title="See the portal exactly as this customer does, in a new tab (read-only)">View as customer</button></div>
+    </div>`;
+  };
+  const madeHtml = (m) => `<section class="card p-4 mb-3">
+      <div class="flex items-center gap-2 mb-2"><div class="font-extrabold text-ink-900 mr-auto">${m.made.length} login${m.made.length === 1 ? "" : "s"} created${m.skipped.length ? `, ${m.skipped.length} skipped` : ""}</div>
+        ${m.made.length ? `<button type="button" class="pd-btn" id="cpgCopy">Copy the private links</button>` : ""}<button type="button" class="pd-btn" id="cpgHide">Close</button></div>
+      <div class="text-xs text-black/50 mb-2">They sign in with their email on the website's Customer login. The private links are shown only now; you don't need to send them.</div>
+      ${m.made.map((x) => `<div class="text-sm py-1 border-t border-black/[0.05]">${chip("Created", C.good)} <b>${esc(x.customer)}</b> · ${esc(x.email)}${x.name ? ` (${esc(x.name)})` : ""}</div>`).join("")}
+      ${m.skipped.map((x) => `<div class="text-sm py-1 border-t border-black/[0.05]">${chip("Skipped", C.quiet)} ${esc(x.customer || x.customer_qbo_id)} · ${esc(x.email || "")}: ${esc(x.why)}</div>`).join("")}
+    </section>`;
+  const create = async (items) => {
+    const r = await api("/customer-portal/access/bulk", { method: "POST", body: JSON.stringify({ items }) });
+    st.made = r; st.sel.clear();
+    d = await api(`/customer-portal/candidates?recent_days=${st.days}`);
+    for (const it of items) delete pick[it.customer_qbo_id];
+    draw();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const itemOf = (q) => ({ customer_qbo_id: q, email: pick[q].email, name: pick[q].name || null, contact_id: pick[q].contact_id || null });
+  function wire() {
+    let t;
+    root.querySelector("#cpgQ").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value.trim(); draw(); const q = root.querySelector("#cpgQ"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); });
+    root.querySelector("#cpgHave").addEventListener("change", (e) => { st.showHave = e.target.checked; draw(); });
+    root.querySelector("#cpgDays").addEventListener("change", async (e) => { st.days = +e.target.value; d = await api(`/customer-portal/candidates?recent_days=${st.days}`); draw(); });
+    root.querySelector("#cpgHide")?.addEventListener("click", () => { st.made = null; draw(); });
+    root.querySelector("#cpgCopy")?.addEventListener("click", () => copy(st.made.made.map((x) => `${x.customer}\t${x.email}\t${x.link}`).join("\n"), "Links copied."));
+    root.querySelector("#cpgBulk").addEventListener("click", async (e) => {
+      const L = [...st.sel].filter((q) => pick[q]?.email);
+      if (!L.length) return;
+      if (!confirm(`Create ${L.length} login${L.length === 1 ? "" : "s"}? No email is sent; each person signs in with their email on the website's Customer login.`)) return;
+      e.target.disabled = true;
+      try { await create(L.map(itemOf)); } catch (err) { toast(err.message); e.target.disabled = false; }
+    });
+    root.querySelectorAll("[data-c]").forEach((row) => {
+      const q = row.dataset.c, p = pick[q];
+      const em = row.querySelector("[data-em]"), other = row.querySelector("[data-other]");
+      em.addEventListener("change", () => {
+        const c = d.items.find((x) => x.qbo_id === q), e = c.emails.find((x) => x.email === em.value);
+        p.email = em.value; p.contact_id = e?.contact_id || null;
+        if (e?.name) { p.name = e.name; row.querySelector("[data-nm]").value = e.name; }
+        other.hidden = !!em.value;
+        if (!em.value) other.focus();
+        const b = root.querySelector("#cpgBulk"), n = [...st.sel].filter((x) => pick[x]?.email).length;
+        b.disabled = !n; b.textContent = `Create ${n || ""} login${n === 1 ? "" : "s"}`;
+      });
+      other.addEventListener("input", () => { p.email = other.value.trim(); p.contact_id = null; });
+      row.querySelector("[data-nm]").addEventListener("input", (e) => { p.name = e.target.value; });
+      row.querySelector("[data-sel]").addEventListener("change", (e) => { if (e.target.checked) st.sel.add(q); else st.sel.delete(q);
+        const b = root.querySelector("#cpgBulk"), n = [...st.sel].filter((x) => pick[x]?.email).length;
+        b.disabled = !n; b.textContent = `Create ${n || ""} login${n === 1 ? "" : "s"}`; });
+      row.querySelector("[data-view]").addEventListener("click", () => viewAs(q));
+      row.querySelector("[data-one]").addEventListener("click", async (e) => {
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email || "")) { toast("Pick or type their email first."); other.hidden = false; other.focus(); return; }
+        e.target.disabled = true;
+        try { await create([itemOf(q)]); } catch (err) { toast(err.message); e.target.disabled = false; }
+      });
+    });
+  }
+  draw();
+}
+
+// ── Tell customers (12/14) ──────────────────────────────────────────────────
+async function tellCustomers(root) {
+  let d = await api("/customer-portal/updates");
+  const skipped = new Set();
+  let picked = null;
+  const draw = () => {
+    const S = d.suggestions.filter((x) => !skipped.has(`${x.type}:${x.source_id}:${x.kind}`));
+    root.innerHTML = `
+      <div class="grid gap-3 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)] items-start">
+        <section class="card p-4">
+          <div class="font-extrabold text-ink-900 mb-1">Write to a customer</div>
+          <div class="text-xs text-black/50 mb-2">Shows in their portal's Updates and on the project page${d.email_configured ? ", and is emailed to people who turned email on" : ""}. Plain words only: they see exactly what you type.</div>
+          <label class="text-xs text-black/55">Project</label>
+          <input id="cptQ" class="input mt-1" placeholder="Search projects" autocomplete="off">
+          <div id="cptHits" class="grid gap-1 mt-1"></div>
+          <div id="cptPicked" class="text-sm mt-1">${picked ? `Project: <b>${esc(picked.name)}</b>${picked.customer ? ` · ${esc(picked.customer)}` : ""} ${picked.has_login ? chip("Has a login", C.good) : chip("No login yet", C.warn)}` : ""}</div>
+          <label class="text-xs text-black/55 block mt-3">What it is</label>
+          <select id="cptKind" class="input mt-1"><option value="message">A note</option><option value="schedule">Dates changed</option><option value="issue">An issue on the job</option><option value="issue_resolved">An issue is resolved</option></select>
+          <input id="cptTitle" class="input mt-2" placeholder="Headline (optional), e.g. Crew starts Monday" maxlength="200">
+          <textarea id="cptBody" class="input mt-2" rows="4" placeholder="What the customer should know"></textarea>
+          <button type="button" class="btn-primary w-full mt-3" id="cptSend">Post to the customer's portal</button>
+        </section>
+        <div class="grid gap-3">
+          <section class="card overflow-hidden">
+            <div class="px-4 py-3 font-extrabold text-ink-900 border-b border-black/5">To tell customers <span class="text-black/45 font-semibold">${S.length}</span>
+              <div class="text-xs font-normal text-black/50">Open PM flags and date changes from the last 3 weeks. The internal note is never shown; write what the customer should read.</div></div>
+            ${S.length ? S.map(sugHtml).join("") : `<div class="p-6 text-sm text-black/50">Nothing waiting. Open flags and date changes show up here.</div>`}
+          </section>
+          <section class="card overflow-hidden">
+            <div class="px-4 py-3 font-extrabold text-ink-900 border-b border-black/5">Told in the last 60 days <span class="text-black/45 font-semibold">${d.told.length}</span></div>
+            ${d.told.length ? d.told.map((x) => `<div class="px-4 py-3 border-t border-black/[0.05] flex flex-wrap gap-3 items-start">
+              <div class="min-w-0 flex-1"><div class="font-semibold text-ink-900">${chip(KIND[x.kind] || "Note", C.info)} ${esc(x.title)} ${x.hidden ? chip("Taken back", C.quiet) : ""}</div>
+                <div class="text-sm text-black/70 whitespace-pre-line">${esc(x.body || "")}</div>
+                <div class="text-xs text-black/45">${esc(x.project_name || "")}${x.customer ? ` · ${esc(x.customer)}` : ""} · ${mdy(x.at)} by ${esc(x.by || "")} · ${x.has_login ? (x.reads ? `read by ${x.reads}` : "not read yet") : "customer has no login yet"}</div></div>
+              ${x.hidden ? "" : `<button type="button" class="pd-btn" data-hide="${x.id}">Take back</button>`}</div>`).join("") : `<div class="p-6 text-sm text-black/50">Nothing told yet.</div>`}
+          </section>
+        </div>
+      </div>`;
+    wire();
+  };
+  const sugHtml = (x) => `<div class="px-4 py-3 border-t border-black/[0.05] grid gap-2" data-s="${esc(`${x.type}:${x.source_id}:${x.kind}`)}">
+      <div class="flex flex-wrap items-center gap-2"><b class="text-ink-900">${esc(x.project_name || x.project)}</b><span class="text-xs text-black/50">${esc(x.customer || "")}</span>
+        ${chip(x.type === "flag" ? (x.kind === "issue_resolved" ? "Flag resolved" : "Open flag") : "Dates changed", x.type === "flag" && x.kind === "issue" ? C.bad : C.info)}
+        ${x.has_login ? chip("Has a login", C.good) : chip("No login yet", C.warn)}<span class="text-xs text-black/45 ml-auto">${mdy(x.at)}</span></div>
+      <div class="text-xs text-black/55"><b>Internal (not shown):</b> ${esc(x.internal)}${x.by && !String(x.internal).includes(x.by) ? ` · ${esc(x.by)}` : ""}</div>
+      <input class="input text-sm" data-title value="${esc(x.title)}" maxlength="200" aria-label="Headline">
+      <textarea class="input text-sm" rows="2" data-body placeholder="${x.type === "flag" ? "e.g. Material for aisle 4 arrives Thursday; the crew keeps working on aisles 1-3 meanwhile." : ""}" aria-label="Message">${esc(x.body)}</textarea>
+      <div class="flex gap-2"><button type="button" class="btn-primary" data-tell>Tell the customer</button><button type="button" class="pd-btn" data-skip>Don't tell</button></div>
+    </div>`;
+  function wire() {
+    const q = root.querySelector("#cptQ"), hits = root.querySelector("#cptHits");
+    let t;
+    q.addEventListener("input", () => {
+      clearTimeout(t);
+      t = setTimeout(async () => {
+        if (q.value.trim().length < 2) { hits.innerHTML = ""; return; }
+        const r = await api(`/customer-portal/projects-search?q=${encodeURIComponent(q.value.trim())}`);
+        hits.innerHTML = r.items.map((p, i) => `<button type="button" class="text-left text-sm px-2 py-1.5 rounded-lg hover:bg-slate-100" data-i="${i}">${esc(p.name)} <span class="text-black/45">· ${esc(p.customer || "")}</span></button>`).join("") || `<div class="text-xs text-black/45 px-2">No project matches.</div>`;
+        hits.querySelectorAll("[data-i]").forEach((b) => b.addEventListener("click", () => {
+          picked = r.items[+b.dataset.i];
+          root.querySelector("#cptPicked").innerHTML = `Project: <b>${esc(picked.name)}</b>${picked.customer ? ` · ${esc(picked.customer)}` : ""} ${picked.has_login ? chip("Has a login", C.good) : chip("No login yet", C.warn)}`;
+          hits.innerHTML = ""; q.value = "";
+        }));
+      }, 250);
+    });
+    root.querySelector("#cptSend").addEventListener("click", async (e) => {
+      const body = root.querySelector("#cptBody").value.trim();
+      if (!picked) { toast("Pick a project first."); return; }
+      if (body.length < 3) { toast("Write the message the customer will see."); return; }
+      e.target.disabled = true;
+      try {
+        await api("/customer-portal/notices", { method: "POST", body: JSON.stringify({ project_qbo_id: picked.qbo_id, kind: root.querySelector("#cptKind").value, title: root.querySelector("#cptTitle").value, body }) });
+        toast("Posted to the customer's portal.");
+        picked = null;
+        d = await api("/customer-portal/updates"); draw();
+      } catch (err) { toast(err.message); e.target.disabled = false; }
+    });
+    root.querySelectorAll("[data-s]").forEach((row) => {
+      const [type, sid, kind] = row.dataset.s.split(":");
+      const x = d.suggestions.find((y) => `${y.type}:${y.source_id}:${y.kind}` === row.dataset.s);
+      row.querySelector("[data-skip]").addEventListener("click", () => { skipped.add(row.dataset.s); draw(); });
+      row.querySelector("[data-tell]").addEventListener("click", async (e) => {
+        const body = row.querySelector("[data-body]").value.trim();
+        if (body.length < 3) { toast("Write the message the customer will see."); row.querySelector("[data-body]").focus(); return; }
+        e.target.disabled = true;
+        try {
+          await api("/customer-portal/notices", { method: "POST", body: JSON.stringify({ project_qbo_id: x.project, kind, title: row.querySelector("[data-title]").value, body, source_type: type, source_id: sid }) });
+          toast("Posted to the customer's portal.");
+          d = await api("/customer-portal/updates"); draw();
+        } catch (err) { toast(err.message); e.target.disabled = false; }
+      });
+    });
+    root.querySelectorAll("[data-hide]").forEach((b) => b.addEventListener("click", async () => {
+      if (!confirm("Take this back? It disappears from the customer's portal.")) return;
+      await api(`/customer-portal/notices/${b.dataset.hide}/hide`, { method: "POST" });
+      d = await api("/customer-portal/updates"); draw();
+    }));
+  }
+  draw();
+}
+
+// ── Logins (the 12/5 page) ──────────────────────────────────────────────────
+async function links(root) {
+  let picked = null;
   async function render(newLink = null) {
     const d = await api("/customer-portal/access");
     root.innerHTML = `
@@ -104,5 +357,5 @@ export async function customerPortalAdminPage(routeFn) {
       render();
     }));
   }
-  render();
+  await render();
 }

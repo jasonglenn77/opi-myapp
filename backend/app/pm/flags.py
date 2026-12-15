@@ -37,10 +37,12 @@ class FlagIn(BaseModel):
     kind: str = "flag"
     reason: str
     note: Optional[str] = None
+    customer_message: Optional[str] = None   # 12/14: "Tell the customer" (customer portal), in plain words
 
 
 class ResolveIn(BaseModel):
     note: Optional[str] = None
+    customer_message: Optional[str] = None   # 12/14: tell the customer it's resolved
 
 
 def _row(r):
@@ -112,6 +114,9 @@ def raise_flag(qbo_id: str, body: FlagIn, user=Depends(require_capability(PAGE_P
                link=f"#/pm/project/{qbo_id}", subject=qbo_id, dedupe_key=f"project.flag:{fid}")
     except Exception:
         pass
+    if (body.customer_message or "").strip():     # 12/14: only this message reaches the customer portal
+        from app.custportal.alerts import share_flag
+        share_flag(fid, qbo_id, "issue", body.customer_message, user)
     return project_flags(qbo_id, user)
 
 
@@ -138,4 +143,7 @@ def resolve_flag(fid: int, body: ResolveIn, user=Depends(require_capability(PAGE
                    subject=f["entity_id"], dedupe_key=f"project.flag_resolved:{fid}")
     except Exception:
         pass
+    if (body.customer_message or "").strip():     # 12/14: tell the customer it's resolved
+        from app.custportal.alerts import share_flag
+        share_flag(fid, f["entity_id"], "issue_resolved", body.customer_message, user)
     return project_flags(f["entity_id"], user)

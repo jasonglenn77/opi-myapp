@@ -19,6 +19,18 @@ they are) with the closer's note. Each job carries a bucket for the views:
   recent      ended on or after CUTOVER (Oct 1 2026: some jobs take ~30 days to close)
   open        ended earlier, with real open items (money or a pending change order)
   paperwork   ended earlier, only paperwork gaps (no crew-pay schedule, no form...)
+
+2026-12-14 rebuild (owner, approved mock): jobs stay Underway past their end
+date and come to Closeout when the PM ticks "Ready for closeout" (ready.py,
+table project_closeout_ready). Each job carries a scope for the page's list:
+  ready       the PM marked it ready (or marked it complete the older way)
+  past        finished (past its last day / completed) but the PM hasn't marked
+              it ready: listed so the office can nudge the PM; nothing dropped
+  closed      books closed (margin step done); closed_money = closed with money
+              still planned (to bill, crew owed, expenses planned)
+Steps sit in four sections: PM handoff, Money in, Money out, Close the books.
+Old step keys keep their records: marked_complete folds into "PM marked ready",
+"margin" done is still "books closed" (projects/books.py).
 """
 import json
 from collections import defaultdict
@@ -43,20 +55,27 @@ from app.jobcost.service import NOT_COUNTED_SQL   # 12/11: pending/rejected esti
 CUTOVER = BK.CUTOVER          # jobs ending from here on are the current closeout work (books open until closed out)
 TOL = 1.0               # dollars
 
-# (key, group, label, auto|manual)
+# (key, section, label, auto|manual). 12/14: four sections (the approved mock).
+SECTIONS = ["PM handoff", "Money in", "Money out", "Close the books"]
 STEPS = [
-    ("marked_complete", "Job", "Job finished (the PM marked it complete, or past its last day)", "auto"),
-    ("completion_form", "Job", "Completion form on file", "auto"),
-    ("change_orders", "Job", "Change orders settled (none pending)", "auto"),
-    ("final_invoice", "Money in", "Final invoice sent (nothing left to bill)", "auto"),
-    ("paid", "Money in", "Paid in full (retainage aside)", "auto"),
+    ("pm_ready", "PM handoff", "PM marked ready for closeout", "auto"),
+    ("completion_form", "PM handoff", "Completion form on file", "auto"),
+    ("media", "PM handoff", "Photos and marketing videos filed", "auto"),
+    ("customer_docs", "PM handoff", "Customer documents checked", "manual"),
+    ("signoff", "PM handoff", "100% progress sign-off", "auto"),
+    ("final_invoice", "Money in", "Everything invoiced", "auto"),
+    ("paid", "Money in", "Everything collected", "auto"),
     ("retainage", "Money in", "Retainage collected", "auto"),
-    ("crew_paid", "Money out", "Contract labor: estimate vs paid", "auto"),
-    ("expenses", "Money out", "Expenses: estimate vs spent", "auto"),
-    ("signoff", "Review", "100% sign-off", "auto"),
-    ("margin", "Review", "Closed out: final margin reviewed", "manual"),
+    ("change_orders", "Money in", "Change orders settled", "auto"),
+    ("crew_paid", "Money out", "Crews paid", "auto"),
+    ("expenses", "Money out", "Expenses paid, leftover plans cleared", "auto"),
+    ("receipts", "Money out", "Receipts matched to QuickBooks", "auto"),
+    ("margin_review", "Close the books", "Final margin reviewed", "manual"),
+    ("margin", "Close the books", "What closing will change", "manual"),
 ]
-STEP_KEYS = {s[0] for s in STEPS}
+# Retired from the list (12/14), records kept: the PM's hand-off is now "pm_ready".
+OLD_KEYS = {"marked_complete"}
+STEP_KEYS = {s[0] for s in STEPS} | OLD_KEYS
 MARKS = {"done", "not_needed", "reviewed", "noted"}   # noted = reviewed, not ready yet (stays open)
 MONEY_STEPS = ("final_invoice", "paid", "retainage", "crew_paid", "expenses", "change_orders")
 
@@ -96,13 +115,15 @@ def _projects(conn, ids=None, finished_only=None):
             "SELECT entity_id, completed_on FROM project_pm_status WHERE completed_on IS NOT NULL")).all()}
     except Exception:
         conn.rollback()
+    from app.closeout.ready import ready_rows
+    ready = {e for e, x in ready_rows(conn).items() if x["status"] == "ready"}   # 12/14: the PM's hand-off
     out = {}
     for r in rows:
         st = r["status"]
         if ids is None or finished_only:
             if st == "canceled":
                 continue
-            finished = st == "completed" or (r["end"] and r["end"] < today) or str(r["e"]) in pm_done
+            finished = st == "completed" or (r["end"] and r["end"] < today) or str(r["e"]) in pm_done or str(r["e"]) in ready
             if not finished:
                 continue
         out[str(r["e"])] = {**dict(r), "pm_done": pm_done.get(str(r["e"]))}
@@ -258,6 +279,16 @@ def _gather(conn, ids=None, finished_only=None):
         d["crewcheck"] = crewcheck.check(conn, E)
     except Exception:
         d["crewcheck"] = {}
+    # 12/14 rebuild: the PM's hand-off, photos/videos, receipts, expense plans left
+    from app.closeout import ready as RD, books as CB
+    d["ready"] = RD.ready_rows(conn, E)
+    d["media"] = RD.media_counts(conn, E)
+    d["rcpt_open"] = CB.receipts_open_batch(conn, E)
+    try:
+        d["exp_plan_left"] = CB.planned_left_batch(conn, E)
+    except Exception:
+        conn.rollback()
+        d["exp_plan_left"] = {}
     return d
 
 
@@ -281,34 +312,56 @@ def _steps(e, d):
     co_n = d["cos"][e] + d["pend_est"][e]
     so = d["signoff"].get(e)
     form = d["forms"].get(e)
+    rd = (d.get("ready") or {}).get(e)
+    mc = (d.get("media") or {}).get(e) or {}
+    n_rc = (d.get("rcpt_open") or {}).get(e, 0)
+    plan_left = (d.get("exp_plan_left") or {}).get(e, 0.0)
+    if rd and rd["status"] == "ready":
+        ready = (True, f"{rd.get('ready_by') or 'The PM'} · {(lambda v: f'{v[5:7]}/{v[8:10]}/{v[2:4]}' if len(v) == 10 else v)(str(rd.get('ready_at') or '')[:10])}"
+                       + (f" · {sum(1 for i in rd['checklist'] if i.get('status') == 'not_yet')} checklist item(s) not yet"
+                          if any(i.get("status") == "not_yet" for i in rd["checklist"]) else " · checklist done"))
+    elif P.get("pm_done"):
+        ready = (True, f"The PM marked it complete {P['pm_done']:%m/%d/%y} (before the closeout checklist)")
+    elif rd and rd["status"] == "sent_back":
+        ready = (False, f"Sent back to the PM by {rd.get('cleared_by')}: {rd.get('cleared_note') or ''}")
+    else:
+        ready = (False, "The PM hasn't marked it ready for closeout yet"
+                 + (" (past its last day)" if P["status"] == "completed" or (P.get("end") and P["end"] < date.today()) else ""))
 
     auto = {
-        "marked_complete": (bool(P.get("pm_done")) or P["status"] == "completed",
-                            f"The PM marked it complete ({P['pm_done']:%m/%d/%y})" if P.get("pm_done") else
-                            "Past its last day (the PM hasn't marked it complete)" if P["status"] == "completed" else
-                            f"Status is {(P['status'] or 'not set').replace('_', ' ')}: if the work is done, the PM marks it complete in the PM Portal"),
+        "pm_ready": ready,
         "completion_form": (bool(form), f"From {form['source']}" if form else "No completion form in the Drive folder or the crew portal"),
-        "change_orders": (co_n == 0, "None pending" if co_n == 0 else f"{co_n} change order{'s' if co_n != 1 else ''} or estimate{'s' if co_n != 1 else ''} still pending"),
+        "media": (bool(mc.get("videos") or mc.get("marketing")),
+                  f"{mc.get('photos', 0)} photos · {mc.get('videos', 0)} videos"
+                  + (f" · {mc['marketing']} marketing files" if mc.get("marketing") else "")),
+        "customer_docs": (False, "Check what the customer portal shows"),
+        "change_orders": (co_n == 0, "Nothing pending" if co_n == 0 else f"{co_n} change order{'s' if co_n != 1 else ''} or estimate{'s' if co_n != 1 else ''} still pending"),
         "final_invoice": (contract > 0 and unbilled <= tol_bill,
                           "No contract (accepted estimate) in QuickBooks" if contract <= 0 else
-                          (f"Invoiced ${invoiced:,.0f} of ${contract:,.0f}" if unbilled <= tol_bill else f"${unbilled:,.0f} still to bill (invoiced ${invoiced:,.0f} of ${contract:,.0f})")),
-        "paid": (invoiced > 0 and open_ar <= TOL, "Nothing invoiced yet" if invoiced <= 0 else ("All invoices paid" if open_ar <= TOL else f"${open_ar:,.0f} still owed by the customer")),
+                          (f"Invoiced ${invoiced:,.0f} of ${contract:,.0f}" if unbilled <= tol_bill else f"${unbilled:,.0f} not invoiced yet (invoiced ${invoiced:,.0f} of ${contract:,.0f})")),
+        "paid": (invoiced > 0 and open_ar <= TOL, "Nothing invoiced yet" if invoiced <= 0 else ("All invoices paid" if open_ar <= TOL else f"${open_ar:,.0f} sent, waiting on payment")),
         "retainage": (ret <= TOL, "No retainage held" if ret <= TOL else f"${ret:,.0f} retainage held"),
-        "crew_paid": _labor_check(lab_bud, lab_paid, lab_left, tol_lab, sched, owed),
-        "expenses": _expense_check(exp_bud, exp_spent, exp_left, n_exp, exp_amt),
+        "crew_paid": _crew_check(lab_bud, lab_paid, sched, owed),
+        "expenses": _plan_check(plan_left, exp_spent, n_exp, exp_amt),
+        "receipts": (n_rc == 0, "No receipts waiting on QuickBooks" if n_rc == 0 else f"{n_rc} receipt{'s' if n_rc != 1 else ''} not matched to QuickBooks yet"),
         "signoff": (bool(so and so["decision"] == "approved"),
                     f"Approved by {so['signed_by']}" if so and so["decision"] == "approved" else
                     ("On hold on Progress Checks" if so else "Not signed off yet: sign off here or on Progress Checks (every job, any size)")),
+        "margin_review": (False, ""),
         "margin": (False, ""),
     }
     out = []
     for key, group, label, how in STEPS:
         ok, why = auto[key]
         mark = d["marks"][e].get(key)
+        if key == "pm_ready" and not mark:
+            mark = d["marks"][e].get("marked_complete")     # the older step's record carries over
+        if key == "retainage" and ok and not mark and ret <= TOL:
+            continue        # 12/14: only shown when retainage is held
         state = "done" if ok else "todo"
         if not ok and mark:
             state = "todo" if mark["status"] == "noted" else mark["status"]
-        if key == "margin":
+        if key in ("margin", "margin_review"):
             # 2026-12-08: the final margin is measured against the contract, the
             # same way as the estimated one (jobcost/service.py track).
             c = d["cost"].get(e) or {}
@@ -324,8 +377,35 @@ def _steps(e, d):
              "open_ar": round(open_ar, 2), "retainage": round(ret, 2),
              "labor_budget": round(lab_bud, 2), "labor_paid": round(lab_paid, 2), "labor_left": lab_left,
              "exp_budget": round(exp_bud, 2), "exp_spent": round(exp_spent, 2), "exp_left": round(exp_left, 2),
-             "crew_deal": round(sched, 2), "crew_deal_owed": round(owed, 2), "bills_open": round(exp_amt, 2)}
+             "crew_deal": round(sched, 2), "crew_deal_owed": round(owed, 2), "bills_open": round(exp_amt, 2),
+             "exp_planned_left": round(plan_left, 2), "receipts_open": n_rc,
+             "photos": mc.get("photos", 0), "videos": mc.get("videos", 0), "marketing": mc.get("marketing", 0)}
     return out, money
+
+
+def _crew_check(lab_bud, lab_paid, deal, owed):
+    """12/14: the crews' pay lines (Contractor Payments) against their QuickBooks
+    bills; the estimate's labor line is shown for reference only."""
+    ref = f" Estimate's labor ${lab_bud:,.0f}." if lab_bud > TOL else ""
+    if deal > TOL:
+        if owed <= max(TOL, deal * 0.005):
+            return True, f"All crews paid: ${deal - owed:,.0f} of ${deal:,.0f} scheduled." + ref
+        return False, f"${owed:,.0f} still owed to crews (paid ${deal - owed:,.0f} of ${deal:,.0f} scheduled)." + ref
+    if lab_paid > TOL:
+        return True, f"Paid ${lab_paid:,.0f} to crews (no crew pay schedule)." + ref
+    if lab_bud > TOL:
+        return False, f"No crew pay schedule and nothing paid to crews yet.{ref}"
+    return True, "No crew labor on this job"
+
+
+def _plan_check(plan_left, spent, n_unpaid, unpaid_amt):
+    """12/14: the expense plan (Setup's schedule) not spent yet, and unpaid bills."""
+    unpaid = f" {n_unpaid} unpaid bill{'s' if n_unpaid != 1 else ''} (${unpaid_amt:,.0f})." if n_unpaid else ""
+    if plan_left > TOL:
+        return False, f"${plan_left:,.0f} still planned, not spent (spent ${spent:,.0f})." + unpaid
+    if n_unpaid:
+        return False, "Nothing still planned." + unpaid
+    return True, f"Nothing still planned; spent ${spent:,.0f}, every bill paid."
 
 
 def _labor_check(bud, paid, left, tol, deal, deal_owed):
@@ -389,9 +469,18 @@ def _row(e, d, today):
         bucket = "open"
     else:
         bucket = "paperwork"
+    rd = (d.get("ready") or {}).get(e)
+    is_ready = bool((rd and rd["status"] == "ready") or P.get("pm_done"))
+    left = money_left({"money": money}) if closed else []
+    scope = ("closed_money" if left else "closed") if closed else "ready" if is_ready else "past"
     return {
         "entity_id": e, "name": P["name"], "dealer": d["dealer"].get(e), "pms": d["pms"][e],
-        "closed": closed, "bucket": bucket, "forecast": forecast, "included": inc,
+        "closed": closed, "bucket": bucket, "forecast": forecast, "included": inc, "scope": scope,
+        "ready": ({"status": rd["status"], "by": rd.get("ready_by"), "at": rd.get("ready_at"), "checklist": rd["checklist"],
+                   "note": rd.get("note"), "cleared_by": rd.get("cleared_by"), "cleared_at": rd.get("cleared_at"),
+                   "cleared_note": rd.get("cleared_note")} if rd else None),
+        "pm_done": str(P["pm_done"]) if P.get("pm_done") else None,
+        "money_left": left, "closed_at": next((s["mark"]["at"] for s in steps if s["key"] == "margin" and s.get("mark")), None),
         "start": str(P["start"]) if P["start"] else None, "end": str(end) if end else None,
         "days_since_end": (today - end).days if end else None,
         "status": P["status"], "steps": steps, "done": done, "total": len(steps), "money": money, "flags": flags,
@@ -434,7 +523,7 @@ def _visible(r, today):
 # or Drive data changed. Jobs changed in the app since the snapshot (closeout
 # steps, forecast choice, dates, crew pay, expense or invoice schedules) are
 # recomputed live, so an edit shows straight away.
-SNAP_KEY = "closeout_queue"
+SNAP_KEY = "closeout_queue_v2"     # 12/14 rebuild: new steps and scopes
 
 
 def _build_all():
@@ -464,6 +553,8 @@ def _changed_since(conn, built):
     rows = conn.execute(text("""
         SELECT entity_id FROM project_closeout_steps WHERE at > :b
         UNION SELECT entity_id FROM project_books_open WHERE at > :b
+        UNION SELECT entity_id FROM project_closeout_ready WHERE updated_at > :b
+        UNION SELECT entity_id FROM project_expense_sum_ok WHERE at > :b
         UNION SELECT entity_id FROM project_pm_status WHERE updated_at > :b
         UNION SELECT qc.qbo_id FROM project_schedule_items psi JOIN projects p ON p.id = psi.project_id
               JOIN qbo_customers qc ON qc.id = p.qbo_customer_id WHERE psi.updated_at > :b
@@ -472,7 +563,11 @@ def _changed_since(conn, built):
               WHERE i.updated_at > :b
         UNION SELECT entity_id FROM project_expense_installments WHERE updated_at > :b
         UNION SELECT s.entity_id FROM project_invoice_milestones m JOIN project_invoice_schedules s ON s.id = m.schedule_id
-              WHERE m.updated_at > :b"""), {"b": built}).scalars().all()
+              WHERE m.updated_at > :b
+        UNION SELECT target_id FROM audit_log WHERE created_at > :b AND target_type = 'project'
+              AND LEFT(action, 9) = 'closeout.'"""), {"b": built}).scalars().all()
+    # 12/14: the audit rows catch undo/reopen (they delete step rows) even when a
+    # background rebuild that started before them overwrote _patch_snapshot's fix
     return sorted({str(r) for r in rows if r})
 
 
@@ -518,13 +613,19 @@ def queue(closed: int = 0, user=Depends(require_capability(CAP))):
     """Jobs not closed out yet; closed=1: the ones that are (newest end first)."""
     today = date.today()
     rows, _meta = _all_rows()
+    counts = {"ready": 0, "past": 0, "closed_money": 0, "closed": 0}
+    for r in rows:
+        if r["closed"]:
+            r["scope"] = "closed_money" if money_planned(r) else "closed"
+            r["money_left"] = money_planned(r)
+        counts[r.get("scope") or "past"] = counts.get(r.get("scope") or "past", 0) + 1
     if closed:
         done = sorted((r for r in rows if r["closed"]), key=lambda r: r["end"] or "", reverse=True)
-        return {"jobs": done, "cutover": str(CUTOVER), "can_sign": has_capability(user, FINANCIAL_SIGNOFF)}
+        return {"jobs": done, "cutover": str(CUTOVER), "can_sign": has_capability(user, FINANCIAL_SIGNOFF), "counts": counts}
     jobs = [r for r in rows if _visible(r, today)]
     jobs.sort(key=lambda r: (r["end"] or "9999"))
     closed_recent = sum(1 for r in rows if r["closed"] and (r["days_since_end"] or 0) <= 60)
-    return {"jobs": jobs, "closed_recent": closed_recent, "cutover": str(CUTOVER),
+    return {"jobs": jobs, "closed_recent": closed_recent, "cutover": str(CUTOVER), "counts": counts,
             "can_sign": has_capability(user, FINANCIAL_SIGNOFF)}
 
 
@@ -556,6 +657,16 @@ def money_left(row):
         out.append({"key": "unbilled", "amount": round(m["unbilled"], 2), "text": f"${m['unbilled']:,.0f} of the contract never invoiced"})
     if (m.get("crew_deal_owed") or 0) > TOL:
         out.append({"key": "crew", "amount": round(m["crew_deal_owed"], 2), "text": f"${m['crew_deal_owed']:,.0f} crew pay still scheduled"})
+    return out
+
+
+def money_planned(row):
+    """money_left plus expense plans not spent (12/14: the "Closed with money
+    left" list). Kept apart so bulk close's hold rule doesn't change."""
+    m = row.get("money") or {}
+    out = money_left(row)
+    if (m.get("exp_planned_left") or 0) > TOL:
+        out.append({"key": "expenses", "amount": round(m["exp_planned_left"], 2), "text": f"${m['exp_planned_left']:,.0f} of expenses still planned"})
     return out
 
 
@@ -593,7 +704,29 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
         raise HTTPException(403, "The 100% sign-off needs someone with sign-off access (owners).")
     reviewed = []
     chk = None
+    unb_amt = None
     with engine.begin() as conn:
+        if step == "margin_review" and req.status in ("done", "reviewed"):
+            # 12/14: the reason is given when the margin is reviewed (the mock's
+            # "Final margin reviewed"); closing the books uses it
+            from app.jobtrack.service import REASON_KEYS
+            g = _gather(conn, [entity_id])
+            chk = _margin_check(g["cost"].get(entity_id) or {})
+            if chk["needs_reason"]:
+                if req.reason not in REASON_KEYS:
+                    raise HTTPException(400, f"The final margin is {chk['gap_pts']:+.1f} points off the estimate: pick the main reason.")
+                if req.reason == "other" and not (req.note or "").strip():
+                    raise HTTPException(400, "Say what happened in the note (reason: something else).")
+                _save_reason(conn, entity_id, chk, req.reason, req.note, user)
+        from_saved = False
+        if step == "margin" and req.status == "done" and not req.reason:
+            saved = conn.execute(text("SELECT reason, note FROM project_closeout_margin_reasons WHERE entity_id = :e"),
+                                 {"e": entity_id}).first()
+            if saved:      # given on the "Final margin reviewed" step
+                req.reason = saved[0]
+                from_saved = True      # keep it as given there (a Reopen must not drop it)
+                if saved[0] == "other" and not (req.note or "").strip():
+                    req.note = saved[1]
         if step == "margin" and req.status == "done":
             # 2026-12-08 (owner): a final margin 5+ points off the estimate needs a reason
             from app.jobtrack.service import REASON_KEYS
@@ -605,7 +738,8 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
                                              "pick the main reason on the Margin step before signing it off.")
                 if req.reason == "other" and not (req.note or "").strip():
                     raise HTTPException(400, "Say what happened in the note (reason: something else).")
-                _save_reason(conn, entity_id, chk, req.reason, req.note, user)
+                if not from_saved:
+                    _save_reason(conn, entity_id, chk, req.reason, req.note, user)
         if step == "margin" and req.status == "done":
             g0 = _gather(conn, [entity_id])
             if entity_id in g0["p"]:
@@ -616,6 +750,7 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
                                              "\"We will not collect this\" and say why in the note, or bill it first.")
                 if unb and not (req.note or "").strip():
                     raise HTTPException(400, "Say why the rest of the contract won't be collected (kept with the job).")
+                unb_amt = unb["amount"] if unb else None
         if step == "margin" and req.status == "done" and req.close_all:
             d = _gather(conn, [entity_id])
             if entity_id not in d["p"]:
@@ -629,6 +764,7 @@ def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_cap
     row = _row(entity_id, d, date.today())
     record_audit(user, "closeout.step", "project", entity_id, row["name"],
                  {"step": step, "status": req.status, "note": req.note, "reviewed": reviewed,
+                  **({"accept_uncollected": True, "uncollected": unb_amt} if unb_amt else {}),
                   **({"margin_reason": req.reason, "est_margin_pct": chk["est_margin_pct"], "final_margin_pct": chk["final_margin_pct"],
                       "gap_pts": chk["gap_pts"]} if chk and chk["needs_reason"] else {})})
     if step == "margin":
@@ -1031,6 +1167,7 @@ def _det_margin(conn, e, d, money):
 
 @router.get("/job/{entity_id}/detail")
 def job_detail(entity_id: str, user=Depends(require_capability(CAP))):
+    from app.closeout import books as CB
     e = entity_id
     with engine.connect() as conn:
         d = _gather(conn, [e])
@@ -1050,6 +1187,14 @@ def job_detail(entity_id: str, user=Depends(require_capability(CAP))):
             "signoff": _soft(lambda: _det_signoff(conn, e, d, money)),
             "margin": _soft(lambda: _det_margin(conn, e, d, money)),
             "folders": _soft(lambda: _det_folders(conn, e)),
+            # 12/14 rebuild (closeout/books.py)
+            "invoiced": _soft(lambda: CB.invoiced(conn, e)),
+            "crews": _soft(lambda: CB.crews(conn, e)),
+            "plan": _soft(lambda: CB.expenses(conn, e)),
+            "receipts": _soft(lambda: CB.receipts(conn, e)),
+            "media": _soft(lambda: CB.media(conn, e)),
+            "customer_docs": _soft(lambda: CB.customer_docs(conn, e)),
+            "impact": _soft(lambda: CB.impact(conn, e)),
         }
 
 
@@ -1068,3 +1213,10 @@ def _det_folders(conn, e):
         if len(g["files"]) < 60:
             g["files"].append({"id": r["id"], "filename": r["original_filename"], "date": _d(r["drive_modified"] or r["created_at"])})
     return {"folders": sorted(groups.values(), key=lambda g: g["folder"]), "total": len(files)}
+
+
+# 12/14 rebuild: the PM's Ready for closeout and Clear leftover (own modules)
+from app.closeout.ready import router as _ready_router      # noqa: E402
+from app.closeout.books import router as _books_router      # noqa: E402
+router.include_router(_ready_router)
+router.include_router(_books_router)
