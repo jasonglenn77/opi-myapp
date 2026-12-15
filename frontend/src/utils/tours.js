@@ -205,14 +205,13 @@ export const TOURS = {
 
   // ───────────────────────────────────────────────────────────── Bill & pay
   "#/crew-payments": {
-    title: "Contractor Payments",
+    title: "Crews",
     steps: [
-      { title: "Contractor Payments", body: "Crew pay for every open job: what each crew is scheduled, what QuickBooks paid, and which jobs need a look. Edit a crew's payments right here." },
-      { el: "#cpChips", title: "Which jobs need a look", body: "• Over the estimate: labor paid (minus the crew's housing) is above the estimate and pending change orders.\n• No schedule: a crew was paid, or is assigned to a running job, with no pay schedule.\n• Paid ahead: a crew got more than its schedule through the next pay Friday, still within the estimate.\nClick one to show only those jobs." },
-      { el: "#cpNext", title: "Next pay Fridays", body: "What's still to pay on each of the next four pay Fridays. Click one to jump to it." },
-      { el: "#cpr .tabs", title: "Views", body: "• Pay Fridays: crews down the side, every other Friday across. Open a crew to see its jobs.\n• Jobs: one row per job.\n• Paperwork: crew forms missing." },
-      { el: "#cpMain", title: "Open a job", body: "Click a job or an amount. The side pane shows what needs a look (record a decision), each crew pay schedule beside its Drive sheet, the QuickBooks bills that paid each payment, and lodging. Change a pay date and the crew invoice date moves with it." },
-      { title: "More", body: "Pay run approvals, every check across all jobs and the crew forms on file are under More." },
+      { title: "Crews", body: "Everything about crews on the open projects: who's assigned, crew offers, the crew pay schedule and what's left to pay. Nothing is edited here: \"Edit crews\" opens the job's crew step in Project Setup." },
+      { el: "#cpFunnel", title: "Where every project stands", body: "Projects that need a crew → crew assigned → offer sent → offer accepted → crew pay schedule reviewed in Setup. Click a step to list the projects still missing it; click again to clear. Offers waiting: offers the crew hasn't answered, and ones the crew accepted in the portal that need the office's OK." },
+      { el: "#cpMoney", title: "Money", body: "What's still to pay on each of the next four pay Fridays (click one to open it on Pay Fridays), the payments left, and the jobs paid over the estimate, paid ahead or with a crew but no pay lines." },
+      { el: "#cpr .tabs", title: "Views", body: "• Projects: one row per project; open a row for its pay schedule.\n• Crews: one row per crew company; open it for its jobs and every payment by date.\n• Pay Fridays: crews down the side, every other Friday across.\n• Pay runs: who to pay each payday, to approve or hold.\n• Offers: every crew offer, when it was sent, answered or withdrawn, and by whom.\n• Checks: crew forms missing and every crew pay check." },
+      { el: "#cpMain", title: "Open a job", body: "Crew pay details opens the side pane: what needs a look, each crew pay schedule beside its Drive sheet, the QuickBooks bills that paid each payment, lodging and the change log." },
     ],
   },
   "#/pay-dates": {

@@ -26,6 +26,7 @@ import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { mountPmJobTabs, mountMyWork } from "./pm.js";
 import { costCardHtml } from "../utils/jt-view.js";
+import { allBody, wireAll, loadAll, allData, allTabCount } from "./projects-portfolio.js";
 
 // 12/8: the Job cost card (job cost & margin tracking, /api/jobtrack/job): per
 // category spent so far vs the estimate, with the heads-up / over flags.
@@ -145,7 +146,7 @@ function dashHtml() {
     </div>
     <div class="pdb-chips" id="pdbPm" aria-label="Filter by PM">${pmChips()}</div>
     <div id="pdbFlags">${flagBanner()}</div>
-    <div id="pdbBody">${st.v === "setup" ? setupBody() : runBody()}</div>
+    <div id="pdbBody">${st.v === "setup" ? setupBody() : st.v === "all" ? allBody(st) : runBody()}</div>
     <div id="pdbMyWork"></div>`;
 }
 
@@ -154,7 +155,8 @@ function viewTabs() {
   const run = D.jobs.filter(m), su = SD ? SD.jobs.filter((j) => m(j) && j.kind === "new") : null;
   const v = (k, l, n, sub) => `<button type="button" role="tab" class="pdb-view" data-v="${k}" aria-selected="${st.v === k}"><b>${l}</b><span>${n}</span><small>${sub}</small></button>`;
   return v("run", "Underway", `${run.length} jobs · ${m$(run.reduce((s, j) => s + j.val, 0))}`, "on site, starting, scheduled")
-    + v("setup", "New &amp; in setup", su ? `${su.length} jobs · ${m$(su.reduce((s, j) => s + j.val, 0))}` : "…", "won, being set up in Project Setup");
+    + v("setup", "New &amp; in setup", su ? `${su.length} jobs · ${m$(su.reduce((s, j) => s + j.val, 0))}` : "…", "won, being set up in Project Setup")
+    + v("all", "All projects", allTabCount(st), "every job: stage, money, field activity");
 }
 
 function runBody() {
@@ -170,7 +172,7 @@ function runBody() {
 }
 
 function pmChips() {
-  const J = st.v === "setup" ? viewJobs().filter((j) => j.kind === (st.sf.t === "review" ? "review" : "new")) : D.jobs;
+  const J = st.v === "setup" ? viewJobs().filter((j) => j.kind === (st.sf.t === "review" ? "review" : "new")) : st.v === "all" && allData() ? allData().jobs : D.jobs;
   const ps = activePms(J), n = (p) => J.filter((j) => inPm(j, p)).length;
   const me = D.me && ps.includes(D.me) ? D.me : null;
   const opts = me ? [[me, "My projects"], ["all", "All PMs"], ...ps.filter((p) => p !== me).map((p) => [p, p])] : [["all", "All PMs"], ...ps.map((p) => [p, p])];
@@ -295,6 +297,7 @@ function refreshDash() {
   const set = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
   set("pdbViews", viewTabs()); set("pdbPm", pmChips()); set("pdbFlags", flagBanner());
   if (st.v === "setup") { set("pdbBody", setupBody()); return; }
+  if (st.v === "all") { const b = document.getElementById("pdbBody"); if (b) { b.innerHTML = allBody(st); wireAll(b, st, openAllJob); } return; }
   if (!document.getElementById("pdbKpis")) set("pdbBody", runBody());
   set("pdbKpis", kpis()); set("pdbTl", timeline()); set("pdbNod", undated());
   set("pdbAtt", attention()); set("pdbCharts", charts());
@@ -555,6 +558,13 @@ function workHtml(id) {
 }
 
 // ── events ──────────────────────────────────────────────────────────────────
+// All projects view: open jobs go to working mode; others to the page where their work is.
+function openAllJob(id, j) {
+  const e = encodeURIComponent(id);
+  if (D.jobs.some((x) => x.id === String(id))) { location.hash = `#/pm/project/${e}`; return; }
+  const s = j && j.status;
+  location.hash = s === "setup" ? `#/setup?job=${e}` : s === "closing" || s === "ready_closeout" ? `#/closeout?job=${e}` : `#/entity/project/${e}`;
+}
 let pageAc = null;
 let openTab = null;   // a tab to open in working mode (a "forms to review" item opens Forms)
 function wire(routeFn, mode, id) {
@@ -601,19 +611,22 @@ function wire(routeFn, mode, id) {
     document.getElementById("pdbQ")?.addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); save(); refreshDash(); }, 200); }, sig);
     document.getElementById("pdbRefresh")?.addEventListener("click", async (e) => {
       e.target.disabled = true;
-      try { await Promise.all([load(true), st.v === "setup" || SD ? loadSetup(true) : null]); refreshDash(); } finally { e.target.disabled = false; }
+      try { await Promise.all([load(true), st.v === "setup" || SD ? loadSetup(true) : null, st.v === "all" || allData() ? loadAll(true) : null]); refreshDash(); } finally { e.target.disabled = false; }
     }, sig);
     const showView = (v) => {
       st.v = v; save();
       const go = () => {
         refreshDash();
+        if (v === "all" && !allData()) loadAll().then(() => { if (st.v === "all" && document.getElementById("pdb")) refreshDash(); })
+          .catch((err) => { const b = document.getElementById("pdbBody"); if (b) b.innerHTML = `<div class="card pdb-c text-sm text-red-700">Couldn't load all projects: ${esc(err?.message || String(err))}</div>`; });
         if (v === "setup" && !SD) loadSetup().then(() => { if (st.v === "setup" && document.getElementById("pdb")) refreshDash(); })
           .catch((err) => { const b = document.getElementById("pdbBody"); if (b) b.innerHTML = `<div class="card pdb-c text-sm text-red-700">Couldn't load the jobs in setup: ${esc(err?.message || String(err))}</div>`; });
       };
       if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(go); else go();
     };
     // the setup view's count shows on its tab; fetch it in the background
-    if (st.v === "setup") showView("setup");
+    if (st.v === "setup" || (st.v === "all" && !allData())) showView(st.v);
+    if (st.v !== "all") loadAll().then(() => { const e = document.getElementById("pdbViews"); if (e && document.getElementById("pdb")) e.innerHTML = viewTabs(); }).catch(() => {});
     else loadSetup().then(() => { const e = document.getElementById("pdbViews"); if (e && document.getElementById("pdb")) e.innerHTML = viewTabs(); }).catch(() => {});
     const mountQueues = () => {
       mountMyWork(document.getElementById("pdbMyWork"), D.me && st.pm === D.me ? D.me : null);
