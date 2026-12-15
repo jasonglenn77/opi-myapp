@@ -862,13 +862,44 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
       });
       return;
     }
+    // 12/15 (7769): any date range can be deleted, the job's first one too; it
+    // asks first, in place, and says what changes (a past or finished range is history)
+    const keep = e.target.closest("[data-del-no]");
+    if (keep) { keep.closest("[data-del-ask]")?.remove(); return; }
+    const go = e.target.closest("[data-del-go]");
+    if (go) {
+      const sid = go.getAttribute("data-del-go");
+      go.disabled = true;
+      try {
+        const r = await api(`/assignment/schedule-item/${sid}`, { method: "DELETE" });
+        showNote(r && r.cleared ? "Dates cleared: it was the project's only date range." : "Date range deleted.");
+        if (onChange) onChange(); remount();
+      } catch (err) { go.disabled = false; showNote("Delete failed: " + (err?.message || err)); }
+      return;
+    }
     const del = e.target.closest("[data-del]");
     if (del) {
       const line = del.closest("[data-sid]");
       const sid = line?.getAttribute("data-sid");
       if (!sid || sid === "null") return;
-      try { await api(`/assignment/schedule-item/${sid}`, { method: "DELETE" }); showNote("Date range removed."); if (onChange) onChange(); remount(); }
-      catch (err) { showNote("Delete failed: " + (err?.message || err)); }
+      container.querySelectorAll("[data-del-ask]").forEach((x) => x.remove());
+      const it = items.find((x) => String(x.id) === String(sid)) || {};
+      const today = new Date().toISOString().slice(0, 10);
+      const st = it.start_date ? String(it.start_date).slice(0, 10) : "";
+      const past = st && st <= today;
+      const only = items.length <= 1;
+      const ov = Number(it.overage_days) || 0;
+      const what = st ? `${fmtHd(st)} to ${fmtHd(it.end_date)}` : "this date range (no dates yet)";
+      const hist = it.status === "completed" ? "It's marked finished, so you're changing the job's history. "
+        : past ? "It has already started, so you're changing the job's history. " : "";
+      const msg = only
+        ? `${hist}It's the project's only date range, so its dates are cleared (the line stays for its package and PM).`
+        : `${hist}Deleting it takes it off the package's dates and day count, the crews on those days, crew availability, the PM's work days and the Cash Flow timing.${ov ? ` Its ${ov} overage day${ov === 1 ? "" : "s"} go with it.` : ""} Crew pay lines tied to it stay on their estimate. The line's history and the audit log keep what it was.`;
+      const box = `<div class="ap-js" data-del-ask style="background:#fffbeb;border-color:#fcd34d"><span class="ap-js-t" style="color:#92400e">${only ? "Clear" : "Delete"} ${escapeHtml(what)}?</span> <span>${escapeHtml(msg)}</span>
+        <button type="button" class="pd-btn" data-del-go="${escapeHtml(String(sid))}">${only ? "Clear the dates" : "Delete it"}</button>
+        <button type="button" class="pd-btn" data-del-no>Keep it</button></div>`;
+      if (line.tagName === "TR") line.insertAdjacentHTML("afterend", `<tr data-del-ask class="apc-hist"><td colspan="${line.children.length}">${box.replace(" data-del-ask", "")}</td></tr>`);
+      else line.insertAdjacentHTML("beforeend", box);
     }
   });
 

@@ -84,7 +84,11 @@ def move(eid: str, q: str, req: MoveReq, user=Depends(get_current_user)):
             pid = S.move_estimate(conn, eid, q, req.package_id if req.package_id == "new" else int(req.package_id))
         except ValueError as e:
             raise HTTPException(400, str(e))
-    S.sync_lines(eid, int(user["id"]), package_ids={pid})
+    # 12/15 (#60, 7593): "Keep it here" (same package) only confirms where a new
+    # estimate goes; re-writing the package's crews onto its date ranges then put
+    # the estimate's crew on ranges the office had given to another crew
+    if old != pid:
+        S.sync_lines(eid, int(user["id"]), package_ids={pid})
     record_audit(user, "packages.move", "project", eid, proj["display_name"], {"estimate": q, "from": old, "to": pid})
     return _out(eid)
 

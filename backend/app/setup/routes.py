@@ -240,8 +240,34 @@ def _gather(conn, opp_ids=None, extra_eids=None):
         WHERE l.rn = 1 AND l.st IN ('Accepted', 'Converted', 'Closed')
         ORDER BY l.e, l.doc_number""", "eids"), {"eids": eids}).mappings():
         d["est_crews"].setdefault(str(r["e"]), []).append(dict(r))
-    # 12/11: crew pay anywhere on the job (older Drive schedules included; not on a
-    # Pending/Rejected estimate): a job with some isn't "no crew needed"
+    # 12/15 (#60, 7593): since 12/11 a crew is put on the package's date ranges (the
+    # Crew step) and on the estimate's crew pay lines, not only on the estimate's
+    # header. Any of them means the estimate has its crew company.
+    from collections import defaultdict
+    other = defaultdict(set)
+    for e, q, name in conn.execute(_q("""
+        SELECT s.entity_id, s.estimate_qbo_id, COALESCE(pc.name, wc.name)
+        FROM project_payment_schedules s
+        LEFT JOIN project_payment_installments i ON i.schedule_id = s.id
+        JOIN work_crews wc ON wc.id = COALESCE(i.crew_id, s.crew_id)
+        LEFT JOIN work_crews pc ON pc.id = wc.parent_id
+        WHERE s.entity_id IN :eids
+        UNION
+        SELECT ep.entity_id, ep.estimate_qbo_id, COALESCE(cc.name, pc.name, wc.name)
+        FROM project_estimate_phase ep
+        JOIN project_schedule_items psi ON psi.package_id = ep.phase_id AND psi.status <> 'canceled'
+        JOIN project_schedule_item_work_crews w ON w.schedule_item_id = psi.id AND w.unassigned_at IS NULL
+        JOIN work_crews wc ON wc.id = w.work_crew_id
+        LEFT JOIN work_crews pc ON pc.id = wc.parent_id
+        LEFT JOIN work_crews cc ON cc.id = w.company_id
+        WHERE ep.entity_id IN :eids""", "eids"), {"eids": eids}).all():
+        if name:
+            other[(str(e), str(q))].add(name)
+    for e, rs in d["est_crews"].items():
+        for r in rs:
+            r["other_crews"] = sorted(other.get((e, str(r["qbo_id"])), set()))
+    # 12/11: crew pay anywhere on the job (on an accepted estimate; 12/15: older
+    # schedules not tied to a current estimate don't count): a job with some isn't "no crew needed"
     from app.jobcost.service import NOT_COUNTED_SQL
     d["crew_pay_any"] = {str(r[0]): float(r[1] or 0) for r in conn.execute(_q("""
         SELECT s.entity_id, SUM(i.amount) FROM project_payment_schedules s
@@ -426,7 +452,7 @@ def _steps(o, d, today):
     # crew pay lines were put on it anyway (as the Crew pay step: not needed = no labor, no lines)
     nolab = {str(r["qbo_id"]) for r in ec if float(r.get("labor") or 0) <= 0.005 and float(r.get("crew_pay") or 0) <= 0.005}
     if ec and all(str(r["qbo_id"]) in (ptset | nolab) for r in ec) and d.get("crew_pay_any", {}).get(str(eid), 0.0) > 0.005:
-        nolab = set()           # crew pay on the job anyway (an older Drive schedule): it still needs its crew
+        nolab = set()           # crew pay lines on the job anyway: it still needs its crew
     crewless = ptset | nolab
     no_crew = bool(ec) and not all_pt and all(str(r["qbo_id"]) in crewless for r in ec)
     NL_NOTE = "No contract labor on the accepted estimates: no crew, crew pay or offer needed"
@@ -451,12 +477,13 @@ def _steps(o, d, today):
     elif no_crew:
         cs, cd = "not_needed", NL_NOTE
     elif ec:
-        miss = [f"#{r['doc_number']}" for r in ec if not r["crew_id"] and str(r["qbo_id"]) not in crewless]
-        names = sorted({r["crew"] for r in ec if r["crew"]})
+        miss = [f"#{r['doc_number']}" for r in ec if not r["crew_id"] and not r.get("other_crews")
+                and str(r["qbo_id"]) not in crewless]
+        names = sorted({r["crew"] for r in ec if r["crew"]} | {n for r in ec for n in (r.get("other_crews") or [])})
         nl = [f"#{r['doc_number']}" for r in ec if str(r["qbo_id"]) in nolab and str(r["qbo_id"]) not in ptset]
         nl_txt = (" · " if names else "") + f"no labor, no crew needed: {', '.join(nl)}" if nl else ""
         if miss:
-            cs, cd = "todo", (f"{', '.join(names)} · " if names else "") + f"no crew yet: {', '.join(miss)}" + ((" · " + nl_txt.lstrip(" ·")) if nl else "")
+            cs, cd = "todo", (f"{', '.join(names)} · " if names else "") + f"no crew yet: {', '.join(miss)} (put a crew on its package's dates here, or pick its crew in Schedules › Crew pay)" + ((" · " + nl_txt.lstrip(" ·")) if nl else "")
         else:
             cs, cd = "done", ", ".join(names) + nl_txt
     elif crews:
@@ -472,8 +499,9 @@ def _steps(o, d, today):
     if missing:
         dtxt = (dtxt + " · " if dtxt else "") + f"No dates yet: {', '.join(missing)}"
     if new_est:
-        dtxt = (dtxt + " · " if dtxt else "") + (f"New estimate{'s' if len(new_est) > 1 else ''} {', '.join('#' + str(n) for n in new_est)}: "
-                                                 "keep in its package or give it its own")
+        dtxt = (dtxt + " · " if dtxt else "") + (f"New estimate{'s' if len(new_est) > 1 else ''} {', '.join('#' + str(n) for n in new_est)} "
+                                                 f"arrived after the job was set up: in step 1 below, press “Keep it here” under "
+                                                 f"{'each' if len(new_est) > 1 else 'it'} (or pick another package for it)")
     if all_pt and not has_dates:
         add("dates", "not_needed", PT_NOTE, dated=False)
     else:
@@ -730,6 +758,17 @@ def find(q: str = "", user=Depends(require_capability(CAP))):
                 found.setdefault(str(r["project_qbo_id"]), {"key": str(r["project_qbo_id"]), "name": r["display_name"] or r["title"]})
             else:
                 found.setdefault(f"opp:{r['id']}", {"key": f"opp:{r['id']}", "name": r["title"] or f"Quote {r['quote_number']}"})
+        # 12/15 (#48): QuickBooks estimate numbers too. An add-on estimate (7794, a GC
+        # license on 6908 ORS Nasco) has no pipeline quote, so searching its number
+        # found nothing; it opens the job it's on.
+        if len(found) < 25:
+            for r in conn.execute(text("""
+                SELECT DISTINCT t.customer_qbo_id, qc.display_name FROM qbo_transactions t
+                JOIN qbo_customers qc ON qc.qbo_id = t.customer_qbo_id AND qc.is_project = 1
+                WHERE t.entity_type = 'Estimate' AND t.doc_number LIKE :p LIMIT 25"""), {"p": f"{q}%"}).mappings():
+                if len(found) >= 25:
+                    break
+                found.setdefault(str(r["customer_qbo_id"]), {"key": str(r["customer_qbo_id"]), "name": r["display_name"]})
         rows = list(found.values())[:25]
         from app.projects import lifecycle as LC
         eids = [r["key"] for r in rows if not r["key"].startswith("opp:")]

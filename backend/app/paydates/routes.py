@@ -178,9 +178,10 @@ def pay_dates(start: Optional[str] = None, end: Optional[str] = None, user=Depen
         """)).mappings():
             if r["id"] in covered:
                 continue
-            # 12/11 (T148): a Pending or Rejected estimate's crew pay isn't owed yet
-            # (schedules with no estimate, e.g. a Drive sheet's, still count)
-            if r["estimate_qbo_id"] and str(r["estimate_qbo_id"]) not in accepted:
+            # 12/11 (T148): a Pending or Rejected estimate's crew pay isn't owed yet.
+            # 12/15 (owner, #58/#59): nor an older schedule with no estimate (a Drive
+            # sheet's): reference only (crewlines.service.schedule_counts)
+            if str(r["estimate_qbo_id"] or "") not in accepted:
                 continue
             p = P.get(str(r["entity_id"]))
             if not p or p["status"] == "canceled":

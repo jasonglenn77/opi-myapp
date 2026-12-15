@@ -428,17 +428,27 @@ def crew_lodging_paid(conn, eid):
     return out
 
 
+def schedule_counts(status):
+    """12/15 (owner, #58/#59): a crew pay schedule counts only when its estimate is an
+    accepted QuickBooks estimate on the job. `status` = that estimate's latest
+    QuickBooks status on the job (None when it isn't on the job: a Drive sheet's
+    'gs-' scope file, or an estimate deleted / moved). Pending and Rejected aren't
+    crew pay yet; a schedule not on a current estimate is an "older schedule":
+    reference only. SQL twin: jobcost.service.NOT_COUNTED_SQL."""
+    return status in ACCEPTED_QBO
+
+
 def counted_housing(conn, eid):
-    """Housing planned on the job's crew lines that count (accepted estimates and
-    sheet schedules), for the housing burn-down."""
-    from app.billing.routes import _estimate_statuses, NOT_COUNTED
+    """Housing planned on the job's crew lines that count (accepted estimates only;
+    12/15: older schedules don't), for the housing burn-down."""
+    from app.billing.routes import _estimate_statuses
     st = _estimate_statuses(conn, str(eid))
     tot = 0.0
     for q, h in conn.execute(text("""
         SELECT s.estimate_qbo_id, COALESCE(SUM(i.housing), 0) FROM project_payment_installments i
         JOIN project_payment_schedules s ON s.id = i.schedule_id
         WHERE s.entity_id = :e GROUP BY s.estimate_qbo_id"""), {"e": str(eid)}).all():
-        if st.get(str(q)) in NOT_COUNTED:
+        if not schedule_counts(st.get(str(q))):
             continue
         tot += float(h or 0)
     return round(tot, 2)
@@ -532,20 +542,34 @@ def bundle(conn, eid):
                        "diff": round(labor_t - labor_need, 2),
                        "adds_up": (abs(labor_t - labor_need) <= EPS) if (lines or labor_need > EPS) else True},
         })
-    # schedules with no estimate on the job (sheet scope files, deleted estimates): listed so nothing hides
+    # schedules with no estimate on the job (sheet scope files, deleted estimates): listed so nothing hides.
+    # 12/15 (owner, #58/#59): "older schedules" are reference only: out of the
+    # meters, the burn-down and every total (only the estimates' lines and the
+    # QuickBooks bills count). Same rule as schedule_counts() / jobcost.NOT_COUNTED_SQL.
     known = {str(e["estimate_qbo_id"]) for e in ests if e["estimate_qbo_id"]}
     other = []
     for q, s in sch.items():
         if q in known:
             continue
         lines = ls.get(s["id"], [])
-        for x in lines:
-            counted_lines.append((x, q))
-        other.append({"key": q, "schedule_id": s["id"], "doc_number": s["estimate_doc_number"], "source": s["source"],
+        other.append({"key": q, "schedule_id": s["id"], "doc_number": s["estimate_doc_number"], "source": s["source"], "counted": False,
                       "source_file": s["source_file_name"], "lines": lines,
                       "totals": {"labor": round(sum(x["labor"] for x in lines), 2),
                                  "housing": round(sum(x["housing"] for x in lines), 2)}})
     actuals = burn_down(counted_lines, bills, idx)
+    # 12/15 (owner): a crew paid with no counted schedule on the job (its only one is
+    # an older schedule, or none) isn't "paid over": it's "no current schedule:
+    # paid $X" (as the Crews review's "No schedule" check), with its older schedule
+    # shown for reference. Its pay stays in the job-level labor-paid comparison.
+    older_by = defaultdict(float)
+    for o in other:
+        for x in o["lines"]:
+            older_by[x["crew_id"]] += float(x["amount"] or 0)
+    for g in actuals["by_crew"]:
+        g["older_scheduled"] = round(older_by.get(g["crew_id"], 0.0), 2)
+        g["no_schedule"] = g["scheduled"] <= EPS and g["paid"] > EPS
+        if g["no_schedule"]:
+            g["no_schedule_paid"], g["over"] = g["paid"], 0.0
     for e in out_ests:      # what the crew bills paid on the estimate's lines (labor / housing)
         ls_ = e["lines"]
         e["totals"]["paid_labor"] = round(sum(x.get("paid_labor", 0.0) for x in ls_), 2)
@@ -590,8 +614,8 @@ def bundle(conn, eid):
             not_offered += rest
     accepted_ests = [e for e in out_ests if e["counted"]]
     # 12/11 (Ashley, 7769): the job-level paid-over. `over_crew` is labor paid past a
-    # crew's own lines; `over` also counts everything the crews were paid (older Drive
-    # schedules included) past the labor + housing on the accepted estimates, and crew
+    # crew's own lines; `over` also counts everything the crews were paid past the
+    # labor + housing on the accepted estimates (12/15: older schedules don't count), and crew
     # labor paid past their contract labor. `over_when_paid` adds the lines not paid yet.
     contract_labor = round(sum(e["contract_labor"] for e in accepted_ests), 2)
     planned = round(sum(e["totals"]["labor"] + e["totals"]["housing"] for e in accepted_ests), 2)
@@ -615,6 +639,8 @@ def bundle(conn, eid):
                     "paid": round(paid, 2), "accepted_not_paid": round(accepted, 2),
                     "not_offered": round(not_offered, 2),
                     "over": over, "over_crew": over_crew, "over_contract": over_contract, "over_when_paid": over_when_paid,
+                    "no_schedule_paid": round(sum(g.get("no_schedule_paid", 0.0) for g in actuals["by_crew"]), 2),
+                    "no_schedule_crews": [g["crew_name"] for g in actuals["by_crew"] if g.get("no_schedule")],
                     "paid_all": paid_all, "paid_total": round(sum(g["paid"] for g in actuals["by_crew"]), 2),
                     "labor_paid": labor_paid, "housing_paid": housing_paid,
                     "housing_extra": round(sum(g["housing_extra"] for g in actuals["by_crew"]), 2),
@@ -626,10 +652,10 @@ def paid_map(conn, eid):
     """{installment id: amount QuickBooks has paid on it} by the crew burn-down
     (a line the crew was already paid for stays when lines are rebuilt)."""
     idx = crew_index(conn)
-    from app.billing.routes import _estimate_statuses, NOT_COUNTED
+    from app.billing.routes import _estimate_statuses
     st = _estimate_statuses(conn, str(eid))
     sch = schedules(conn, eid)
-    ls = lines_of(conn, [s["id"] for q, s in sch.items() if st.get(str(q)) not in NOT_COUNTED], idx)
+    ls = lines_of(conn, [s["id"] for q, s in sch.items() if schedule_counts(st.get(str(q)))], idx)   # 12/15: not older schedules
     counted = [(x, None) for v in ls.values() for x in v]
     burn_down(counted, crew_bills(conn, eid, idx), idx)
     return {x["id"]: x.get("paid", 0.0) for x, _k in counted}

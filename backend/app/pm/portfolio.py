@@ -104,7 +104,7 @@ def build():
             WHERE COALESCE(i.status, '') NOT IN ('paid', 'canceled')
               AND COALESCE(s.source, '') <> 'sheet_covered'
             GROUP BY s.entity_id, s.estimate_qbo_id""")).all():
-            if est_st.get(str(q), "") not in ("Pending", "Rejected"):
+            if est_st.get(str(q), "") in ("Accepted", "Converted", "Closed"):   # 12/15: older schedules (no estimate) don't count
                 crew_left[str(e)] += float(a or 0)
         photos = {str(e): (int(n7 or 0), last) for e, n7, last in c.execute(text("""
             SELECT entity_id,

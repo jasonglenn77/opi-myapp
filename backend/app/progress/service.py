@@ -87,7 +87,7 @@ def _series(conn, ids):
         JOIN project_payment_schedules s ON s.id = i.schedule_id
         WHERE s.entity_id IN :ids AND i.pay_date IS NOT NULL AND i.amount <> 0
               AND COALESCE((SELECT t.txn_status FROM qbo_transactions t WHERE t.entity_type = 'Estimate' AND t.qbo_id = s.estimate_qbo_id
-                            ORDER BY t.id DESC LIMIT 1), '') NOT IN ('Pending', 'Rejected')   -- 12/11 (T148): not owed until accepted
+                            ORDER BY t.id DESC LIMIT 1), '') IN ('Accepted', 'Converted', 'Closed')   -- 12/11 (T148): not owed until accepted; 12/15: older schedules (no estimate) don't count
     """), {"ids": ids}).all():
         plan[(str(r[0]), "Crew labor")].append((r[1], float(r[2])))
     for r in conn.execute(q("""

@@ -113,21 +113,34 @@ def _crews(conn):
     return co, by_vendor
 
 
-def _paid_lines(conn, entity_id=None):
+def _paid_lines(conn, entity_id=None, entity_ids=None):
     """Contract labor bills and checks. Owner pay sits on payroll accounts, so
-    the item test keeps it out. One job's lines when entity_id is given."""
-    return conn.execute(text("""
+    the item test keeps it out. One job's lines when entity_id is given; only
+    these jobs' lines when entity_ids is (12/15: the Crews page reads just its
+    own jobs, not every Contract Labor line ever booked)."""
+    if entity_ids is not None:
+        entity_ids = [str(e) for e in entity_ids] or ["-"]
+    q = text("""
         SELECT l.id AS line_id, l.line_customer_qbo_id AS e, t.entity_type AS type, t.txn_date AS d, t.doc_number AS doc, t.qbo_id AS txn,
                COALESCE(t.vendor_qbo_id, JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.value'))) AS vendor,
                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.VendorRef.name')),
                         JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.name'))) AS vendor_name,
                l.description AS descr, l.amount AS a
         FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
-        WHERE t.entity_type IN ('Bill', 'Purchase')""" + (" AND l.line_customer_qbo_id = :e" if entity_id is not None else "") + """
+        WHERE t.entity_type IN ('Bill', 'Purchase')""" + (" AND l.line_customer_qbo_id = :e" if entity_id is not None else "")
+             + (" AND l.line_customer_qbo_id IN :es" if entity_ids is not None else "") + """
           AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
                        SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1))
               LIKE 'Contract Labor%'
-    """), {"e": str(entity_id)} if entity_id is not None else {}).mappings().all()
+    """)
+    params = {}
+    if entity_id is not None:
+        params["e"] = str(entity_id)
+    if entity_ids is not None:
+        from sqlalchemy import bindparam
+        q = q.bindparams(bindparam("es", expanding=True))
+        params["es"] = entity_ids
+    return conn.execute(q, params).mappings().all()
 
 
 def _schedules(conn):
