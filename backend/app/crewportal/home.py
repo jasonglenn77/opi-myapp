@@ -338,7 +338,7 @@ def crew_dashboard(sess=Depends(get_crew_session)):
                        # approved yet; "co_declined" = withdrawn because they didn't
                        "conditional": ({"doc": r["cond_doc"]} if r["conditional_plan_id"] else None)}
                       for r in conn.execute(text("""
-                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at,
+                          SELECT o.id, o.entity_id, o.labor_amount, o.scope, o.sent_at, o.pay_basis, o.day_rate, o.est_days,
                                  CASE WHEN o.status = 'withdrawn' THEN 'co_declined' ELSE o.status END AS status,
                                  o.estimate_qbo_id, o.conditional_plan_id, p.doc_number AS cond_doc,
                                  o.script_html, o.script_text, o.replaces_offer_id, qc.display_name AS job
@@ -366,7 +366,10 @@ def crew_dashboard(sess=Depends(get_crew_session)):
 
 def _offer_daily(conn, r, cache):
     """{rate, days} when the offer's estimate is a daily-rate one (#45, 12/8), else None.
-    No total: the crew is paid for the days actually worked."""
+    No total: the crew is paid for the days actually worked.
+    12/16 (#61): an offer sent at a daily rate (daily-rate pay lines) names its own."""
+    if (r.get("pay_basis") or "") == "daily" and r.get("day_rate"):
+        return {"rate": float(r["day_rate"]), "days": float(r["est_days"]) if r.get("est_days") is not None else None}
     e = r["entity_id"]
     if e not in cache:
         try:
@@ -388,13 +391,13 @@ def _offer_schedule(conn, r):
         sd = schedule_data(conn, r["entity_id"], r["estimate_qbo_id"], plan_id=r.get("conditional_plan_id"))
     except Exception:  # noqa: BLE001 — the offer still shows without it
         return None
-    from app.offers.docs import daily_est
+    from app.offers.docs import daily_est, line_daily_note
     dr = sd.get("daily")
     return {"start": str(sd["start"]), "end": str(sd["end"]), "doc": sd["doc"],
             "rows": [{"pay_date": str(x["pay_date"]) if x["pay_date"] else None, "amount": _f(x["amount"]),
                       "send_invoice": str(x["send_invoice_date"]) if x["send_invoice_date"] else None,
                       # 12/8 (owner): a daily-rate payment is an estimate with its basis
-                      "basis": daily_est(x["amount"], x.get("housing"), dr["rate"]) if dr else None,
+                      "basis": line_daily_note(x) or (daily_est(x["amount"], x.get("housing"), dr["rate"]) if dr else None),
                       "note": x["note"]} for x in sd["rows"]]}
 
 # ── one job ────────────────────────────────────────────────────────────────

@@ -519,15 +519,19 @@ def _open_ap_v2():
         WITH latest AS (
             SELECT qt.id, qt.qbo_id, qt.vendor_qbo_id, qt.doc_number, qt.txn_date, qt.due_date, qt.balance_amt,
                    JSON_UNQUOTE(JSON_EXTRACT(qt.raw_json, '$.VendorRef.name')) AS vendor,
-                   ROW_NUMBER() OVER (PARTITION BY qt.vendor_qbo_id, COALESCE(qt.doc_number, qt.qbo_id)
-                                      ORDER BY qt.id DESC) AS rn
+                   -- 12/17: one row per QuickBooks bill (a vendor can reuse a doc number on
+                   -- two different bills; keying on it dropped one of them)
+                   ROW_NUMBER() OVER (PARTITION BY qt.qbo_id ORDER BY qt.id DESC) AS rn
             FROM qbo_transactions qt WHERE qt.entity_type = 'Bill'
         ),
         bill AS (
             SELECT l.id, l.qbo_id, l.doc_number, l.txn_date, l.due_date, l.balance_amt, l.vendor_qbo_id,
                    COALESCE(l.vendor, 'Unknown vendor') AS vendor,
                    (SELECT ln.line_customer_qbo_id FROM qbo_transaction_lines ln
-                    WHERE ln.transaction_id = l.id AND ln.line_customer_qbo_id IS NOT NULL LIMIT 1) AS proj_qbo_id
+                    WHERE ln.transaction_id = l.id AND ln.line_customer_qbo_id IS NOT NULL LIMIT 1) AS proj_qbo_id,
+                   EXISTS (SELECT 1 FROM qbo_transaction_lines ln WHERE ln.transaction_id = l.id
+                           AND JSON_UNQUOTE(JSON_EXTRACT(ln.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name'))
+                               LIKE 'Contract Labor%') AS is_labor
             FROM latest l WHERE l.rn = 1 AND l.balance_amt > 0
         )
         SELECT b.*, qc.display_name AS proj_name, qc.is_project
@@ -588,6 +592,11 @@ def _match_overdue_crew(crew_events):
                 ev["amt"] = round(need - got, 2)   # only the uncovered part stays overdue
             unpaid.append(ev)
     return paid, unpaid
+
+
+def _group_of(src):
+    """Overdue list grouping (12/17, same order as Project Setup's money steps)."""
+    return {"invoice": "invoices", "ar": "invoices", "crew": "labor"}.get(src, "expenses")
 
 
 def _bucket_rows_v2(items, week_ends, key_fn, link_fn=None):
@@ -673,7 +682,7 @@ def generate_forecast_v2(start_date: date | None = None,
         if d < first_start:
             ar_overdue.append({**r, "_date": d, "_amt": amt})
             overdue_items.append({
-                "kind": "ar", "type": "Invoice sent — not paid", "counted": True,
+                "kind": "ar", "group": "invoices", "type": "Invoice sent — not paid", "counted": True,
                 "label": r["name"], "link_id": str(r["link_id"]) if r["link_id"] else None,
                 "is_project": bool(r["is_project"]), "doc": r["doc_number"], "qbo_id": str(r["qbo_id"]),
                 "sent": r["txn_date"].isoformat() if r["txn_date"] else None,
@@ -705,7 +714,8 @@ def generate_forecast_v2(start_date: date | None = None,
         if d < first_start:
             ap_overdue.append(item)
             overdue_items.append({
-                "kind": "ap", "type": "Bill past due — pay now", "counted": True,
+                "kind": "ap", "group": "labor" if r.get("is_labor") else "expenses",
+                "type": "Crew bill past due — pay now" if r.get("is_labor") else "Bill past due — pay now", "counted": True,
                 "label": r["vendor"], "project": r["proj_name"],
                 "link_id": str(r["proj_qbo_id"]) if r["proj_name"] else None, "is_project": bool(r["is_project"]),
                 "doc": r["doc_number"], "sent": r["txn_date"].isoformat() if r["txn_date"] else None,
@@ -733,20 +743,25 @@ def generate_forecast_v2(start_date: date | None = None,
     rec_wt, rec_items, rec_cats = OV.expand(week_ends)
 
     # ---- scheduled layer (cached event pass, bucketed to this horizon) ----
+    # 12/17: each project's overdue plans sit on its own row (week 1 when counted,
+    # else the Past due column, shown but not in the totals) and every estimate
+    # amount with no date yet is on its row's "Not scheduled" column.
     payload, cache_meta = SF.get_events(max_age_seconds)
     crew_paid_matched, plan_overdue = [], []
+    unsched_in = unsched_out = 0.0
+    pd_in = pd_out = 0.0
     if payload:
-        sched = SF.bucket_events(payload, start_date, weeks)
+        sched = SF.bucket_events(payload, start_date, weeks, overdue_fn=_match_overdue_crew,
+                                 count_overdue=count_overdue_plans)
         sched_in, sched_out = list(sched["inflow"]), list(sched["outflow"])
         backlog = sched["backlog"]
         sched_projects = sched["projects"]
         beyond_in, beyond_out = sched["beyond_in"], sched["beyond_out"]
         sched_in_rows, sched_out_rows = sched["sched_in_rows"], sched["sched_out_rows"]
         sched_out_by_type = sched["sched_out_by_type"]
-        od = sched.get("overdue") or []
-        crew_od = [e for e in od if e.get("src") == "crew"]
-        crew_paid_matched, crew_unpaid = _match_overdue_crew(crew_od) if crew_od else ([], [])
-        plan_overdue = [e for e in od if e.get("src") != "crew"] + crew_unpaid
+        crew_paid_matched, plan_overdue = sched["crew_paid_matched"], sched["plan_overdue"]
+        unsched_in, unsched_out = sched["unsched_in"], sched["unsched_out"]
+        pd_in, pd_out = sched["pastdue_in"], sched["pastdue_out"]
     else:
         sched_in = [0.0] * weeks
         sched_out = [0.0] * weeks
@@ -767,7 +782,8 @@ def generate_forecast_v2(start_date: date | None = None,
         else:
             plan_out += e["amt"]
         overdue_items.append({
-            "kind": e.get("src"), "type": _PLAN_TYPE.get(e.get("src"), "Planned item — date passed"),
+            "kind": e.get("src"), "group": _group_of(e.get("src")),
+            "type": _PLAN_TYPE.get(e.get("src"), "Planned item — date passed"),
             "counted": bool(count_overdue_plans), "label": e.get("project"),
             "link_id": str(e.get("entity_id")) if e.get("entity_id") else None, "is_project": True,
             "detail": (e.get("label") if is_in else (e.get("crew") if e.get("src") == "crew" else e.get("cat"))),
@@ -777,31 +793,15 @@ def generate_forecast_v2(start_date: date | None = None,
             "amount": round(e["amt"], 2), "days_late": _days_late(d),
             "matched_amt": e.get("matched_amt") or 0.0})
     plan_in, plan_out = round(plan_in, 2), round(plan_out, 2)
-
-    def _memo_row(label, amount):
-        wk = [0.0] * weeks
-        wk[0] = amount
-        return {"label": label, "kind": "overdue", "flag": "overdue" if count_overdue_plans else "memo",
-                "weekly": wk, "beyond": 0.0, "pastdue": 0.0, "link_id": None, "is_project": False,
-                "total": amount if count_overdue_plans else 0.0}
-
     n_in = sum(1 for e in plan_overdue if e["dir"] == "in")
     n_out = len(plan_overdue) - n_in
-    if plan_in > 0.5:
-        sched_in_rows = [_memo_row(f"⚠ Overdue plans — dates passed, not invoiced ({n_in})"
-                                   + ("" if count_overdue_plans else " · not in totals"), plan_in)] + list(sched_in_rows)
-        if count_overdue_plans:
-            sched_in[0] += plan_in
-    if plan_out > 0.5:
-        sched_out_rows = [_memo_row(f"⚠ Overdue plans — crew/expense dates passed ({n_out})"
-                                    + ("" if count_overdue_plans else " · not in totals"), plan_out)] + list(sched_out_rows)
-        if count_overdue_plans:
-            sched_out[0] += plan_out
 
     def _sec(key, label, rows, wt, tier):
         return {"key": key, "label": label, "rows": rows, "tier": tier,
                 "weekly_totals": [round(x, 2) for x in wt],
-                "grand_total": round(sum(wt), 2), "pastdue": 0.0}
+                "grand_total": round(sum(wt), 2), "pastdue": 0.0,
+                "beyond": round(sum(float(r.get("beyond") or 0) for r in rows if r.get("kind") != "overdue"), 2),
+                "unsched": 0.0}
 
     inflow_weekly = [round(inv_wt[i] + sched_in[i], 2) for i in range(weeks)]
     outflow_weekly = [round(ap_wt[i] + rec_wt[i] + sched_out[i], 2) for i in range(weeks)]
@@ -814,6 +814,10 @@ def generate_forecast_v2(start_date: date | None = None,
         bal = bal + inflow_weekly[i] - outflow_weekly[i]
         ending[i] = round(bal, 2)
 
+    ar_beyond = round(sum(float(r.get("beyond") or 0) for r in inv_rows if r.get("kind") != "overdue"), 2)
+    ap_beyond = round(sum(float(r.get("beyond") or 0) for r in ap_rows if r.get("kind") != "overdue"), 2)
+    after_beyond = round(ending[-1] + beyond_in + ar_beyond - beyond_out - ap_beyond, 2) if weeks else 0.0
+    all_in = round(after_beyond + unsched_in - unsched_out, 2)
     overdue_items.sort(key=lambda x: (not x["counted"], -(x["amount"] or 0)))
     crew_paid_list = [{
         "project": e.get("project"), "link_id": str(e.get("entity_id")) if e.get("entity_id") else None,
@@ -849,12 +853,14 @@ def generate_forecast_v2(start_date: date | None = None,
                 {"key": "scheduled", "label": "Need to bill (project schedules)", "tier": "scheduled",
                  "rows": sched_in_rows,
                  "weekly_totals": [round(x, 2) for x in sched_in],
-                 "grand_total": round(sum(sched_in), 2), "pastdue": 0.0},
+                 "grand_total": round(sum(sched_in), 2), "pastdue": round(pd_in, 2),
+                 "beyond": round(beyond_in, 2), "unsched": round(unsched_in, 2)},
             ],
             "weekly_totals": inflow_weekly,
             "grand_total": round(sum(inflow_weekly), 2),
-            "beyond_total": round(beyond_in, 2),
-            "pastdue_total": 0.0,
+            "beyond_total": round(beyond_in + ar_beyond, 2),
+            "unsched_total": round(unsched_in, 2),
+            "pastdue_total": round(pd_in, 2),
         },
         "outflow": {
             "label": "Cash Outflow",
@@ -864,18 +870,23 @@ def generate_forecast_v2(start_date: date | None = None,
                 {"key": "scheduled", "label": "Crew & expenses (project schedules)", "tier": "scheduled",
                  "rows": sched_out_rows, "alt_rows": sched_out_by_type, "view_a": "By project", "view_b": "By type",
                  "weekly_totals": [round(x, 2) for x in sched_out],
-                 "grand_total": round(sum(sched_out), 2), "pastdue": 0.0},
+                 "grand_total": round(sum(sched_out), 2), "pastdue": round(pd_out, 2),
+                 "beyond": round(beyond_out, 2), "unsched": round(unsched_out, 2)},
                 {**_sec("recurring", "Recurring — overhead & payroll", rec_cats, rec_wt, "estimated"),
-                 "alt_rows": rec_items, "view_a": "By category", "view_b": "By item"},
+                 "alt_rows": rec_items, "view_a": "By category", "view_b": "By item", "beyond": 0.0},
             ],
             "weekly_totals": outflow_weekly,
             "grand_total": round(sum(outflow_weekly), 2),
-            "beyond_total": round(beyond_out, 2),
-            "pastdue_total": 0.0,
+            "beyond_total": round(beyond_out + ap_beyond, 2),
+            "unsched_total": round(unsched_out, 2),
+            "pastdue_total": round(pd_out, 2),
         },
         "backlog": backlog,
         "projects": sched_projects,
-        "summary": {"opening": opening, "surplus": surplus, "ending": ending},
+        "summary": {"opening": opening, "surplus": surplus, "ending": ending,
+                    # 12/17: where cash lands once everything past the horizon and
+                    # everything not scheduled yet is in (overhead stops at the horizon)
+                    "after_beyond": after_beyond, "all_in": all_in},
     }
 
 

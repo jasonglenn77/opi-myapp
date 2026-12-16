@@ -196,7 +196,9 @@ def company_pay(cid):
                          "amount": round(l["amount"], 2), "housing": round(l["housing"] or 0, 2),
                          "paid": round(min(l["got"], l["amount"]) if l["got"] else 0.0, 2),
                          "left": round(max(0.0, l["amount"] - l["got"]), 2) if l in rem else 0.0,
-                         "state": word, "tone": tone})
+                         "state": word, "tone": tone,
+                         # 12/16 (#61): a daily-rate line (rate x estimated days)
+                         "rate": l.get("rate"), "days": l.get("days")})
         return out, rows, shut, fut
 
     def name_of(e):

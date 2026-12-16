@@ -249,7 +249,7 @@ def lines_of(conn, sids, idx):
     for r in conn.execute(_x(f"""
         SELECT i.id, i.schedule_id, i.seq, i.crew_id AS own_crew, {LINE_CREW} AS crew_id, i.schedule_item_id,
                i.pay_date, i.send_invoice_date, i.amount, COALESCE(i.housing, 0) AS housing, i.status, i.note,
-               i.sheet_paid, i.qbo_txn_id, i.edited
+               i.sheet_paid, i.qbo_txn_id, i.edited, i.pay_basis, i.day_rate, i.est_days
         FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
         WHERE i.schedule_id IN :s ORDER BY i.pay_date IS NULL, i.pay_date, i.seq, i.id""", "s"), {"s": list(sids)}).mappings():
         c = idx.get(int(r["crew_id"])) if r["crew_id"] else None
@@ -260,8 +260,29 @@ def lines_of(conn, sids, idx):
             "schedule_item_id": r["schedule_item_id"], "pay_date": _iso(r["pay_date"]),
             "send_invoice_date": _iso(r["send_invoice_date"]), "amount": _m(r["amount"]), "housing": hz,
             "labor": _m(float(r["amount"] or 0) - hz), "status": r["status"] or "pending", "note": r["note"],
-            "locked": bool(r["status"] == "paid" or r["sheet_paid"] or r["qbo_txn_id"])})
+            "locked": bool(r["status"] == "paid" or r["sheet_paid"] or r["qbo_txn_id"]),
+            **daily_fields(r["pay_basis"], r["day_rate"], r["est_days"])})
     return out
+
+
+def daily_fields(basis, rate, days):
+    """12/16 (#61): a line paid by the day: rate x estimated days = its labor."""
+    if (basis or "") == "daily" and rate is not None and days is not None:
+        return {"pay_basis": "daily", "day_rate": _m(rate), "est_days": float(days)}
+    return {"pay_basis": "lump", "day_rate": None, "est_days": None}
+
+
+def crew_daily(lines):
+    """(day rate, estimated days) over a crew's daily-rate lines, or (None, None).
+    Several rates: the one with the most days (the offer names one rate)."""
+    d = [x for x in lines if x.get("pay_basis") == "daily" and x.get("day_rate")]
+    if not d:
+        return None, None
+    by = defaultdict(float)
+    for x in d:
+        by[float(x["day_rate"])] += float(x["est_days"] or 0)
+    rate = max(by, key=lambda r: (by[r], r))
+    return rate, round(sum(float(x["est_days"] or 0) for x in d), 2)
 
 
 def plan_for(conn, eid, est):
@@ -285,7 +306,8 @@ def plan_lines(p, idx):
                     "schedule_item_id": r.get("schedule_item_id"), "pay_date": _iso(r.get("pay_date")),
                     "send_invoice_date": _iso(r.get("send_invoice_date")), "amount": _m(r.get("amount")),
                     "housing": hz, "labor": _m(float(r.get("amount") or 0) - hz), "status": "pending",
-                    "note": r.get("note") or "", "locked": False})
+                    "note": r.get("note") or "", "locked": False,
+                    **daily_fields(r.get("pay_basis"), r.get("day_rate"), r.get("est_days"))})
     return out
 
 
@@ -501,7 +523,8 @@ def bundle(conn, eid):
         for x in lines:
             k = x["crew_id"]
             g = by_crew.setdefault(k, {"crew_id": k, "crew_name": x["crew_name"] or "No crew set", "labor": 0.0,
-                                       "housing": 0.0, "lines": 0})
+                                       "housing": 0.0, "lines": 0, "_ls": []})
+            g["_ls"].append(x)
             g["labor"] = round(g["labor"] + x["labor"], 2)
             g["housing"] = round(g["housing"] + x["housing"], 2)
             g["lines"] += 1
@@ -514,9 +537,15 @@ def bundle(conn, eid):
             g["total"] = round(g["labor"] + g["housing"], 2)
             g["offer"] = o
             g["offer_state"] = offer_state(o)
+            # 12/16 (#61): a daily-rate offer's agreement is the rate: a new day
+            # count doesn't need a new offer, a new rate does
+            g["day_rate"], g["est_days"] = crew_daily(g.pop("_ls"))
+            if o and (o["pay_basis"] or "lump") == "daily":
+                labor_moved = g["day_rate"] is not None and abs(float(o["day_rate"] or 0) - g["day_rate"]) > EPS
+            else:
+                labor_moved = abs((o or {}).get("labor_amount", 0) - g["labor"]) > EPS
             g["offer_stale"] = bool(o and o["status"] in OPEN_OFFER and o.get("per_crew")
-                                    and (abs(o["labor_amount"] - g["labor"]) > EPS and (o["pay_basis"] or "lump") == "lump"
-                                         or abs(o["housing_amount"] - g["housing"]) > EPS))
+                                    and (labor_moved or abs(o["housing_amount"] - g["housing"]) > EPS))
             crews_out.append(g)
         # crews assigned on the dates but without lines yet: they show with "no lines"
         for r in ([] if (e["contract_labor"] <= EPS and not lines) else rs):

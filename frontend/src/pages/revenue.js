@@ -10,6 +10,7 @@
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml } from "../utils/html.js";
+import { setupLink, wireSetupLinks } from "../utils/setup-overlay.js";
 import { cashPlanTabsHtml } from "../utils/fin-tabs.js";
 
 const k = (v) => {
@@ -62,6 +63,7 @@ export async function revenuePage(routeFn) {
     routeFn,
   });
   const root = document.getElementById("rfRoot");
+  wireSetupLinks(root);
   const startEl = document.getElementById("rfStart");
 
   const segs = () => document.querySelectorAll("[data-months]").forEach((b) => b.classList.toggle("rf-seg-on", +b.dataset.months === st.months));
@@ -149,7 +151,7 @@ export async function revenuePage(routeFn) {
   }
 
   function itemLink(i) {
-    if (i.kind === "project") return `<a class="rf-link" href="#/entity/project/${encodeURIComponent(i.id)}">${escapeHtml(i.name)}</a>`;
+    if (i.kind === "project") return setupLink(i.id, i.name, { cls: "rf-link" });   // 12/17: Project Setup, not the old workspace
     return `<a class="rf-link" href="#/pipeline" data-opp="${i.id}">${i.quote ? `<span class="rf-q">#${escapeHtml(i.quote)}</span> ` : ""}${escapeHtml(i.name)}</a>`;
   }
   function kpi(label, value, sub, cls = "") {

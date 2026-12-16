@@ -167,7 +167,7 @@ def build():
         if scheds:
             for r in conn.execute(_x("""
                 SELECT id, schedule_id, seq, pay_date, send_invoice_date, amount, housing, status, note, sheet_paid, paid_source,
-                       crew_id AS own_crew
+                       crew_id AS own_crew, pay_basis, day_rate, est_days
                 FROM project_payment_installments WHERE schedule_id IN :ss AND amount <> 0 ORDER BY seq, id""", "ss"),
                     {"ss": [s["id"] for s in scheds]}).mappings():
                 insts[r["schedule_id"]].append(dict(r))
@@ -246,7 +246,10 @@ def build():
             lines.append({"id": r["id"], "sid": s["id"], "e": e, "crew": crew, "seq": r["seq"], "d": r["pay_date"],
                           "date": _iso(r["pay_date"]), "inv": _iso(r["send_invoice_date"]), "amount": float(r["amount"]),
                           "housing": float(r["housing"] or 0), "status": r["status"], "note": r["note"],
-                          "marked": r["status"] == "paid", "paid_source": r["paid_source"]})
+                          "marked": r["status"] == "paid", "paid_source": r["paid_source"],
+                          # 12/16 (#61): a daily-rate line: rate x estimated days = its labor
+                          "rate": float(r["day_rate"]) if r.get("pay_basis") == "daily" and r.get("day_rate") is not None else None,
+                          "days": float(r["est_days"]) if r.get("pay_basis") == "daily" and r.get("est_days") is not None else None})
         if not parts:
             parts = {crew0: []}
         multi = len(parts) > 1

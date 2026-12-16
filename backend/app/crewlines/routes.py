@@ -68,6 +68,24 @@ class LineIn(BaseModel):
     note: Optional[str] = None
     status: Optional[str] = None          # pending | paid (a payment made outside QuickBooks' match)
     unlock: Optional[bool] = None         # 12/11 Ashley: change a paid / QuickBooks-matched line on purpose
+    # 12/16 (#61): "daily" = labor is day_rate x est_days (the app computes it; labor is ignored)
+    pay_basis: Optional[str] = None       # lump | daily
+    day_rate: Optional[float] = None
+    est_days: Optional[float] = None
+
+
+def _daily_labor(basis, rate, days, fallback_labor):
+    """(pay_basis, day_rate, est_days, labor) for a line. A daily line needs its
+    rate; with no days yet, the days come from the labor it had (rate x days ~ labor)."""
+    if basis != "daily":
+        return None, None, None, fallback_labor
+    if rate is None or float(rate) <= 0:
+        _bad("A daily-rate line needs its day rate")
+    rate = round(float(rate), 2)
+    if days is None:
+        days = round((fallback_labor or 0) / rate * 2) / 2
+    days = round(float(days), 2)
+    return "daily", rate, days, round(rate * days, 2)
 
 
 def _check_line(conn, eid, body, idx):
@@ -79,6 +97,12 @@ def _check_line(conn, eid, body, idx):
             _bad(f"{f.capitalize()} can't be negative")
     if body.status is not None and body.status not in ("pending", "paid"):
         _bad("status must be pending or paid")
+    if body.pay_basis is not None and body.pay_basis not in ("lump", "daily"):
+        _bad("pay_basis must be lump or daily")
+    for f, lbl in (("day_rate", "The day rate"), ("est_days", "The estimated days")):
+        v = getattr(body, f)
+        if v is not None and v < 0:
+            _bad(f"{lbl} can't be negative")
     if body.schedule_item_id:
         ok = conn.execute(text("""SELECT 1 FROM project_schedule_items psi JOIN projects pr ON pr.id = psi.project_id
                                   JOIN qbo_customers qc ON qc.id = pr.qbo_customer_id
@@ -120,6 +144,7 @@ def add_line(eid: str, key: str, body: LineIn, user=Depends(get_current_user)):
         _check_line(conn, eid, body, idx)
         crew = S.company_of(conn, body.crew_id, idx) if body.crew_id else None
         labor, hz = round(body.labor or 0, 2), round(body.housing or 0, 2)
+        basis, rate, days, labor = _daily_labor(body.pay_basis, body.day_rate, body.est_days, labor)
         lead = 7
         pd = S._d(body.pay_date)
         inv = S._d(body.send_invoice_date) or (pd - timedelta(days=lead) if pd else None)
@@ -131,15 +156,16 @@ def add_line(eid: str, key: str, body: LineIn, user=Depends(get_current_user)):
                                {"s": sid}).scalar()
             lid = conn.execute(text("""
                 INSERT INTO project_payment_installments (schedule_id, crew_id, schedule_item_id, seq, pay_date, amount, housing,
-                    housing_edited, send_invoice_date, status, note, edited, amount_edited)
-                VALUES (:s, :c, :si, :seq, :pd, :amt, :h, :he, :inv, :st, :nt, 1, 1)"""),
+                    housing_edited, send_invoice_date, status, note, edited, amount_edited, pay_basis, day_rate, est_days)
+                VALUES (:s, :c, :si, :seq, :pd, :amt, :h, :he, :inv, :st, :nt, 1, 1, :pb, :dr, :dd)"""),
                 {"s": sid, "c": crew, "si": body.schedule_item_id, "seq": seq, "pd": pd, "amt": round(labor + hz, 2),
                  "h": hz or None, "he": 1 if hz else 0, "inv": inv, "st": body.status or "pending",
-                 "nt": (body.note or "").strip()[:255] or None}).lastrowid
+                 "nt": (body.note or "").strip()[:255] or None, "pb": basis, "dr": rate, "dd": days}).lastrowid
             if hz:
                 S.sync_housing(conn, sid)
             detail = {"entity_id": eid, "estimate": est["doc_number"], "schedule_id": sid, "crew_id": crew,
-                      "pay_date": S._iso(pd), "labor": labor, "housing": hz, "note": body.note}
+                      "pay_date": S._iso(pd), "labor": labor, "housing": hz, "note": body.note,
+                      "pay_basis": basis or "lump", "day_rate": rate, "est_days": days}
             target = ("crew_payment", lid)
             new_id = lid
         else:
@@ -147,7 +173,7 @@ def add_line(eid: str, key: str, body: LineIn, user=Depends(get_current_user)):
             rows = list((p or {}).get("rows") or [])
             rows.append({"crew_id": crew, "schedule_item_id": body.schedule_item_id, "pay_date": S._iso(pd),
                          "send_invoice_date": S._iso(inv), "amount": round(labor + hz, 2), "housing": hz,
-                         "note": (body.note or "")[:255]})
+                         "note": (body.note or "")[:255], "pay_basis": basis, "day_rate": rate, "est_days": days})
             pid = _plan_rows_save(conn, eid, est, rows, user, crew_default=(None if (p and p.get("crew_id")) else crew))
             detail = {"entity_id": eid, "estimate": est["doc_number"], "plan_id": pid, "crew_id": crew,
                       "pay_date": S._iso(pd), "labor": labor, "housing": hz, "pending": True}
@@ -193,7 +219,20 @@ def edit_line(eid: str, key: str, lid: str, body: LineIn, user=Depends(get_curre
             old_lab = round(float(before["amount"] or 0) - old_hz, 2)
             lab = round(body.labor, 2) if "labor" in given and body.labor is not None else old_lab
             hz = (round(body.housing or 0, 2)) if "housing" in given else old_hz
-            if "labor" in given or "housing" in given:
+            # 12/16 (#61): a daily-rate line's labor is rate x days
+            dgiven = bool(given & {"pay_basis", "day_rate", "est_days"})
+            basis0 = "daily" if before.get("pay_basis") == "daily" else None
+            basis = ("daily" if body.pay_basis == "daily" else None) if "pay_basis" in given else basis0
+            if basis == "daily":
+                _b, rate, days, lab = _daily_labor(
+                    "daily", body.day_rate if "day_rate" in given else before.get("day_rate"),
+                    body.est_days if "est_days" in given else (before.get("est_days") if basis0 else None), old_lab)
+            else:
+                rate = days = None
+            if dgiven:
+                sets += ["pay_basis = :pb", "day_rate = :dr", "est_days = :dd"]
+                p.update(pb=basis, dr=rate, dd=days)
+            if "labor" in given or "housing" in given or (dgiven and basis == "daily"):
                 sets += ["amount = :amt", "amount_edited = 1"]; p["amt"] = round(lab + hz, 2)
             if "housing" in given:
                 sets += ["housing = :h", "housing_edited = 1"]; p["h"] = hz or None
@@ -244,8 +283,18 @@ def edit_line(eid: str, key: str, lid: str, body: LineIn, user=Depends(get_curre
             if "send_invoice_date" in given:
                 r["send_invoice_date"] = S._iso(body.send_invoice_date)
             old_hz = round(float(r.get("housing") or 0), 2)
-            lab = round(body.labor, 2) if "labor" in given and body.labor is not None else round(float(r.get("amount") or 0) - old_hz, 2)
+            old_lab = round(float(r.get("amount") or 0) - old_hz, 2)
+            lab = round(body.labor, 2) if "labor" in given and body.labor is not None else old_lab
             hz = round(body.housing or 0, 2) if "housing" in given else old_hz
+            basis0 = "daily" if r.get("pay_basis") == "daily" else None
+            basis = ("daily" if body.pay_basis == "daily" else None) if "pay_basis" in given else basis0
+            if basis == "daily":
+                _b, rate, days, lab = _daily_labor(
+                    "daily", body.day_rate if "day_rate" in given else r.get("day_rate"),
+                    body.est_days if "est_days" in given else (r.get("est_days") if basis0 else None), old_lab)
+            else:
+                rate = days = None
+            r["pay_basis"], r["day_rate"], r["est_days"] = basis, rate, days
             r["amount"], r["housing"] = round(lab + hz, 2), hz
             if "note" in given:
                 r["note"] = (body.note or "")[:255]
@@ -501,6 +550,8 @@ def _draft(conn, eid, est, company, idx):
     if plan and not start:
         start, end = S._iso(plan.get("start_date")), S._iso(plan.get("end_date"))
     rate = daily["rate"] if daily else None
+    # 12/16 (#61): the crew's own daily-rate lines name the rate and days
+    l_rate, l_days = S.crew_daily(lines)
     c = conn.execute(text("SELECT name, boss_name, email FROM work_crews WHERE id = :c"), {"c": company}).mappings().first() or {}
     proj = conn.execute(text("SELECT display_name FROM qbo_customers WHERE qbo_id = :e"), {"e": eid}).scalar()
     return {
@@ -509,8 +560,11 @@ def _draft(conn, eid, est, company, idx):
         "offer_key": (str(est["estimate_qbo_id"]) if est["estimate_qbo_id"] else (PCP.offer_key(plan) if plan else f"co:{est.get('co_id')}")),
         "crew_id": company, "crew": {"company": c.get("name"), "name": c.get("boss_name") or c.get("name"), "email": c.get("email")},
         "lines": lines, "labor": labor, "housing": housing, "total": round(labor + housing, 2),
-        "pay_basis": "daily" if daily else "lump", "day_rate": rate,
-        "est_days": (round(labor / rate * 2) / 2) if rate else None,
+        "pay_basis": "daily" if (l_rate or daily) else "lump", "day_rate": l_rate or rate,
+        "est_days": l_days if l_rate else ((round(labor / rate * 2) / 2) if rate else None),
+        "daily_from_lines": bool(l_rate),
+        # labor on the crew's lump-sum lines (paid on top of the daily part)
+        "lump_labor": round(sum(x["labor"] for x in lines if x.get("pay_basis") != "daily"), 2) if l_rate else 0.0,
         "scope": scope, "scope_continued": bool(est["estimate_qbo_id"]) and str(est["estimate_qbo_id"]) in more,
         "start": start, "end": end,
     }
@@ -569,7 +623,7 @@ def send_offer(eid: str, key: str, crew_id: int, body: OfferIn, user=Depends(get
             days = body.est_days if body.est_days is not None else (round(d["labor"] / rate * 2) / 2 if rate else None)
             if not rate or rate <= 0 or not days or days <= 0:
                 _bad("A daily-rate offer needs the day rate and the estimated days")
-            labor = round(rate * days, 2)
+            labor = round(rate * days + (d.get("lump_labor") or 0), 2)
         else:
             rate = days = None
             labor = d["labor"]
@@ -593,7 +647,9 @@ def send_offer(eid: str, key: str, crew_id: int, body: OfferIn, user=Depends(get
                              {"u": user.get("id"), "i": o["id"]})
                 revises = revises or o["id"]
         snap = [{"pay_date": x["pay_date"], "send_invoice_date": x["send_invoice_date"], "labor": x["labor"],
-                 "housing": x["housing"], "note": x["note"], "schedule_item_id": x["schedule_item_id"]} for x in d["lines"]]
+                 "housing": x["housing"], "note": x["note"], "schedule_item_id": x["schedule_item_id"],
+                 "pay_basis": x.get("pay_basis") or "lump", "day_rate": x.get("day_rate"), "est_days": x.get("est_days")}
+                for x in d["lines"]]
         oid = conn.execute(text("""
             INSERT INTO work_offers (entity_id, crew_id, labor_amount, pay_basis, day_rate, est_days, housing_amount, lines_json,
                                      scope, status, sent_at, created_by_user_id, estimate_qbo_id, script_html, script_text,

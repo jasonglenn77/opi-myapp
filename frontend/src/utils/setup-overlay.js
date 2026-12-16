@@ -24,6 +24,26 @@ export const setOldView = (on) => { try { if (on) localStorage.setItem(OLD_KEY, 
 
 const STEP_OF = { invoice: "invoice_schedule", crew: "crew_schedule", expense: "expense_schedule" };
 
+// 12/17 (owner): Finance pages open a job in Project Setup, not the old project
+// workspace. Give a link href="#/setup?job=ID" data-setup-job="ID" (optional
+// data-setup-tab="invoice|crew|expense") and wire its page root once; ctrl/cmd-
+// click still opens Project Setup itself.
+export function setupLink(id, name, { tab = "", cls = "font-semibold hover:underline" } = {}) {
+  const v = esc(String(id ?? ""));
+  return `<a href="#/setup?job=${encodeURIComponent(String(id ?? ""))}" data-setup-job="${v}"${tab ? ` data-setup-tab="${esc(tab)}"` : ""} class="${cls}">${esc(name || id)}</a>`;
+}
+export function wireSetupLinks(root, onClose) {
+  if (!root || root.dataset.setupLinksWired) return;
+  root.dataset.setupLinksWired = "1";
+  root.addEventListener("click", (e) => {
+    const a = e.target.closest("a[data-setup-job]");
+    if (!a || !root.contains(a) || e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSetupOverlay({ qboId: a.dataset.setupJob, name: a.textContent.trim(), moneyTab: a.dataset.setupTab || undefined, onClose });
+  });
+}
+
 export function openSetupOverlay({ qboId, name, moneyTab, onClose } = {}) {
   const setupHref = `#/setup?job=${encodeURIComponent(qboId)}`;
   const wrap = document.createElement("div");
