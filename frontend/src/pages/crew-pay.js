@@ -742,7 +742,7 @@ export async function crewPayPage(routeFn) {
     if (!C) return `<div class="ctbar">Loading crew contacts…</div>`;
     if (C.error) return `<div class="ctbar"><span class="neg">Couldn't load crew contacts: ${esc(C.error)}</span></div>`;
     const k = ctCounts();
-    return `<div class="ctbar" id="ctBar"><b class="big">Crew contacts</b><span>Crew bosses with an email: <b>${k.coE} of ${k.cos}</b></span><span>Crew leads with an email: <b>${k.leadE} of ${k.leads}</b></span><span class="faint">Kept for crew logins later. Nothing is sent to these emails.</span>
+    return `<div class="ctbar" id="ctBar"><b class="big">Crew contacts</b><span>Crew bosses with an email: <b>${k.coE} of ${k.cos}</b></span><span>Crew leads with an email: <b>${k.leadE} of ${k.leads}</b></span><span class="faint">A boss or lead signs in on the login page with this email (we send them a sign-in link).</span>
       <span class="r"><button class="pd-btn" type="button" data-ct-all aria-expanded="${st.ctAll}">${st.ctAll ? "Hide the contact list" : "Edit every crew's contacts"}</button></span></div>${cbBar()}${st.ctAll ? `<div style="padding:8px 14px 12px">${ctTable(C.companies.filter((c) => c.active))}</div>` : ""}`;
   }
   // 12/16 (owner): crew bosses can see their pay and their crew leads' checklists in
