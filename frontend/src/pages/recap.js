@@ -27,7 +27,7 @@ const money = (v) => {
 const full$ = (v) => (v == null ? "n/a" : (v < 0 ? "-$" : "$") + Math.round(Math.abs(v)).toLocaleString("en-US"));
 const pct = (v, d = 0) => (v == null ? "n/a" : `${(v * 100).toFixed(d)}%`);
 const num = (v) => (v == null ? "n/a" : Number(v).toLocaleString("en-US"));
-const fmtV = (v, f) => (f === "money" ? money(v) : f === "pct" ? pct(v) : f === "pct1" ? pct(v, 1) : f === "days" ? (v == null ? "n/a" : `${Math.round(v)} days`) : num(v));
+const fmtV = (v, f) => (f === "money" ? money(v) : f === "pct" ? pct(v) : f === "pct1" ? pct(v, 1) : f === "days" ? (v == null ? "n/a" : `${Math.round(v)} days`) : f === "num1" ? (v == null ? "n/a" : Number(v).toFixed(1)) : num(v));
 const md = (s) => { if (!s) return ""; const [y, m, d] = s.slice(0, 10).split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
 
 // ---- shared slide parts ----
@@ -83,13 +83,66 @@ const miniBar = (v, max) => `<span class="rc-mini"><i style="width:${Math.max(0,
 const cards = (items, cols = 3) => `<div class="rc-cards c${cols}">${items.map((it) => `
   <div class="rc-card"><div class="rc-ct">${esc(it.t)}</div><div class="rc-cd">${esc(it.d || "")}</div>${openA(it.href)}</div>`).join("")}</div>`;
 
+// ---- generic blocks (round 2): slides defined by the backend as s.blocks + s.grid ----
+const sgn = (v, f) => (v == null ? null : (v > 0 ? "+" : "") + f(v));
+function cell(c) {
+  if (c == null || typeof c !== "object") return esc(c ?? "");
+  const f = c.f || "text", v = c.v;
+  if (f === "link") return openA(c.href, c.label);
+  let t;
+  if (v == null || v === "") t = '<span class="rc-faint">n/a</span>';
+  else {
+    t = esc(f === "money" ? money(v) : f === "moneyd" ? sgn(v, money) : f === "pct" ? pct(v) : f === "pct1" ? pct(v, 1)
+      : f === "pctd" ? sgn(v, (x) => pct(x)) : f === "int" ? num(Math.round(v)) : f === "num1" ? Number(v).toFixed(1)
+      : f === "days" ? `${Math.round(v)} d` : String(v));
+    if (c.strong) t = `<b>${t}</b>`;
+    const cls = c.bad ? "rc-neg" : c.warn ? "rc-warn" : c.faint ? "rc-faint" : "";
+    if (cls) t = `<span class="${cls}">${t}</span>`;
+    if (c.bar) t = `${miniBar(v, c.bar)} ${t}`;
+  }
+  if (c.href && f !== "link") t = `<a class="rc-cl" href="${esc(c.href)}">${t}</a>`;
+  return c.sub ? `${t}<small class="rc-faint rc-csub">${esc(c.sub)}</small>` : t;
+}
+const h3 = (t) => (t ? `<div class="rc-h3">${esc(t)}</div>` : "");
+const BLOCK = {
+  tiles: (b) => tiles(b.tiles, `c${b.cols || b.tiles.length}`),
+  table: (b) => h3(b.title) + table(b.head, b.rows.map((r) => r.map(cell)), { cls: `rc-gt ${b.cls || ""}` }),
+  hbars: (b) => h3(b.title) + hbars(b.rows, { max: b.max }),
+  note: (b) => note(b.text),
+  facts: (b) => `<div class="rc-facts">${b.items.map((f) => `<span>${esc(f.label)} <b>${num(f.value)}</b></span>`).join("")}</div>`,
+  cards: (b) => h3(b.title) + cards(b.items, b.cols || 2),
+  compare: (b) => `<div class="rc-cmp"><div><div class="rc-h3">Before: sheets, Drive, email</div><ul>${b.before.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+    <div class="now"><div class="rc-h3">Now: one record in the app</div><ul>${b.after.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div></div>`,
+  qa: (b) => `<ol class="rc-qa">${b.items.map((q) => `<li><a href="${esc(q.href)}"><span>${esc(q.q)}</span><em>${esc(q.label)} →</em></a></li>`).join("")}</ol>`,
+  people: (b) => `<div class="rc-people">${b.items.map((c) => `<div class="rc-card"><div class="rc-ct">${esc(c.t)}</div>
+    ${c.people.length ? c.people.map((p) => `<div class="rc-pp"><b>${esc(p.name || "(no name)")}</b>${p.primary ? ' <span class="rc-chip">Primary</span>' : ""}${p.title ? ` <span class="rc-faint">${esc(p.title)}</span>` : ""}${p.rfqs ? ` <span class="rc-faint">· ${p.rfqs} RFQs</span>` : ""}
+      <div class="rc-pc">${[p.email, p.phone].filter(Boolean).map(esc).join(" · ") || '<span class="rc-faint">no email or phone on file</span>'}</div></div>`).join("")
+      : '<div class="rc-cd rc-faint">No contact on file yet</div>'}${c.n > c.people.length ? `<div class="rc-faint rc-pmore">+${c.n - c.people.length} more in Contacts</div>` : ""}</div>`).join("")}</div>`,
+  sized: (b) => `<div class="rc-sized">${b.items.map((it) => `<div class="rc-si"><div class="rc-sa">${money(it.amt)}<small class="k-${esc(it.kind.split(" ")[0].toLowerCase())}">${esc(it.kind)}</small></div>
+    <div><div class="rc-ct">${esc(it.what)}</div><div class="rc-cd">${esc(it.d)}</div></div>${openA(it.href)}</div>`).join("")}</div>`,
+  outside: (b) => `<div class="rc-out">${b.sections.map((sec) => `<div><div class="rc-h3">${esc(sec.title)}</div>${(sec.items || []).map((it) => `<div class="rc-oi">
+    <div class="rc-ct">${esc(it.what)}${it.when ? ` <span class="rc-faint">· ${esc(it.when)}</span>` : ""}</div><div class="rc-cd">${esc(it.why_opi || "")}
+    ${it.source ? ` <a class="rc-osrc" href="${esc(it.source)}" target="_blank" rel="noopener noreferrer">${esc(it.source.replace(/^https?:\/\/(www\.)?/, "").split("/")[0])} ↗</a>` : ""}</div></div>`).join("")}</div>`).join("")}</div>`,
+};
+function blocks(s) {
+  const one = (b) => `<div class="rc-blk">${(BLOCK[b.type] || (() => ""))(b)}</div>`;
+  let html;
+  if (!s.grid) html = s.blocks.map(one).join("");
+  else {
+    const n = s.grid === "split3" ? 3 : 2, cols = Array.from({ length: n }, () => []);
+    s.blocks.forEach((b) => cols[Math.min(n - 1, b.col || 0)].push(one(b)));
+    html = `<div class="rc-grid g-${esc(s.grid)}">${cols.map((c) => `<div>${c.join("")}</div>`).join("")}</div>`;
+  }
+  return html + note(s.note) + (s.quote ? `<blockquote class="rc-quote">${esc(s.quote)}</blockquote>` : "");
+}
+
 // ---- one renderer per slide ----
 const R = {
   title(s, D) {
     return `<div class="rc-hero"><div class="rc-kicker">OnPoint Installers</div><h1>${esc(TITLE.replace(/^./, (c) => c.toUpperCase()))}</h1>
       <div class="rc-heros">${esc(s.sub)}</div><div class="rc-by">${esc(s.by)}</div>
       <div class="rc-asof">Numbers as of ${esc(new Date(D.as_of).toLocaleString("en-US", { month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}, live from the app (QuickBooks syncs nightly)</div>
-      <ol class="rc-agenda"><li>2026: where the money came from and went</li><li>Pipeline, jobs, people and crews</li><li>What the app found, what's working, what to fix</li><li>2027 plan and the decisions we need</li></ol></div>`;
+      <ol class="rc-agenda"><li>Why the app matters: now we can see everything</li><li>2026 results: revenue, pipeline, cash, job costs</li><li>Which jobs, customers, PMs and crews pay best</li><li>Savings and growth opportunities</li><li>What the app found, what's working, what to fix</li><li>2027 plan, decisions and my commitments</li></ol></div>`;
   },
   process(s) {
     return `<div class="rc-flow">${s.steps.map((st, i) => `
@@ -179,7 +232,7 @@ const R = {
 };
 
 function slideHtml(s, D, i, n) {
-  const body = (R[s.key] || (() => ""))(s, D);
+  const body = s.blocks ? blocks(s) : (R[s.key] || (() => ""))(s, D);
   if (s.key === "title") return `<section class="rc-slide rc-s-title" data-i="${i}" aria-label="Slide ${i + 1}">${body}<div class="rc-pn">${i + 1} / ${n}</div></section>`;
   return `<section class="rc-slide" data-i="${i}" aria-label="Slide ${i + 1}: ${esc(s.title)}">
     <header class="rc-hd"><h2>${esc(s.title)}</h2>${s.prelim ? tag() : ""}</header>

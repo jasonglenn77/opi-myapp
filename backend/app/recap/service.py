@@ -44,7 +44,7 @@ YEAR = 2026
 TZ = ZoneInfo("America/Chicago")
 TTL = 900
 SNAP_KEY = "recap2026"
-VERSION = "r3"
+VERSION = "r9"
 TEST_CUSTOMERS = ("App Test",)
 SETTLE_DAYS = 45            # jobcost.FINISHED_AFTER_DAYS: costs compared once late bills are in
 _mem = {"at": 0.0, "data": None}
@@ -169,10 +169,13 @@ def build():
         cust = _customers(conn)
         root = _rooter(cust)
         invs = _invoices(conn)
-        pays = _payments(conn, y0, y1)
+        pays_all = _payments(conn, date(YEAR - 2, 1, 1), y1)          # 2024-2026: days to pay by year (rankings)
+        pays = [p for p in pays_all if _d(p["txn_date"]) and _d(p["txn_date"]).year == YEAR]
         credit = conn.execute(text("""SELECT COUNT(*), COALESCE(SUM(total_amt), 0) FROM qbo_transactions
                                       WHERE entity_type = 'CreditMemo' AND txn_date BETWEEN :a AND :b"""),
                               {"a": y0, "b": y1}).first()
+        credit25 = conn.execute(text("""SELECT COALESCE(SUM(total_amt), 0) FROM qbo_transactions
+                                        WHERE entity_type = 'CreditMemo' AND YEAR(txn_date) = :y"""), {"y": YEAR - 1}).scalar() or 0
         opps = [dict(r) for r in conn.execute(text("""
             SELECT id, status, pipeline_status, rfq_received_date, order_date, decided_at, quoted_by,
                    contract_value, order_value, project_qbo_id, labor_days
@@ -202,6 +205,9 @@ def build():
         pm_marked = conn.execute(text("SELECT COUNT(*) FROM project_pm_status WHERE completed_on IS NOT NULL")).scalar() or 0
         from app.projects import lifecycle as LC
         life = LC.statuses(conn)
+        from . import insights as IN
+        ext = {}
+        IN.load(conn, ext)                  # round 2: contacts, expense lines 2025-26, estimate scope, app record counts
     lap("db", t)
 
     t = time.time()
@@ -536,6 +542,48 @@ def build():
          "ok": abs(sum(rev_cust.values()) - revenue) < 0.5},
     ]
 
+    # ================================================================ round 2 (insights.py)
+    t = time.time()
+    ctx = {**ext, "today": today, "cust": cust, "root": root, "is_test": lambda rt: _is_test(cust, rt), "cname": cname,
+           "invs": invs, "pays_all": pays_all, "_d": _d, "_j": _j, "jobs": jobs, "R": R, "crews_db": crews_db}
+    win = len(won) / decided if decided else None
+    over_share = (sum(1 for j in cost_jobs if (compare([j])["ratio"] or 0) > 1 + JC.OVER_PCT) / len(cost_jobs)) if cost_jobs else None
+    std, std_n = IN.setup_to_start(ctx)
+    base = {"pm_facts": [{"label": "Running today", "value": running_now}, {"label": "Jobs marked complete by the PM", "value": pm_marked},
+                         {"label": "Crew Daily Updates since 12/1", "value": forms_n}],
+            "ahead_amt": ahead_amt, "ahead_n": len(ahead_pairs), "overdue": overdue,
+            "ended_unbilled": sum(j["left"] for j in ended_unbilled), "behind": sum(p["amount"] for p in behind),
+            "credit26": float(credit[1] or 0), "credit25": float(credit25), "fc": fc, "em_all": em_all,
+            "cmp_ratio": cmp_all["ratio"], "over_share": over_share, "dso": round(dso) if dso else None,
+            "dtp": round(avg_dtp) if avg_dtp else None, "unbilled": unbilled, "audit_n": ext["counts"]["audit_2026"],
+            "win": win, "top5": share(5), "forms_n": forms_n, "portal_n": portal_n, "setup_days": std,
+            "cycle_days": round(sum(cyc) / len(cyc)) if cyc else None}
+    X = {}
+    X["visibility"] = IN.visibility(ctx)
+    X["questions"] = IN.questions(ctx)
+    X["ideal_size"], X["ideal_type"] = IN.ideal(ctx)
+    X["top_customers"] = IN.customers(ctx)
+    X["contacts"] = IN.contacts_slide(ctx)
+    X["pms"] = IN.pms(ctx, base)
+    X["crews"] = IN.crews(ctx)
+    X["savings"], X["vendors"] = IN.savings(ctx, base)
+    X["growth_where"], X["growth_capacity"] = IN.growth(ctx, base)
+    base["conc"] = ctx["conc26"]
+    for o in IN.outside() or []:
+        X[o["key"]] = o
+    X["cfo"], X["scorecard"] = IN.cfo(ctx, base)
+    lap("insights", t)
+    # round-2 cross-checks: the same jobs in every bucket table; ranked revenue = the revenue slide's
+    ja = ctx["job_attrs"]
+    checks.append({"name": "Ideal-project tables: size, length, type and travel buckets each add up to the same jobs' contract",
+                   "recap": _r(sum(j["contract"] for j in ja)), "app": _r(sum(r["contract"] for r in ctx["bucket_check"])) / 4,
+                   "ok": abs(sum(r["contract"] for r in ctx["bucket_check"]) / 4 - sum(j["contract"] for j in ja)) < 1})
+    checks.append({"name": "Ranked customers' 2026 revenue = the revenue slide's figure for the same customers",
+                   "recap": _r(sum(ctx["cust_rank_rev"].values())), "app": _r(sum(rev_cust.get(k, 0) for k in ctx["cust_rank_rev"])),
+                   "ok": abs(sum(ctx["cust_rank_rev"].values()) - sum(rev_cust.get(k, 0) for k in ctx["cust_rank_rev"])) < 0.5})
+    checks.append({"name": "Crew ranking: 2026 contract labor = the round-1 crew spend total",
+                   "recap": _r(ctx["crew_total26"]), "app": _r(crew_total), "ok": abs(ctx["crew_total26"] - crew_total) < 1})
+
     # ================================================================ slides
     S = []
     prelim = "Preliminary: the current state of the app's data"
@@ -758,7 +806,7 @@ def build():
               "headline": "The app is the record. Sheets retire as each step moves in, and every month closes with an owner report.",
               "items": [
                   {"t": "The app is the record", "d": "Retire the Google sheets (B151, Job Schedule, Payment Schedules, B250) as each step runs in the app; Drive stays for files only.", "href": "#/projects"},
-                  {"t": "Monthly close + owner report", "d": "Close the month in QuickBooks, review A/R, crew pay, Closeout and this deck's KPIs.", "href": "#/financials"},
+                  {"t": "Monthly close + owner report", "d": "Close the month in QuickBooks, review A/R, crew pay, Closeout and the 2027 scorecard.", "href": "#/financials"},
                   {"t": "PM workflow", "d": "Ready → pre-construction → day 1 → running → completion, with the PM marking complete.", "href": "#/pm"},
                   {"t": "Crew portal", "d": "Daily Updates, photos, forms and signatures from the crew lead, every work day.", "href": "#/pm"},
                   {"t": "Customer portal", "d": "Customers see schedule, documents and invoices for their jobs.", "href": "#/customer-portal"},
@@ -803,11 +851,34 @@ def build():
                   {"t": "Crew and customer portals", "d": "Require crews and invite customers in Q1."},
               ], "source": "Proposed."})
 
+    old = {s["key"]: s for s in S}
+    for k in ("pms", "crews"):
+        X[k]["prelim"] = prelim
+    for k, v in X.items():
+        if v and v.get("prelim") is True:
+            v["prelim"] = prelim
+    plan_ops = {"key": "plan_ops", "title": "2027 plan: process standards and money", "prelim": None,
+                "headline": old["standards"]["headline"] + " " + old["money"]["headline"],
+                "grid": "split", "blocks": [{"type": "cards", "col": 0, "title": "Process standards", "items": old["standards"]["items"], "cols": 2},
+                                            {"type": "cards", "col": 1, "title": "Money", "items": old["money"]["items"], "cols": 2}],
+                "source": "Proposed; money items from this recap's cash and revenue slides.",
+                "links": [_link("Cash Flow", "#/cashflow"), _link("Project Setup", "#/setup")]}
+    plan_people = {"key": "plan_people", "title": "2027 plan: people, roles and technology",
+                   "headline": old["people"]["headline"] + " " + old["tech"]["headline"],
+                   "grid": "split", "blocks": [{"type": "cards", "col": 0, "title": "People & roles", "items": old["people"]["items"], "cols": 2},
+                                               {"type": "cards", "col": 1, "title": "Technology", "items": old["tech"]["items"], "cols": 2}],
+                   "source": "Proposed."}
+    allk = {**old, **{k: v for k, v in X.items() if v}, "plan_ops": plan_ops, "plan_people": plan_people}
+    ORDER = ["title", "process", "visibility", "questions", "glance", "revenue", "pipeline", "cash", "jobcost",
+             "ideal_size", "ideal_type", "top_customers", "contacts", "pms", "estimators", "crews",
+             "savings", "vendors", "growth_where", "growth_capacity", "outside", "outside2",
+             "found", "working", "improve", "plan_ops", "plan_people", "decisions", "cfo", "scorecard"]
+    S = [allk[k] for k in ORDER if k in allk]
     for i, s in enumerate(S):
         s["n"] = i + 1
     return {"as_of": datetime.now(TZ).isoformat(timespec="seconds"), "today": str(today), "year": YEAR,
             "slides": S, "checks": checks, "timing": timing,
-            "data_notes": {"forecast_cache_age_h": fc["cache_age_h"], "crew_hub_age_s": cmeta.get("age"),
+            "data_notes": {"forecast_cache_age_h": fc["cache_age_h"], "crew_hub_age_s": cmeta.get("age"), "sweet_spot": ctx.get("sweet"),
                            "excluded_test": excluded, "forms_total": forms_all},
             "build_seconds": round(time.time() - t0, 2)}
 

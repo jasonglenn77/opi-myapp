@@ -30615,6 +30615,418 @@ html.pdb-fullscreen .pw-tl{
   }
 }
 
+/* ── 2026 recap, round 2 (12/16): generic block slides (insights.py), rc- prefix ── */
+
+.rc-grid {
+  display:grid;
+  gap:24px;
+  align-items:start;
+}
+
+.rc-grid.g-split {
+  grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.rc-grid.g-split-wide {
+  grid-template-columns:minmax(0, 2.25fr) minmax(0, 1fr);
+  gap:20px;
+}
+
+.g-split-wide .rc-gt td, .g-split-wide .rc-gt th {
+  padding-left:6px;
+  padding-right:6px;
+}
+
+.g-split-wide .rc-gt td {
+  font-size:12px;
+}
+
+.g-split3 .rc-gt td, .g-split3 .rc-gt th {
+  padding-left:5px;
+  padding-right:5px;
+}
+
+.g-split3 .rc-gt td {
+  font-size:12px;
+}
+
+.g-split3 .rc-gt td:first-child {
+  white-space:normal;
+  line-height:1.25;
+}
+
+.rc-gt .rc-mini {
+  width:56px;
+}
+
+.rc-grid.g-split3 {
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:18px;
+}
+
+.rc-blk + .rc-blk {
+  margin-top:14px;
+}
+
+.rc-blk > .rc-note {
+  margin-top:0;
+}
+
+.rc-tiles.c2 {
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+}
+
+.rc-tiles.c4 {
+  grid-template-columns:repeat(4, minmax(0, 1fr));
+}
+
+.rc-gt td {
+  padding:5px 8px;
+  font-size:12.5px;
+}
+
+.rc-gt th {
+  padding:6px 8px;
+}
+
+.rc-gt td:first-child, .rc-gt th:first-child {
+  padding-left:4px;
+}
+
+.rc-csub {
+  display:inline;
+  font-size:10.5px;
+  margin-left:4px;
+}
+
+.rc-cl {
+  color:inherit;
+  text-decoration:none;
+}
+
+.rc-cl:hover {
+  text-decoration:underline;
+}
+
+.rc-cfo td {
+  white-space:normal;
+  vertical-align:top;
+  padding:5px 8px;
+  line-height:1.33;
+}
+
+.rc-grid .rc-tile {
+  padding:10px 13px;
+}
+
+.rc-grid .rc-tv {
+  font-size:24px;
+}
+
+.rc-cfo td:nth-child(2) {
+  width:26%;
+}
+
+.rc-cfo td:nth-child(3) {
+  width:28%;
+}
+
+.rc-cfo td:nth-child(4) {
+  white-space:nowrap;
+}
+
+.rc-cfo .rc-open {
+  margin:0;
+  padding:0;
+}
+
+.g-split .rc-gt td {
+  white-space:normal;
+}
+
+.rc-quote {
+  margin:12px 0 0;
+  padding:8px 16px;
+  border-left:4px solid #4f7f61;
+  font-size:15px;
+  font-style:italic;
+  font-weight:600;
+  color:#1f2937;
+  background:#f3f7f4;
+  border-radius:0 10px 10px 0;
+}
+
+/* before / now */
+
+.rc-cmp {
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:12px;
+}
+
+.rc-cmp > div {
+  border:1px solid rgba(0,0,0,.08);
+  border-radius:14px;
+  padding:12px 14px;
+}
+
+.rc-cmp > div.now {
+  border-color:#4f7f61;
+  background:#f3f7f4;
+}
+
+.rc-cmp ul {
+  margin:0;
+  padding-left:18px;
+  list-style:disc;
+  font-size:12.5px;
+  line-height:1.4;
+  color:#374151;
+}
+
+.rc-dense td {
+  padding-top:4px;
+  padding-bottom:4px;
+}
+
+.rc-grid .rc-card {
+  padding:10px 13px;
+  gap:3px;
+}
+
+.rc-grid .rc-ct {
+  font-size:14px;
+}
+
+.rc-grid .rc-cd {
+  font-size:12.5px;
+  line-height:1.4;
+}
+
+.rc-grid .rc-open {
+  padding-top:0;
+}
+
+.rc-cmp .now ul {
+  color:#14532d;
+  font-weight:600;
+}
+
+/* questions */
+
+.rc-qa {
+  list-style:none;
+  margin:0;
+  padding:0;
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:10px 16px;
+  counter-reset:qa;
+}
+
+.rc-qa li {
+  counter-increment:qa;
+}
+
+.rc-qa a {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  border:1px solid rgba(0,0,0,.08);
+  border-radius:12px;
+  padding:12px 14px;
+  text-decoration:none;
+  color:#0b0f14;
+  min-height:58px;
+}
+
+.rc-qa a::before {
+  content:counter(qa);
+  flex:none;
+  width:26px;
+  height:26px;
+  border-radius:999px;
+  background:#4f7f61;
+  color:#fff;
+  font-size:12px;
+  font-weight:800;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+}
+
+.rc-qa a:hover {
+  border-color:#4f7f61;
+  background:#f3f7f4;
+}
+
+.rc-qa span {
+  flex:1;
+  font-size:14.5px;
+  font-weight:650;
+}
+
+.rc-qa em {
+  font-style:normal;
+  font-size:12.5px;
+  font-weight:700;
+  color:#2f5a40;
+  white-space:nowrap;
+}
+
+/* contacts */
+
+.rc-people {
+  display:grid;
+  grid-template-columns:repeat(4, minmax(0, 1fr));
+  gap:10px;
+}
+
+.rc-people .rc-card {
+  padding:10px 12px;
+  gap:2px;
+}
+
+.rc-people .rc-ct {
+  font-size:14px;
+  margin-bottom:2px;
+}
+
+.rc-pp {
+  font-size:12.5px;
+  color:#111827;
+  padding:4px 0;
+  border-top:1px solid rgba(0,0,0,.06);
+  min-width:0;
+}
+
+.rc-pc {
+  font-size:11.5px;
+  color:rgba(0,0,0,.6);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+.rc-chip {
+  font-size:10px;
+  font-weight:700;
+  color:#2f5a40;
+  background:#eef5f0;
+  border-radius:999px;
+  padding:1px 7px;
+}
+
+.rc-pmore {
+  font-size:11px;
+  margin-top:2px;
+}
+
+/* sized savings */
+
+.rc-sized {
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+}
+
+.rc-si {
+  display:grid;
+  grid-template-columns:150px minmax(0, 1fr) auto;
+  gap:16px;
+  align-items:center;
+  border:1px solid rgba(0,0,0,.08);
+  border-radius:12px;
+  padding:4px 14px;
+}
+
+.rc-si .rc-ct {
+  font-size:14px;
+}
+
+.rc-si .rc-cd {
+  font-size:12.5px;
+  line-height:1.4;
+}
+
+.rc-si .rc-open {
+  margin:0;
+  padding:0;
+  white-space:nowrap;
+}
+
+.rc-sa {
+  font-size:20px;
+  font-weight:800;
+  color:#0b0f14;
+  font-variant-numeric:tabular-nums;
+  text-align:right;
+  line-height:1.1;
+}
+
+.rc-sa small {
+  display:block;
+  font-size:10px;
+  font-weight:700;
+  text-transform:uppercase;
+  letter-spacing:.04em;
+  color:rgba(0,0,0,.5);
+  margin-top:2px;
+}
+
+.rc-sa small.k-savings {
+  color:#2f5a40;
+}
+
+/* outside */
+
+.rc-out {
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:10px 22px;
+}
+
+.rc-oi {
+  padding:4px 0;
+  border-top:1px solid rgba(0,0,0,.06);
+}
+
+.rc-oi .rc-ct {
+  font-size:12.5px;
+  line-height:1.28;
+}
+
+.rc-oi .rc-cd {
+  font-size:11.5px;
+  line-height:1.32;
+}
+
+.rc-osrc {
+  font-size:11px;
+  font-weight:700;
+  color:#2f5a40;
+  text-decoration:none;
+  white-space:nowrap;
+}
+
+.rc-osrc:hover {
+  text-decoration:underline;
+}
+
+@media screen and (max-width:1100px) {
+  .rc-grid.g-split, .rc-grid.g-split-wide, .rc-grid.g-split3, .rc-out, .rc-qa {
+    grid-template-columns:minmax(0, 1fr);
+  }
+
+  .rc-people {
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+  }
+
+  .rc-tiles.c4 {
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+  }
+}
+
 .after\:absolute::after {
   content: var(--tw-content);
   position: absolute;
