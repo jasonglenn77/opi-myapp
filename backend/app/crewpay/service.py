@@ -125,7 +125,8 @@ def _paid_lines(conn, entity_id=None, entity_ids=None):
                COALESCE(t.vendor_qbo_id, JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.value'))) AS vendor,
                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.VendorRef.name')),
                         JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.name'))) AS vendor_name,
-               l.description AS descr, l.amount AS a
+               l.description AS descr, l.amount AS a,
+               t.balance_amt AS bal, t.total_amt AS tot, t.due_date AS due
         FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
         WHERE t.entity_type IN ('Bill', 'Purchase')""" + (" AND l.line_customer_qbo_id = :e" if entity_id is not None else "")
              + (" AND l.line_customer_qbo_id IN :es" if entity_ids is not None else "") + """
