@@ -27,10 +27,12 @@ already owns it, so the slides match the pages they link to.
                           still to pay, past their pay Friday or not, on the Crews
                           page's open projects (older schedules never count).
 
-The build takes a few seconds; it's kept in memory and as a page snapshot
-(page_snapshots key "recap2026") for 15 minutes. ?fresh=1 rebuilds it.
+The build takes a few seconds locally (about 40s on prod's small server). The page is
+always answered from the saved snapshot (page_snapshots key "recap2026:<VERSION>"); a copy
+older than 30 minutes is rebuilt in the background, and nightly by snapshots.warm().
 """
 import json
+import re
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -42,12 +44,17 @@ from app.db import engine
 
 YEAR = 2026
 TZ = ZoneInfo("America/Chicago")
-TTL = 900
-SNAP_KEY = "recap2026"
-VERSION = "r9"
+VERSION = "r13"
+SNAP_KEY = f"recap2026:{VERSION}"   # a new version starts its own snapshot (the old one is never served)
+STALE = 1800                         # 12/17: older than this -> served as is, rebuilt in the background
 TEST_CUSTOMERS = ("App Test",)
+# 12/17 (owner): payees left out of every spend view, never named in the deck: the owner's own
+# company (pay for building the app), plus owner and related-party items (insights.load)
+EXCLUDED_PAYEES = r"data\s*craft"
+# 12/17 (owner): the office (Ashley Smith) logs POs and change orders in QuickBooks as estimates;
+# those opportunities are not quotes, so they stay out of RFQ, quote and win-rate numbers
+OFFICE_ENTRY = {"AS"}
 SETTLE_DAYS = 45            # jobcost.FINISHED_AFTER_DAYS: costs compared once late bills are in
-_mem = {"at": 0.0, "data": None}
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
@@ -224,6 +231,7 @@ def build():
     lap("crew_hub", t)
 
     excluded = {"invoices": 0, "amount": 0.0}
+    crew_spend = [s for s in crew_spend if not re.search(EXCLUDED_PAYEES, s["vname"] or "", re.I)]
 
     # ---------------- revenue + collections ----------------
     inv_by_id = {}
@@ -356,16 +364,25 @@ def build():
     # forecast (13 weeks): saved schedule layer, read as it is
     ar_sec = next((s for s in F["inflow"]["sections"] if s["key"] == "ar"), {"grand_total": 0, "rows": []})
     fc_ar = ar_sec["grand_total"] + sum(r.get("beyond", 0) or 0 for r in ar_sec["rows"])
-    ending = F["summary"]["ending"]
-    low_i = min(range(len(ending)), key=lambda i: ending[i]) if ending else None
-    fc = {"opening": F["opening_balance"], "opening_as_of": (F.get("bank") or {}).get("as_of"),
-          "weeks": [{"end": w, "bal": b, "in": i, "out": o} for w, b, i, o in
-                    zip(F["week_ends"], ending, F["inflow"]["weekly_totals"], F["outflow"]["weekly_totals"])],
-          "low": ending[low_i] if low_i is not None else None, "low_week": F["week_ends"][low_i] if low_i is not None else None,
-          "low_change": (ending[low_i] - F["opening_balance"]) if low_i is not None else None,
-          "end": ending[-1] if ending else None,
-          "cache_age_h": round(((F.get("cache") or {}).get("age_seconds") or 0) / 3600, 1),
-          "backlog_in": _r((F.get("backlog") or {}).get("in"))}
+    # 12/17 (owner): shown as net cash flow (in - out each week) and the running total from today,
+    # never from the typed opening balance
+    weeks, cum = [], 0.0
+    for w, i, o in zip(F["week_ends"], F["inflow"]["weekly_totals"], F["outflow"]["weekly_totals"]):
+        cum += float(i or 0) - float(o or 0)
+        weeks.append({"end": w, "in": _r(i), "out": _r(o), "net": _r(float(i or 0) - float(o or 0)), "cum": _r(cum)})
+    low_i = min(range(len(weeks)), key=lambda k: weeks[k]["cum"]) if weeks else None
+    low_cum = weeks[low_i]["cum"] if low_i is not None else 0.0
+    fc = {"weeks": weeks, "low_cum": low_cum, "low_week": weeks[low_i]["end"] if low_i is not None else None,
+          "reserve": _r(max(0.0, -low_cum)), "end_cum": weeks[-1]["cum"] if weeks else 0.0,
+          "in_total": _r(sum(w["in"] for w in weeks)), "out_total": _r(sum(w["out"] for w in weeks)),
+          "neg_weeks": sum(1 for w in weeks if w["net"] < 0),
+          "cache_age_h": round(((F.get("cache") or {}).get("age_seconds") or 0) / 3600, 1)}
+    fwk = lambda: _d(fc["low_week"]).strftime("%b %-d") if fc["low_week"] else "n/a"
+    if low_cum < -0.5:
+        dip_txt = f"by the week ending {fwk()}, cash out runs {_m(-low_cum)} ahead of cash in"
+    else:
+        dip_txt = "cash in stays ahead of cash out every week"
+    fc["dip_txt"] = dip_txt
 
     # crew pay owed: the Crews page's money row (open projects, no filters)
     R = C
@@ -415,7 +432,9 @@ def build():
             k = (fn[0] + ln[0]).upper()
             initials[k] = None if k in initials else f"{fn} {ln}"
     est_name = lambda k: (initials.get((k or "").upper()) or k or "Not recorded")
-    o26 = [o for o in opps if o["rfq_received_date"] and o["rfq_received_date"].year == YEAR]
+    office = lambda o: (o["quoted_by"] or "").strip().upper() in OFFICE_ENTRY
+    office26 = [o for o in opps if office(o) and o["rfq_received_date"] and o["rfq_received_date"].year == YEAR]
+    o26 = [o for o in opps if o["rfq_received_date"] and o["rfq_received_date"].year == YEAR and not office(o)]
     by_st = defaultdict(int)
     for o in o26:
         by_st[o["status"]] += 1
@@ -544,34 +563,36 @@ def build():
 
     # ================================================================ round 2 (insights.py)
     t = time.time()
+    win = len(won) / decided if decided else None
     ctx = {**ext, "today": today, "cust": cust, "root": root, "is_test": lambda rt: _is_test(cust, rt), "cname": cname,
            "invs": invs, "pays_all": pays_all, "_d": _d, "_j": _j, "jobs": jobs, "R": R, "crews_db": crews_db}
-    win = len(won) / decided if decided else None
     over_share = (sum(1 for j in cost_jobs if (compare([j])["ratio"] or 0) > 1 + JC.OVER_PCT) / len(cost_jobs)) if cost_jobs else None
     std, std_n = IN.setup_to_start(ctx)
-    base = {"pm_facts": [{"label": "Running today", "value": running_now}, {"label": "Jobs marked complete by the PM", "value": pm_marked},
-                         {"label": "Crew Daily Updates since 12/1", "value": forms_n}],
+    base = {"pm_facts": [{"label": "Running today", "value": running_now}, {"label": "On-time finish", "text": "New in 2027 (PM Mark complete)"},
+                         {"label": "Daily-update compliance", "text": "New in 2027 (crew Daily Updates since 12/1)"}],
             "ahead_amt": ahead_amt, "ahead_n": len(ahead_pairs), "overdue": overdue,
             "ended_unbilled": sum(j["left"] for j in ended_unbilled), "behind": sum(p["amount"] for p in behind),
             "credit26": float(credit[1] or 0), "credit25": float(credit25), "fc": fc, "em_all": em_all,
             "cmp_ratio": cmp_all["ratio"], "over_share": over_share, "dso": round(dso) if dso else None,
             "dtp": round(avg_dtp) if avg_dtp else None, "unbilled": unbilled, "audit_n": ext["counts"]["audit_2026"],
-            "win": win, "top5": share(5), "forms_n": forms_n, "portal_n": portal_n, "setup_days": std,
+            "win": win, "top5": share(5), "cats": cats, "orders_booked": sum(val(o) for o in booked),
+            "past_amt": past_amt, "avg_dtp": avg_dtp, "forms_n": forms_n, "portal_n": portal_n, "setup_days": std,
             "cycle_days": round(sum(cyc) / len(cyc)) if cyc else None}
     X = {}
     X["visibility"] = IN.visibility(ctx)
     X["questions"] = IN.questions(ctx)
+    jc_src = IN.cost_sources(ctx, base)          # before savings: its lodging/travel wording comes from it
     X["ideal_size"], X["ideal_type"] = IN.ideal(ctx)
     X["top_customers"] = IN.customers(ctx)
     X["contacts"] = IN.contacts_slide(ctx)
-    X["pms"] = IN.pms(ctx, base)
+    X["pms"], X["pms_why"] = IN.pms(ctx, base)
     X["crews"] = IN.crews(ctx)
     X["savings"], X["vendors"] = IN.savings(ctx, base)
     X["growth_where"], X["growth_capacity"] = IN.growth(ctx, base)
     base["conc"] = ctx["conc26"]
     for o in IN.outside() or []:
         X[o["key"]] = o
-    X["cfo"], X["scorecard"] = IN.cfo(ctx, base)
+    X["outcomes"], X["scorecard"] = IN.outcomes(ctx, base)
     lap("insights", t)
     # round-2 cross-checks: the same jobs in every bucket table; ranked revenue = the revenue slide's
     ja = ctx["job_attrs"]
@@ -603,7 +624,7 @@ def build():
                   {"step": "Crew pay", "owner": "Office", "then": "Payment Schedule sheets", "href": "#/crew-payments"},
                   {"step": "Invoicing", "owner": "Office", "then": "QuickBooks + memory", "href": "#/invoices"},
                   {"step": "Completion + Closeout", "owner": "PM + office", "then": "Completion forms in Drive", "href": "#/closeout"},
-                  {"step": "Cash", "owner": "Owner / CFO", "then": "B250 cash sheet", "href": "#/cashflow"},
+                  {"step": "Cash", "owner": "Owner / finance", "then": "B250 cash sheet", "href": "#/cashflow"},
               ],
               "source": "OPI's process as mapped with the office in 2026; QuickBooks stays the books, the app is the working record."})
 
@@ -643,14 +664,15 @@ def build():
                   {"label": "Win rate (decided)", "value": round(len(won) / decided, 4) if decided else None, "fmt": "pct",
                    "cap": f"won of {decided} won/lost/inactive; {_pct(len(won) / len(o26) if o26 else None)} of all RFQs"},
                   {"label": "RFQ to award", "value": round(sum(cyc) / len(cyc)) if cyc else None, "fmt": "days", "cap": f"average, {len(cyc)} won jobs with a PO date"},
-                  {"label": "Orders booked in 2026", "value": _r(sum(val(o) for o in booked)), "fmt": "money", "cap": f"{len(booked)} POs dated 2026 (any RFQ year)"},
+                  {"label": "Orders booked in 2026", "value": _r(sum(val(o) for o in booked)), "fmt": "money", "cap": f"{len(booked)} POs dated 2026, incl. {sum(1 for o in booked if office(o))} change orders / POs logged by the office"},
                   {"label": "Still open", "value": len(open_q), "fmt": "int", "cap": f"{len(hot)} at 60-80% ({_m(sum(val(o) for o in hot))})", "bad": len(open_q) > 300},
               ],
               "funnel": [{"label": "Won", "n": len(won)}, {"label": "Lost", "n": by_st["lost"]},
                          {"label": "Inactive / no decision", "n": by_st["declined"]}, {"label": "Still open (sent)", "n": len(open_q)}],
               "months": [{"m": MONTHS[i], "rfq": rfq_m[i], "won": won_m[i]} for i in range(12)],
               "note": f"{len(open_q):,} 2026 quotes are still marked open; most sit at \"20% budgetary\" and need a clean-up to make the open pipeline meaningful. "
-                      f"{len(won_unlinked)} won 2026 opportunities aren't linked to a QuickBooks project yet.",
+                      f"{len(won_unlinked)} won 2026 opportunities aren't linked to a QuickBooks project yet. "
+                      f"Office-entered estimates ({len(office26)} in 2026, logging POs and change orders in QuickBooks) are not counted as quotes or RFQs.",
               "source": "The app's Pipeline (opportunities): RFQ received date, status, PO date and order value; seeded from the RFQ register and B151, kept in the app since.",
               "links": [_link("Pipeline", "#/pipeline"), _link("Estimating", "#/estimating")]})
 
@@ -663,9 +685,8 @@ def build():
                    "cap": f"contract less estimated cost, {em_n} jobs finished in 2026"},
                   {"label": "Cost vs estimate", "value": cmp_all["ratio"], "fmt": "pct", "cap": f"{cmp_all['jobs']} jobs ended 45+ days ago", "bad": (cmp_all["ratio"] or 0) > 1.0},
               ],
-              "note": "Actual margin rules aren't final (owner decision pending), so this shows estimated margin and cost vs estimate by category only. "
-                      "Lodging, propane and travel ran well under the estimate: part may be real savings, part costs paid on cards and not tagged to the job in QuickBooks. "
-                      "Crew-days quoted vs used isn't shown: the PM's work-day record started 12/1, and the scheduled dates before that count weekends, so they overstate days used.",
+              "note": "Actual margin rules aren't final (owner decision pending), so this shows estimated margin and cost vs estimate by category. "
+                      "Crew-days quoted vs used is new in 2027 (crew-day confirmations since 12/1).",
               "source": "Estimate: accepted QuickBooks estimates' cost lines. Actual: QuickBooks bills and card purchases tagged to the job. Jobs that ended in the last 45 days are left out (late bills), as on Closeout.",
               "links": [_link("Closeout", "#/closeout"), _link("Margins & job cost", "#/financials?tab=margins")]})
 
@@ -677,20 +698,22 @@ def build():
              {"k": "retainage", "label": "Retainage held", "amt": _r(buckets["retainage"][0]), "n": buckets["retainage"][1]}]
     S.append({"key": "cash", "title": "Cash: what's owed to us, and what we owe", "prelim": prelim,
               "headline": f"Customers pay in about {round(avg_dtp) if avg_dtp else 'n/a'} days on average (DSO {round(dso) if dso else 'n/a'} days). "
-                          f"The 13-week forecast's low point is {_m(fc['low'])} in the week ending {_d(fc['low_week']):%b %-d}"
-                          + (f"; {_m(past_amt)} of crew pay is past due." if past_amt > 0.5 else "; no crew pay is past due."),
+                          f"Over the next 13 weeks, {fc['dip_txt']}"
+                          + (f"; a reserve of {_m(fc['reserve'])} covers that dip." if fc["reserve"] > 0.5 else ".")
+                          + (f" {_m(past_amt)} of crew pay is past due." if past_amt > 0.5 else " No crew pay is past due."),
               "aging": aging, "ar_total": _r(ar_total),
               "tiles": [
                   {"label": "Open A/R", "value": _r(ar_total), "fmt": "money", "cap": f"{len(ar_rows)} invoices; {_m(overdue)} past due", "bad": overdue > 0},
-                  {"label": "Average days to pay", "value": round(avg_dtp, 1) if avg_dtp else None, "fmt": "days", "cap": "invoice date to payment, 2026 payments ($-weighted)"},
+                  {"label": "Average days to pay", "value": round(avg_dtp, 1) if avg_dtp else None, "fmt": "days", "cap": "invoice to payment, 2026"},
                   {"label": "DSO", "value": round(dso) if dso else None, "fmt": "days", "cap": "open A/R / last 90 days' invoicing x 90"},
+                  {"label": "Reserve needed", "value": fc["reserve"], "fmt": "money", "cap": f"covers the dip, week ending {fwk()}" if fc["reserve"] > 0.5 else "cash in covers cash out"},
                   {"label": "Crew pay past due", "value": _r(past_amt), "fmt": "money", "cap": f"{past_n} payments on {len(past_jobs)} jobs", "bad": past_amt > 0.5},
-                  {"label": "Crew pay scheduled", "value": _r(sched_amt), "fmt": "money", "cap": f"{sched_n} payments still to pay; {_m(next4)} in the next 4 pay Fridays"
-                   + (f"; {_m(undated_amt)} has no pay date yet" if undated_amt > 0.5 else "")},
+                  {"label": "Crew pay scheduled", "value": _r(sched_amt), "fmt": "money", "cap": f"{sched_n} payments; {_m(next4)} in the next 4 pay Fridays"
+                   + (f"; {_m(undated_amt)} undated" if undated_amt > 0.5 else "")},
               ],
               "forecast": fc,
-              "note": f"Forecast starts from the opening cash typed on Cash Flow ({_m(fc['opening'])} as of {fc['opening_as_of'] or 'n/a'}): update it there and the low point moves with it. "
-                      f"Lowest point vs the opening: {_m(fc['low_change'])}. Schedule layer last rebuilt {fc['cache_age_h']} hours before this recap.",
+              "note": f"Net cash flow = money expected in (open and planned invoices) minus money going out (bills, crew pay, payroll and overhead) each week, from Cash Flow's 13-week forecast: "
+                      f"{_m(fc['in_total'])} in vs {_m(fc['out_total'])} out over the 13 weeks; {fc['neg_weeks']} weeks run negative. Schedules last rebuilt {fc['cache_age_h']} hours before this recap.",
               "source": "QuickBooks open invoices (as Cash Flow and the Invoices page); 2026 QuickBooks payments matched to their invoices; Cash Flow's 13-week forecast; crew pay lines on the Crews page.",
               "links": [_link("Cash Flow", "#/cashflow"), _link("Invoices", "#/invoices"), _link("Crews", "#/crew-payments")]})
 
@@ -713,9 +736,9 @@ def build():
     S.append({"key": "estimators", "title": "Estimators", "prelim": prelim,
               "headline": "Quote volume is concentrated in two estimators; win rate and how close the labor estimate came to actual are the two numbers to track for each.",
               "rows": est_rows,
-              "note": "Win rate = won / (won + lost + inactive). Some estimators log mostly awarded work, so compare win rates with care. "
-                      "Labor accuracy = crew labor paid / crew labor estimated on that estimator's jobs that finished in 2026 (100% = on the estimate). "
-                      "Estimate accuracy in crew-days isn't shown: days used weren't recorded before 12/1.",
+              "note": "Office-entered estimates (logging POs and change orders in QuickBooks) are not counted as quotes. "
+                      "Win rate = won / (won + lost + inactive). Labor accuracy = crew labor paid / crew labor estimated on that estimator's jobs that finished in 2026 (100% = on the estimate). "
+                      "Crew-days quoted vs used is new in 2027: crew-day confirmations started 12/1.",
               "source": "Pipeline opportunities with an RFQ date in 2026 (quoted by); finished jobs from the job-cost data.",
               "links": [_link("Pipeline", "#/pipeline"), _link("Estimating", "#/estimating")]})
 
@@ -765,7 +788,7 @@ def build():
                   {"t": "13-week cash flow", "d": "Open invoices, bills, payroll/overhead and every job's schedules on one forecast.", "href": "#/cashflow"},
                   {"t": "Crew pay tied to QuickBooks", "d": f"Every pay line matched to the bill that paid it; {_m(next4)} due in the next 4 pay Fridays.", "href": "#/crew-payments"},
                   {"t": "Invoices hub", "d": f"Aging, behind-schedule invoices and unbilled work in one place ({len(behind)} planned invoices behind today).", "href": "#/invoices"},
-                  {"t": "Portals built", "d": f"Crew portal forms and the customer portal are built; {portal_n} customers invited so far.", "href": "#/customer-portal"},
+                  {"t": "Portals built", "d": "Crew portal forms and the customer portal are built; customer invitations and crew Daily Updates go live in 2027.", "href": "#/customer-portal"},
               ],
               "source": "The app as of today."})
 
@@ -779,7 +802,7 @@ def build():
         {"t": "Crews with no email", "n": len(active_crews) - crews_email, "d": f"of {len(active_crews)} active crews and leads: needed for offers, schedules and the crew portal", "href": "#/crew-payments"},
         {"t": "Open 2026 quotes to clean up", "n": len(open_q), "d": "still marked sent; most at 20% budgetary", "href": "#/pipeline"},
         {"t": "Won work not linked to a project", "n": len(won_unlinked), "d": "won 2026 opportunities with no QuickBooks project link", "href": "#/pipeline"},
-        {"t": "Daily Updates through the app", "n": forms_n, "d": "since tracking began 12/1: crews aren't on the portal yet", "href": "#/pm"},
+        {"t": "New controls in 2027", "new": True, "d": "On-time finish (PM Mark complete), daily-update compliance (crew Daily Updates since 12/1), crew-day confirmations, closeout cycle time, customer portal use.", "href": "#/pm"},
     ]
     S.append({"key": "improve", "title": "Areas to improve", "prelim": prelim,
               "headline": "Most gaps are follow-through, not missing tools: schedules to review, invoices to send, crews to onboard.",
@@ -788,20 +811,6 @@ def build():
               "links": [_link("Invoices", "#/invoices"), _link("Crews", "#/crew-payments"), _link("Pipeline", "#/pipeline")]})
 
     win = len(won) / decided if decided else None
-    S.append({"key": "kpis", "title": "2027 plan: goals & KPIs (reviewed monthly)",
-              "headline": "Track eight numbers every month, each against its 2026 baseline, from the app.",
-              "rows": [
-                  {"kpi": "Revenue invoiced", "where": "Invoices", "base": _m(revenue), "goal": "Set with the execs", "href": "#/invoices"},
-                  {"kpi": "Win rate (decided quotes)", "where": "Pipeline", "base": _pct(win), "goal": "Set by estimator", "href": "#/pipeline"},
-                  {"kpi": "Estimated margin by job", "where": "Margins & job cost", "base": _pct(em_all, 1), "goal": "Floor per job, OH&P held", "href": "#/financials?tab=margins"},
-                  {"kpi": "Cost vs estimate", "where": "Closeout", "base": _pct(cmp_all["ratio"]), "goal": "At or under 100%", "href": "#/closeout"},
-                  {"kpi": "DSO (days)", "where": "Invoices", "base": f"{round(dso)}" if dso else "n/a", "goal": "Down, with deposits + progress billing", "href": "#/invoices"},
-                  {"kpi": "13-week cash low point", "where": "Cash Flow", "base": _m(fc["low"]), "goal": "Above the reserve target", "href": "#/cashflow"},
-                  {"kpi": "On-time finish %", "where": "PM Portal", "base": "Not measured yet", "goal": "PMs mark jobs complete", "href": "#/pm"},
-                  {"kpi": "Daily-update compliance", "where": "PM Portal", "base": f"{forms_n} since 12/1", "goal": "Every work day", "href": "#/pm"},
-              ],
-              "source": "Baselines are this recap's 2026 numbers."})
-
     S.append({"key": "standards", "title": "2027 plan: process standards",
               "headline": "The app is the record. Sheets retire as each step moves in, and every month closes with an owner report.",
               "items": [
@@ -814,10 +823,10 @@ def build():
               ], "source": "Proposed."})
 
     S.append({"key": "money", "title": "2027 plan: money", "prelim": prelim,
-              "headline": f"Bill earlier and hold a reserve: {_m(ar_total)} sits in A/R and the forecast dips to {_m(fc['low'])}.",
+              "headline": f"Bill earlier and hold a reserve: {_m(ar_total)} sits in A/R, and over the next 13 weeks {fc['dip_txt']}.",
               "items": [
                   {"t": "Billing terms", "d": "Deposits on award and progress billing on longer jobs; retainage tracked to release.", "href": "#/setup"},
-                  {"t": "Cash reserve target", "d": f"Size it from the forecast: the 13-week low is {_m(fc['low_change'])} vs opening; set a floor and watch it weekly.", "href": "#/cashflow"},
+                  {"t": "Cash reserve target", "d": f"Size it from the forecast: the largest 13-week shortfall of cash in vs out is {_m(fc['reserve'])}; hold at least that and watch it weekly.", "href": "#/cashflow"},
                   {"t": "Pricing discipline", "d": "Hold overhead & profit on every quote; use the aggressive rate only by decision, and track the result.", "href": "#/estimating"},
                   {"t": "Customer concentration", "d": f"Top customer {_pct(share(1))}, top 5 {_pct(share(5))} of revenue: grow the next tier.", "href": "#/contacts"},
               ], "source": "This recap's cash and revenue slides."})
@@ -845,35 +854,40 @@ def build():
               "items": [
                   {"t": "Make the app the record", "d": "Agree a date to retire the Google sheets step by step."},
                   {"t": "Billing terms", "d": "Approve deposits and progress billing as the standard."},
-                  {"t": "Cash reserve target", "d": "Set the floor the forecast must stay above."},
+                  {"t": "Cash reserve target", "d": f"Set the reserve; today the 13-week forecast needs {_m(fc['reserve'])} to cover its dip."},
                   {"t": "Actual margin rule", "d": "Confirm how actual margin is measured at Closeout."},
                   {"t": "Owners and scorecards", "d": "Name an owner per step; start monthly PM and estimator scorecards."},
                   {"t": "Crew and customer portals", "d": "Require crews and invite customers in Q1."},
               ], "source": "Proposed."})
 
     old = {s["key"]: s for s in S}
+    old["jobcost"].update(jc_src)
     for k in ("pms", "crews"):
         X[k]["prelim"] = prelim
     for k, v in X.items():
         if v and v.get("prelim") is True:
             v["prelim"] = prelim
-    plan_ops = {"key": "plan_ops", "title": "2027 plan: process standards and money", "prelim": None,
-                "headline": old["standards"]["headline"] + " " + old["money"]["headline"],
-                "grid": "split", "blocks": [{"type": "cards", "col": 0, "title": "Process standards", "items": old["standards"]["items"], "cols": 2},
-                                            {"type": "cards", "col": 1, "title": "Money", "items": old["money"]["items"], "cols": 2}],
-                "source": "Proposed; money items from this recap's cash and revenue slides.",
-                "links": [_link("Cash Flow", "#/cashflow"), _link("Project Setup", "#/setup")]}
-    plan_people = {"key": "plan_people", "title": "2027 plan: people, roles and technology",
-                   "headline": old["people"]["headline"] + " " + old["tech"]["headline"],
-                   "grid": "split", "blocks": [{"type": "cards", "col": 0, "title": "People & roles", "items": old["people"]["items"], "cols": 2},
-                                               {"type": "cards", "col": 1, "title": "Technology", "items": old["tech"]["items"], "cols": 2}],
-                   "source": "Proposed."}
-    allk = {**old, **{k: v for k, v in X.items() if v}, "plan_ops": plan_ops, "plan_people": plan_people}
+    plan = {"key": "plan", "title": "2027 plan: process, money, people and technology",
+            "headline": "The app is the record and every month closes with an owner report; bill earlier and hold a reserve; one owner per step; finish the loop with email, one login and the crew boss portal.",
+            "grid": "split4", "blocks": [{"type": "list", "col": 0, "title": "Process standards", "items": [i for i in old["standards"]["items"] if "portal" not in i["t"]]},
+                                         {"type": "list", "col": 1, "title": "Money", "items": old["money"]["items"]},
+                                         {"type": "list", "col": 2, "title": "People & roles", "items": old["people"]["items"] + [i for i in old["standards"]["items"] if i["t"] == "Crew portal"]},
+                                         {"type": "list", "col": 3, "title": "Technology", "items": old["tech"]["items"] + [i for i in old["standards"]["items"] if i["t"] == "Customer portal"]}],
+            "source": "Proposed; money items from this recap's cash and revenue slides.",
+            "links": [_link("Cash Flow", "#/cashflow"), _link("Project Setup", "#/setup"), _link("PM Portal", "#/pm")]}
+    allk = {**old, **{k: v for k, v in X.items() if v}, "plan": plan}
     ORDER = ["title", "process", "visibility", "questions", "glance", "revenue", "pipeline", "cash", "jobcost",
-             "ideal_size", "ideal_type", "top_customers", "contacts", "pms", "estimators", "crews",
+             "ideal_size", "ideal_type", "top_customers", "contacts", "pms", "pms_why", "estimators", "crews",
              "savings", "vendors", "growth_where", "growth_capacity", "outside", "outside2",
-             "found", "working", "improve", "plan_ops", "plan_people", "decisions", "cfo", "scorecard"]
+             "found", "working", "improve", "plan", "decisions", "outcomes", "scorecard"]
     S = [allk[k] for k in ORDER if k in allk]
+    blob = json.dumps(S, default=str)
+    from .insights import RELATED_PAYEES
+    checks.append({"name": "Owner's own company and related-party payees appear nowhere in the slides", "recap": 0, "app": 0,
+                   "ok": not re.search(EXCLUDED_PAYEES, blob, re.I) and not re.search(RELATED_PAYEES, blob, re.I)})
+    checks.append({"name": "2026 RFQs counted + office-entered estimates left out = all 2026 opportunities",
+                   "recap": len(o26) + len(office26), "app": sum(1 for o in opps if o["rfq_received_date"] and o["rfq_received_date"].year == YEAR),
+                   "ok": len(o26) + len(office26) == sum(1 for o in opps if o["rfq_received_date"] and o["rfq_received_date"].year == YEAR)})
     for i, s in enumerate(S):
         s["n"] = i + 1
     return {"as_of": datetime.now(TZ).isoformat(timespec="seconds"), "today": str(today), "year": YEAR,
@@ -890,18 +904,21 @@ def _build_json():
 
 
 def get(fresh=False):
-    """(payload, meta). Memory for 15 minutes, then the saved snapshot if it's
-    younger than that, else built now. fresh=True rebuilds."""
+    """(payload, meta). 12/17: always the saved snapshot straight away, whatever its age
+    (the page shows its "as of" time). Older than STALE (30 min) -> rebuilt in the background,
+    one at a time (snapshots.serve / refresh_async, as the Crews page). fresh=True (Refresh
+    data) starts that rebuild now and still answers from the saved copy; meta.refreshing tells
+    the page to re-fetch when it's done. Only the very first build (no snapshot yet) waits."""
     from app import snapshots
-    if not fresh and _mem["data"] is not None and time.time() - _mem["at"] < TTL:
-        return _mem["data"], {"cached": True, "age": round(time.time() - _mem["at"])}
-    if not fresh:
-        snap = snapshots.get(SNAP_KEY)
-        if snap and snap[2] < TTL and (snap[0] or {}).get("_v") == VERSION:
-            _mem.update(data=snap[0], at=time.time() - snap[2])
-            return snap[0], {"cached": True, "age": snap[2]}
-    data = snapshots.rebuild(SNAP_KEY, _build_json)
-    if data is None:                       # another worker is building it: build our own copy
-        data = _build_json()
-    _mem.update(data=data, at=time.time())
-    return data, {"cached": False, "age": 0}
+    if fresh and snapshots.get(SNAP_KEY) is not None:
+        snapshots.refresh_async(SNAP_KEY, _build_json)
+        data, sig, age = snapshots.get(SNAP_KEY)
+        return data, {"cached": True, "age": age, "refreshing": True}
+    data, meta = snapshots.serve(SNAP_KEY, _build_json, max_age=STALE)
+    return data, {"cached": meta["age"] > 0, **meta}
+
+
+def warm():
+    """Nightly (snapshots.warm): rebuild the saved copy so the first open of the day is instant."""
+    from app import snapshots
+    snapshots.rebuild(SNAP_KEY, _build_json)
