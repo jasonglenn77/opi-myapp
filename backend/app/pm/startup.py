@@ -56,7 +56,7 @@ router = APIRouter(prefix="/api/pm", tags=["pm-startup"])
 
 # Jobs already on site before the start-up steps were tracked run as "Running"
 # (not "start-up late"). Set to the deploy date.
-STARTUP_FROM = date(2026, 12, 15)
+STARTUP_FROM = date(2026, 12, 16)
 ALERT_KIND = "pm.assigned"
 WATERMARK = "pm_assigned"
 
