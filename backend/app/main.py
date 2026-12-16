@@ -182,6 +182,8 @@ app.include_router(estimating_router)
 app.include_router(schedpanel_router)
 from app.crewlines.routes import router as crewlines_router   # 12/11 crew pay lines + per-crew offers
 app.include_router(crewlines_router)
+from app.recap.routes import router as recap_router   # 12/16 2026 recap & 2027 plan (admin)
+app.include_router(recap_router)
 
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 

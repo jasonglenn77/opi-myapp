@@ -29,6 +29,7 @@ import { costCardHtml } from "../utils/jt-view.js";
 import { mountReadyBox } from "../utils/closeout-ready.js";   // 12/14: the PM's "Ready for closeout"
 import { allBody, wireAll, loadAll, allData, allTabCount } from "./projects-portfolio.js";
 import { mountPmStartup } from "./pm-startup.js";   // 12/14: the PM's start-up steps, then the daily loop
+import { mountPmWorkspace } from "./pm-workspace.js";   // 12/16: one timeline + persistent tabs (the new layout)
 
 // 12/14: the PM's start-up steps on a dashboard row (backend pm/startup.py "su"):
 // "Start-up 5/8" (red when a step is late), "Ready", or "Running".
@@ -48,6 +49,13 @@ const applyFull = (on) => document.documentElement.classList.toggle("pdb-fullscr
 const setFull = (on) => { try { localStorage.setItem(FULL_KEY, on ? "1" : "0"); } catch (_) { /* private mode */ } applyFull(on); const b = document.getElementById("pdbFull"); if (b) { b.setAttribute("aria-pressed", String(!!on)); b.innerHTML = fullLabel(on); } };
 const fullLabel = (on) => (on ? "⤡ Exit full screen" : "⤢ Full screen");
 const fullBtn = () => `<button type="button" class="pd-btn pdb-fullbtn" id="pdbFull" aria-pressed="${fullOn()}" title="Give this job the whole window (Esc leaves)">${fullLabel(fullOn())}</button>`;
+// 12/16 (owner): the job page is one timeline + tabs (pages/pm-workspace.js). The old
+// layout (start-up card, Steps tab, side column) stays one click away until it's retired:
+// the "Old layout" button, or #/pm/project/<id>?layout=old (remembered in localStorage).
+const LAYOUT_KEY = "opi_pm_layout";
+const oldLayout = () => { try { return localStorage.getItem(LAYOUT_KEY) === "old"; } catch (_) { return false; } };
+const setLayout = (old) => { try { localStorage.setItem(LAYOUT_KEY, old ? "old" : "new"); } catch (_) { /* private mode */ } };
+const layoutBtn = () => `<button type="button" class="pd-btn pdb-laybtn" data-pdb-layout="${oldLayout() ? "new" : "old"}" title="${oldLayout() ? "Back to the new layout: one timeline and the job's tabs" : "The layout before 12/16 (start-up card and Steps tab), while it's still here"}">${oldLayout() ? "New layout" : "Old layout"}</button>`;
 
 // 12/8: the Job cost card (job cost & margin tracking, /api/jobtrack/job): per
 // category spent so far vs the estimate, with the heads-up / over flags.
@@ -139,7 +147,14 @@ const viewJobs = () => (st.v === "setup" ? (SD ? SD.jobs : []) : D.jobs);
 
 // ── the page ────────────────────────────────────────────────────────────────
 export async function projectsDashboardPage(routeFn, params = null) {
-  const id = params && params.projectId ? String(params.projectId) : null;
+  let id = params && params.projectId ? String(params.projectId) : null;
+  if (id && id.includes("?")) {          // #/pm/project/<id>?layout=old|new
+    const [p, qs] = id.split("?");
+    id = p;
+    const lay = new URLSearchParams(qs).get("layout");
+    if (lay) setLayout(lay === "old");
+    history.replaceState(null, "", `#/pm/project/${encodeURIComponent(id)}`);
+  }
   const mode = id ? "work" : "dash";
   const shell = (body) => setShell({
     title: "Projects dashboard",
@@ -460,7 +475,7 @@ function headHtml(j, id) {
   if (!j) {
     return `<div class="card pdb-c pdb-jh" style="--hue:var(--pdb-nod)"><div><h2 id="pdbJobName">Project ${esc(id)}</h2>
       <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div></div>
-      <div class="pdb-nav">${fullBtn()}<button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button></div></div>`;
+      <div class="pdb-nav">${fullBtn()}${layoutBtn()}<button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button></div></div>`;
   }
   const R = railJobs(), ix = R.findIndex((x) => x.id === id), pv = R[ix - 1], nx = ix >= 0 ? R[ix + 1] : null;
   const [c1, c2] = hue(j), s0 = pd(j.s), e0 = pd(j.fin || j.e), today = pd(D.today);
@@ -481,7 +496,7 @@ function headHtml(j, id) {
         <div class="meta">${esc(j.cust)} · PM ${esc(j.pms.join(", ") || "not set")} · ${s0 ? `${fd(s0)} – ${fd(e0)}${j.wd ? ` (${j.wd} work days)` : ""}` : "no dates yet"} · ${j.crews.length ? esc(j.crews.join(", ")) : "no crew yet"}</div>
         <div class="pdb-chiprow">${stageChip}${suChip(j, true)}${setupChip(j)}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
       <div class="pdb-nav">
-        ${fullBtn()}
+        ${fullBtn()}${layoutBtn()}
         <button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button>
         <a class="pd-btn${pv ? "" : " off"}" ${pv ? `href="#/pm/project/${encodeURIComponent(pv.id)}"` : 'aria-disabled="true"'} title="Previous job (Alt+↑)">‹ Prev</a>
         <a class="pd-btn${nx ? "" : " off"}" ${nx ? `href="#/pm/project/${encodeURIComponent(nx.id)}"` : 'aria-disabled="true"'} title="Next job (Alt+↓)">Next ›</a></div>
@@ -523,8 +538,14 @@ function sideHtml(j) {
 }
 
 const when = (s) => s ? new Date(String(s).replace(" ", "T")).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
-function flagBoxHtml(id) {
+// mode (12/16, new layout): "alert" = one line per open flag above the job (they're
+// managed on the Issues tab); "tab" = open + history inside the Issues tab (no card)
+function flagBoxHtml(id, mode = "") {
   const F = flagsOf(id), H = HIST[id] || [];
+  if (mode === "alert") {
+    return F.length ? `<div class="pdb-flagbox pw-flagalert">${F.map((f) => `<div class="pdb-flagrow"><div class="min-w-0"><span class="k ${f.kind}">${esc(f.kind_label)}</span> <b>${esc(f.reason)}</b> <small>· ${esc(f.raised_by || "someone")} · ${ago(f.raised_at)}</small></div></div>`).join("")}
+      <button type="button" class="pd-btn" data-pw-go="issues">Open on the Issues tab</button></div>` : "";
+  }
   const open = F.length ? `<div class="pdb-flagbox">${F.map((f) => `<div class="pdb-flagrow" data-fid="${f.id}">
       <div class="min-w-0"><div><span class="k ${f.kind}">${esc(f.kind_label)}</span> <b>${esc(f.reason)}</b></div>
         ${f.note ? `<div class="n">${esc(f.note)}</div>` : ""}
@@ -532,7 +553,7 @@ function flagBoxHtml(id) {
       <div class="pdb-flagres"><input class="input text-sm" data-resnote="${f.id}" placeholder="What was done (optional)">
         <button type="button" class="pd-btn" data-resolve="${f.id}">Resolve</button></div></div>`).join("")}</div>` : "";
   // 12/7 (owner): the resolved ones stay on the job as its issue history
-  const hist = H.length ? `<details class="card pdb-c pdb-hist"${H.length <= 3 ? " open" : ""}>
+  const hist = H.length ? `<details class="${mode === "tab" ? "pw-hist " : "card "}pdb-c pdb-hist"${H.length <= 3 ? " open" : ""}>
       <summary><h2>Issues on this job</h2><span class="pdb-sub">${H.length} resolved${F.length ? `, ${F.length} open above` : ""}</span></summary>
       <ol class="pdb-histl">${H.map((f) => `<li>
         <div class="hd"><span class="k ${f.kind}">${esc(f.kind_label)}</span> <b>${esc(f.reason)}</b></div>
@@ -580,6 +601,15 @@ function openFlagModal(id, onSaved) {
 
 function workHtml(id) {
   const j = D.jobs.find((x) => x.id === id);
+  if (!oldLayout()) {
+    return `<div class="pdb-work">
+    <nav class="pdb-rail" id="pdbRail" aria-label="Jobs">${railHtml(id)}</nav>
+    <div class="pdb-ws">
+      <div id="pdbHead" class="pdb-ws">${headHtml(j, id)}</div>
+      <div id="pdbFlagBox">${flagBoxHtml(id, "alert")}</div>
+      <div id="pdbWs"></div>
+    </div></div>`;
+  }
   return `<div class="pdb-work">
     <nav class="pdb-rail" id="pdbRail" aria-label="Jobs">${railHtml(id)}</nav>
     <div class="pdb-ws">
@@ -688,11 +718,13 @@ function wire(routeFn, mode, id) {
     if (sd) sd.innerHTML = sideHtml(j);
     if (hd) hd.innerHTML = headHtml(j, id);
   }).catch(() => {});
-  let su = null;
-  const tabsApi = host ? mountPmJobTabs(host, id, { onChange: () => { changed(); su?.reload(); }, ...(openTab ? { tab: openTab } : {}) }) : null;
+  const newLay = !oldLayout();
+  let su = null, ws = null;
+  const tabsApi = host && !newLay ? mountPmJobTabs(host, id, { onChange: () => { changed(); su?.reload(); }, ...(openTab ? { tab: openTab } : {}) }) : null;
   const drawFlags = () => {
-    const b = document.getElementById("pdbFlagBox"); if (b) b.innerHTML = flagBoxHtml(id);
+    const b = document.getElementById("pdbFlagBox"); if (b) b.innerHTML = flagBoxHtml(id, newLay ? "alert" : "");
     const r = document.getElementById("pdbRail"); if (r) r.innerHTML = railHtml(id);
+    ws?.refreshFlags();
   };
   const reFlags = () => Promise.all([loadFlags(), loadHist(id)]).then(drawFlags);
   reFlags();
@@ -708,15 +740,28 @@ function wire(routeFn, mode, id) {
     }
     changed();
   };
-  su = mountPmStartup(document.getElementById("pdbStartup"), id, {
+  if (newLay) {
+    // 12/16: the new layout: timeline + tabs (pages/pm-workspace.js); su = its reload
+    ws = mountPmWorkspace(document.getElementById("pdbWs"), id, {
+      onChange: changed, onStartupChange: suChanged, tab: openTab,
+      onFlag: () => openFlagModal(id, () => { reFlags(); ws?.reload(); }),
+      flagsHtml: () => flagBoxHtml(id, "tab"),
+    });
+    su = ws;
+  } else su = mountPmStartup(document.getElementById("pdbStartup"), id, {
     switchTab: tabsApi?.switchTab, onChange: suChanged, onFlag: () => openFlagModal(id, () => { reFlags(); su?.reload(); }),
   });
   // 12/14: full screen (remembered across jobs and visits; left when the page goes)
   applyFull(fullOn());
   pageAc.signal.addEventListener("abort", () => { if (!location.hash.startsWith("#/pm/project/")) applyFull(false); });
-  mountReadyBox(document.getElementById("pdbReady"), id);   // 12/14: Ready for closeout (utils/closeout-ready.js)
+  if (!newLay) mountReadyBox(document.getElementById("pdbReady"), id);   // 12/14: Ready for closeout (utils/closeout-ready.js); the new layout has it in Completion
   root.addEventListener("click", async (e) => {
     if (e.target.closest("#pdbFull")) { setFull(!fullOn()); return; }
+    const lb = e.target.closest("[data-pdb-layout]");
+    if (lb) { setLayout(lb.dataset.pdbLayout === "old"); projectsDashboardPage(routeFn, { projectId: id }); return; }
+    // the flag alert's "Open on the Issues tab" (outside the workspace's own handler)
+    const fg = e.target.closest("#pdbFlagBox [data-pw-go]");
+    if (fg) { ws?.switchTab(fg.dataset.pwGo); return; }
     if (e.target.closest("[data-flagnew]")) { openFlagModal(id, () => { reFlags(); su?.reload(); }); return; }
     const rb = e.target.closest("[data-resolve]");
     if (!rb) return;

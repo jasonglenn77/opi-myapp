@@ -35,7 +35,11 @@ const TOOLS = {
   forms: [["Open Forms", "forms"]],
 };
 
-export function mountPmStartup(el, id, { switchTab, onChange, onFlag } = {}) {
+// 12/16 (owner): embed = true draws only the numbered steps (no card, no daily
+// loop) for the new PM workspace's timeline (pages/pm-workspace.js), which shows
+// the daily loop in its Running stage. sub(key, step) adds the related Steps-list
+// rows inside a step; onLoad(d) hands the data over after every load.
+export function mountPmStartup(el, id, { switchTab, onChange, onFlag, embed = false, sub = null, onLoad = null } = {}) {
   if (!el) return;
   const ac = new AbortController();
   el._pstAc?.abort();
@@ -45,7 +49,7 @@ export function mountPmStartup(el, id, { switchTab, onChange, onFlag } = {}) {
   const load = async () => {
     try { d = await api(`/pm/project/${encodeURIComponent(id)}/startup`); err = ""; }
     catch (e) { err = e?.message || String(e); }
-    if (!ac.signal.aborted) draw();
+    if (!ac.signal.aborted) { draw(); if (d && onLoad) onLoad(d); }
   };
 
   const post = async (body, btn) => {
@@ -145,6 +149,7 @@ export function mountPmStartup(el, id, { switchTab, onChange, onFlag } = {}) {
         ${s.state === "done" || s.state === "not_needed" ? "" : `<div class="pst-hint">${esc(s.hint || "")}</div>`}
         ${extra(s)}
         <div class="pst-act">${actions(s)}</div>
+        ${sub ? sub(s.key, s) : ""}
         ${noteBox(s.key, s.key === "crew_lead" ? "Why isn't the lead known yet? (e.g. the crew boss picks next week)" : "Why isn't it needed?")}
       </div></li>`;
   };
@@ -192,8 +197,10 @@ export function mountPmStartup(el, id, { switchTab, onChange, onFlag } = {}) {
   };
 
   function draw() {
+    if (embed && !d) { el.innerHTML = err ? `<p class="text-sm text-red-700">Couldn't load the start-up steps: ${esc(err)}</p>` : `<p class="pdb-sub">Loading the start-up steps…</p>`; return; }
     if (err && !d) { el.innerHTML = `<div class="card pdb-c text-sm text-red-700">Couldn't load the start-up steps: ${esc(err)}</div>`; return; }
     if (!d) { el.innerHTML = `<div class="card pdb-c"><p class="pdb-sub">Loading the start-up steps…</p></div>`; return; }
+    if (embed) { el.innerHTML = `<ol class="pst-list">${d.steps.map(stepHtml).join("")}</ol><p class="pst-msg" data-pst-msg hidden></p>`; return; }
     const S = d.summary, started = d.start && d.start <= d.today;
     const bar = `<div class="pst-bar" aria-hidden="true">${d.steps.map((s) => `<i class="${s.state === "done" || s.state === "not_needed" ? "ok" : s.late ? "late" : s.state === "partial" ? "part" : ""}" title="${s.n}. ${esc(s.label)}"></i>`).join("")}</div>`;
     const headChip = S.ready ? chip(started ? "Running" : "Ready to start", "good") : S.legacy ? chip("Running (started before these steps were tracked)", "info")
@@ -242,5 +249,5 @@ export function mountPmStartup(el, id, { switchTab, onChange, onFlag } = {}) {
 
   draw();
   load();
-  return { reload: load };
+  return { reload: load, redraw: () => draw(), data: () => d };
 }

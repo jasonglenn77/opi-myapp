@@ -102,7 +102,7 @@ export function dashHtml(D, st) {
       <div class="crx-hello"><h1>${esc(D.crew?.name || "Your crew")}</h1>
         <p>${esc(fdw(today))} · ${esc(who)}: ${esc(D.label || "")}</p></div>
       <div class="crx-tools"><button type="button" class="crx-dk" id="crxRefresh">Refresh</button><button type="button" class="crx-dk" id="ffSwitch">Switch code</button></div>
-    </div>
+    </div>${st.nav || ""}
     <div class="crx-kpis">${kpis(D, st)}</div>
     <div class="crx-r2${D.offers && D.offers.length ? "" : " one"}">
       <section class="card crx-c" id="crxToday"><div class="crx-hd"><h2>Today</h2><span class="crx-sub">${esc(fdw(today))}: jobs you're on site at</span></div>${todayPanel(D)}</section>

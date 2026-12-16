@@ -150,18 +150,20 @@ export const TOURS = {
       { el: "#pdbTl", title: "Timeline", body: "Each dated job, coloured by stage, with its value on the bar. The white line inside a bar is how much has been billed. Click a job to work on it." },
       { el: "#pdbAtt", title: "Needs attention", body: "Budget lines over, crew-days past the quote, overdue steps and missing daily updates, worst first. Click one to open the job." },
       { el: "#pdbCharts", title: "Charts", body: "Invoiced and won by month (Financials access), the work on each PM's plate (click a PM to filter), and the crew pay coming up." },
-      { title: "Working on a job", body: "A job opens with the other jobs listed on the left, so you can move between them. Its steps show one stage at a time with the next one open; Work days, Checklists, Forms, Money, Documents, Contacts and Crew are the other tabs. Esc or Dashboard goes back; Alt+↑/↓ moves between jobs.\nA job still being got ready shows \"Start-up 5/8\" on its row (red when a step is late)." },
+      { title: "Working on a job", body: "A job opens with the other jobs listed on the left, so you can move between them. Its timeline shows the five stages (get ready, pre-construction, Day 1, running, completion) with the one you're in open, and its tabs hold the job's things: Project, Customer, Crew, Money, Issues, Notes & office changes. Esc or Dashboard goes back; Alt+↑/↓ moves between jobs.\nA job still being got ready shows \"Start-up 5/8\" on its row (red when a step is late)." },
     ],
   },
   // 12/14: one job's working page (pages/projects-dashboard.js working mode + pages/pm-startup.js)
   "#/pm/project": {
     title: "Working on a job",
     steps: [
-      { title: "One job, start to finish", body: "Everything a PM needs for one job: the start-up steps, the daily loop while it runs, and the job's tabs (Steps, Work days, Checklists, Forms, Money, Documents, Contacts, Crew)." },
-      { el: "#pstCard", title: "Get the job ready, in order", body: "When you're given a job, work down the list: 1 assigned, 2 customer kickoff call scheduled and the sheet filled, 3 review the whole job, 4 crew lead, 5 crew work days on the calendar, 6 crew kickoff call, 7 crew forms, 8 Ready to start.\nEach step shows done or not, who and when, and a button that opens the tool for it. Red means it's past due. Something that doesn't apply: mark it not needed and say why." },
-      { el: "#pstRun", title: "While the job runs", body: "After Ready to start: the crew's Daily Updates (and any missed days), your last contact with the customer, flags to the office, and receipts. Each has the button to do it." },
+      { title: "One job, start to finish", body: "Everything a PM needs for one job: a timeline of WHEN things happen, and tabs for WHAT you manage all job long (Project, Customer, Crew, Money, Issues, Notes & office changes). A step on the timeline opens the tab where its work lives." },
+      { el: "[data-pw-tl]", title: "The timeline", body: "Five stages in order: 1 Get the job ready, 2 Pre-construction, 3 Day 1, 4 Running (the daily loop), 5 Completion. The stage you're in is open; click any stage to open or close it. Green is done, red is late." },
+      { el: "[data-pw-st=ready]", title: "Get the job ready, in order", body: "When you're given a job, work down the list: 1 assigned, 2 customer kickoff call scheduled and the sheet filled, 3 review the whole job, 4 crew lead, 5 crew work days on the calendar, 6 crew kickoff call, 7 crew forms, 8 Ready to start.\nEach step shows done or not, who and when, and a button that opens the tool for it. Red means it's past due. Something that doesn't apply: mark it not needed and say why." },
+      { el: "[data-pw-st=running]", title: "Running: the daily loop", body: "Every work day: the crew's Daily Update by the deadline (and any missed days), crew days to confirm, crew forms to review, the customer update, receipts, flags and change orders. Each has the button to do it." },
       { el: "#pdbFull", title: "Full screen", body: "Gives the job the whole window: the menu and the job list fold away and the work-days calendar gets bigger. The app remembers it. Esc or the same button leaves it." },
-      { el: "#pdbTabs", title: "The job's tabs", body: "The start-up buttons open these. Work days is the crew calendar: click a day to confirm it." },
+      { el: "#pwTabs", title: "The job's tabs", body: "Project (overview, documents, drawings), Customer (contacts, emails, kickoff checklist), Crew (crews and codes, the crew days calendar, forms and daily updates, crew portal view), Money, Issues, and Notes & office changes. The timeline's buttons open these." },
+      { el: ".pdb-laybtn", title: "Old layout", body: "The page as it was before 12/16 (start-up card and Steps tab) is one click away for now. The same button brings you back." },
     ],
   },
   "#/tracker": {

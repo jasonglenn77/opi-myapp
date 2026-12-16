@@ -242,6 +242,7 @@ export async function crewPayPage(routeFn) {
     offF: hp.get("offer") || "", open: new Set(), job: null, jobCrew: null, jobK: null, deciding: null, extra: {},
     ctAll: false };
   let C = null;            // crew contacts (Crews tab), loaded when first shown
+  let CB = null;           // 12/16: the crew portal switch (Crews can see pay & lead checklists)
   const keep = () => localStorage.setItem(LS, JSON.stringify({ v: st.v, scope: st.scope }));
   let D = null, H = null, P = {};
   let J, ANCHOR, curK, TODAY, byE, FL = {};
@@ -716,7 +717,10 @@ export async function crewPayPage(routeFn) {
   // 12/14 (owner): "start entering emails next to each crew boss and next to each
   // crew lead". work_crews: a company row is the boss, a child row is a lead.
   async function loadContacts() {
+    // 12/16: the crew portal switch comes with the contacts (a failure just hides it)
+    const sw = api("/crew-portal/staff/settings").then((x) => { CB = x; }).catch(() => { CB = { error: true }; });
     try { C = await api("/crew-payments/contacts"); } catch (err) { C = { error: err?.message || String(err), companies: [] }; }
+    await sw;
     if (st.v === "crews" && !root.querySelector("[data-dirty]")) renderCrews();
   }
   const coByName = (n) => (C?.companies || []).find((c) => c.name === n);
@@ -730,15 +734,48 @@ export async function crewPayPage(routeFn) {
       <td><input class="input" name="${boss ? "boss_name" : "name"}" value="${esc((boss ? x.boss_name : x.name) || "")}" data-orig="${esc((boss ? x.boss_name : x.name) || "")}" placeholder="${boss ? "Boss's name" : "Lead's name"}" maxlength="120" aria-label="${boss ? `${esc(co.name)} boss name` : "Crew lead name"}"></td>
       <td><input class="input" name="phone" type="tel" value="${esc(x.phone || "")}" data-orig="${esc(x.phone || "")}" placeholder="Phone" maxlength="64" aria-label="Phone"></td>
       <td><input class="input" name="email" type="email" value="${esc(x.email || "")}" data-orig="${esc(x.email || "")}" placeholder="Email" maxlength="255" aria-label="Email"></td>
-      <td class="sv"><button class="pd-btn" type="button" data-ct-save="${x.id}" disabled>Save</button></td></tr>`;
-    return `<div class="ox"><table class="ctt"><thead><tr><th>Who</th><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${cos.map((co) => row(co, co, true) + co.leads.filter((l) => l.active).map((l) => row(co, l, false)).join("")).join("")}</tbody></table></div>`;
+      <td class="sv"><button class="pd-btn" type="button" data-ct-save="${x.id}" disabled>Save</button></td>
+      <td class="sv"><span class="cb-va"><button class="pd-btn" type="button" data-viewas="${x.id}" title="Open the crew portal as ${boss ? `${esc(co.name)}'s boss` : `crew lead ${esc(x.name || "")}`} sees it (read-only, new tab)">${boss ? "View as crew boss" : "View as crew lead"}</button></span></td></tr>`;
+    return `<div class="ox"><table class="ctt"><thead><tr><th>Who</th><th>Name</th><th>Phone</th><th>Email</th><th></th><th>Crew portal</th></tr></thead><tbody>${cos.map((co) => row(co, co, true) + co.leads.filter((l) => l.active).map((l) => row(co, l, false)).join("")).join("")}</tbody></table></div>`;
   }
   function ctBar() {
     if (!C) return `<div class="ctbar">Loading crew contacts…</div>`;
     if (C.error) return `<div class="ctbar"><span class="neg">Couldn't load crew contacts: ${esc(C.error)}</span></div>`;
     const k = ctCounts();
     return `<div class="ctbar" id="ctBar"><b class="big">Crew contacts</b><span>Crew bosses with an email: <b>${k.coE} of ${k.cos}</b></span><span>Crew leads with an email: <b>${k.leadE} of ${k.leads}</b></span><span class="faint">Kept for crew logins later. Nothing is sent to these emails.</span>
-      <span class="r"><button class="pd-btn" type="button" data-ct-all aria-expanded="${st.ctAll}">${st.ctAll ? "Hide the contact list" : "Edit every crew's contacts"}</button></span></div>${st.ctAll ? `<div style="padding:8px 14px 12px">${ctTable(C.companies.filter((c) => c.active))}</div>` : ""}`;
+      <span class="r"><button class="pd-btn" type="button" data-ct-all aria-expanded="${st.ctAll}">${st.ctAll ? "Hide the contact list" : "Edit every crew's contacts"}</button></span></div>${cbBar()}${st.ctAll ? `<div style="padding:8px 14px 12px">${ctTable(C.companies.filter((c) => c.active))}</div>` : ""}`;
+  }
+  // 12/16 (owner): crew bosses can see their pay and their crew leads' checklists in
+  // the crew portal once this is on (off by default). View as crew boss / crew lead
+  // opens the crew portal read-only in a new tab, on or off.
+  function cbBar() {
+    if (!CB || CB.error) return "";
+    const on = !!CB.crews_see_pay_and_leads;
+    const by = CB.updated_by && !String(CB.updated_by).startsWith("migration") ? ` · last changed by ${esc(String(CB.updated_by).split("@")[0])}${CB.updated_at ? ` on ${esc(String(CB.updated_at).slice(0, 10))}` : ""}` : "";
+    return `<div class="ctbar" id="cbBar"><label class="cb-sw"><input type="checkbox" data-cb-switch ${on ? "checked" : ""}> Crews can see pay &amp; lead checklists</label>
+      <span class="faint">${on ? "On: each crew boss sees their company's pay and their crew leads' daily forms in the crew portal. Leads never see pay." : "Off: crews see the crew portal as before. Use View as crew boss / crew lead (open a crew below, or the contact list) to check it first."}${by}</span></div>`;
+  }
+  async function setCbSwitch(input) {
+    const on = input.checked;
+    input.disabled = true;
+    try {
+      CB = await api("/crew-portal/staff/settings", { method: "PUT", body: JSON.stringify({ crews_see_pay_and_leads: on }) });
+      toast(on ? "On: crew bosses can see pay & lead checklists" : "Off: crews can't see pay & lead checklists");
+      const bar = $("#cbBar"); if (bar) bar.outerHTML = cbBar();
+    } catch (err) { input.checked = !on; input.disabled = false; toast(`Couldn't change it: ${err?.message || err}`); }
+  }
+  // Open the tab first (in the click) so the browser doesn't block it, then point it at
+  // the crew portal with the preview session (kept in that tab only).
+  async function viewAsCrew(id) {
+    const w = window.open("", "_blank");
+    try {
+      const r = await api("/crew-portal/staff/preview", { method: "POST", body: JSON.stringify({ crew_id: id }) });
+      const url = `${location.origin}${location.pathname}#/field?preview=${encodeURIComponent(r.session)}`;
+      if (w) w.location.href = url; else location.href = url;
+    } catch (err) {
+      if (w) w.close();
+      toast(`Couldn't open the preview: ${err?.message || err}`);
+    }
   }
   function ctLine(name) {
     const co = coByName(name);
@@ -1163,6 +1200,7 @@ export async function crewPayPage(routeFn) {
     // 12/14: crew contacts
     if (t.closest("[data-ct-all]")) { st.ctAll = !st.ctAll; renderCrews(); return; }
     const cs = t.closest("[data-ct-save]"); if (cs) { saveContact(cs.closest("tr")); return; }
+    const va = t.closest("[data-viewas]"); if (va) { viewAsCrew(Number(va.dataset.viewas)); return; }
     if (t.closest("tr[data-ct]")) return;
     const ed = t.closest("[data-edit]"); if (ed) { edit(ed.dataset.edit); return; }
     const xp = t.closest("[data-xpand]"); if (xp) { const k = "p:" + xp.dataset.xpand; st.open.has(k) ? st.open.delete(k) : st.open.add(k); renderView(); return; }
@@ -1172,6 +1210,7 @@ export async function crewPayPage(routeFn) {
     const jb = t.closest("[data-job]"); if (jb && J[jb.dataset.job]) openJob(jb.dataset.job, jb.dataset.jc || null, jb.dataset.k ? +jb.dataset.k : null);
   };
   ["#vProj", "#vCrews", "#vOffers", "#vChecks"].forEach((s) => on($(s), "click", lists));
+  on($("#vCrews"), "change", (ev) => { const sw = ev.target.closest("[data-cb-switch]"); if (sw) setCbSwitch(sw); });
   on($("#vCrews"), "input", (ev) => {
     const tr = ev.target.closest("tr[data-ct]"); if (!tr) return;
     const ins = [...tr.querySelectorAll("input[name]")];

@@ -188,3 +188,5 @@ def crew_documents(project_qbo_id: str = Query(...), sess=Depends(get_user_or_cr
 # Dashboard + job view + offer answers (12/6 crew portal redesign) live in
 # home.py on this same router; imported last so it can use my_projects.
 from app.crewportal import home as _home  # noqa: E402,F401
+# 12/16: crew boss pay + crew leads views, the switch and staff previews (boss.py)
+from app.crewportal import boss as _boss  # noqa: E402,F401

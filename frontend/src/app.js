@@ -43,6 +43,7 @@ import { issuesPage } from "./pages/issues.js";
 import { changeOrdersRegisterPage } from "./pages/change-orders-register.js";
 import { payDatesPage } from "./pages/pay-dates.js";
 import { invoicesHubPage } from "./pages/invoices-hub.js";
+import { recapPage } from "./pages/recap.js";   // 12/16 2026 recap & 2027 plan (admin)
 import { cashPlanPage } from "./pages/cash-plan.js";
 import { clientPage } from "./pages/client.js";
 import { customerPortalAdminPage } from "./pages/customer-portal-admin.js";
@@ -258,6 +259,8 @@ async function routePage() {
 
     // Reflect capabilities in the nav (no-op if /me was unavailable).
     applyNavPermissions();
+    // 12/16: admin-only links (the 2026 recap): shown for the admin role only
+    document.querySelectorAll("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", getMe()?.role !== "admin"));
 
     // Route guard (UI only; the backend enforces too). If we have a known user
     // and they lack the target page's capability, send them somewhere allowed.
@@ -327,6 +330,7 @@ async function routePage() {
   if (hash === "#/change-orders") return changeOrdersRegisterPage(route);
   if (hash === "#/pay-dates") return payDatesPage(route);
   if (hash.split("?")[0] === "#/invoices") return invoicesHubPage(route);
+  if (hash.split("?")[0] === "#/recap") return recapPage(route);   // admin only (page + API check the role)
   if (hash.split("?")[0] === "#/cashflow-plan") return cashPlanTab(hash) === "pnl" ? revenuePage(route) : cashPlanPage(route);
   if (hash === "#/customer-portal") return customerPortalAdminPage(route);
   if (hash === "#/margins") { location.replace("#/financials?tab=margins"); return; }

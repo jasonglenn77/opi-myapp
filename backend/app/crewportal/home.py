@@ -42,6 +42,16 @@ from app.permissions import PAGE_PM_PORTAL, has_capability
 
 from .routes import router, my_projects, PAST_STATUSES
 
+
+def _boss_views(sess, boss):
+    from .boss import boss_views
+    return boss_views(sess, boss)
+
+
+def _preview_info(sess):
+    from .boss import preview_info
+    return preview_info(sess)
+
 WORKING = ("planned", "worked", "extra", "unconfirmed", "assumed")
 RECURRING = ("daily", "every_other_day", "weekly")
 PAY_COLS = 6
@@ -347,7 +357,10 @@ def crew_dashboard(sess=Depends(get_crew_session)):
             "jobs": jobs, "undated": len(undated),
             "past": [{"id": p["qbo_id"], "name": p["name"], "start": p["start_date"], "end": p["end_date"]}
                      for p in mp["past"]],
-            "pay": pay, "offers": offers}
+            "pay": pay, "offers": offers,
+            # 12/16: the boss's pay + crew leads views (boss.py): None while the switch is
+            # off (the portal looks as before); a staff preview session sees them anyway
+            "views": _boss_views(sess, boss), "preview": _preview_info(sess)}
 
 
 

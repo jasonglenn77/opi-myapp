@@ -168,7 +168,7 @@ function finPill(label) {
   return `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${cls}">${escapeHtml(label || "—")}</span>`;
 }
 
-async function mountPmFinancialsTab(container, qboId, switchTab) {
+export async function mountPmFinancialsTab(container, qboId, switchTab) {
   container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading financials…</div>`;
   let d, rc = null;
   try {
@@ -761,7 +761,7 @@ export async function openSubmissionModal(subId, onChange) {
 // exclusions (weekday chips + skipped-day editor, recurring cadences only) ·
 // status chip + progress · Preview / Edit (the form editor modal). Below it:
 // this project's submissions GROUPED BY FORM (collapsible, newest first).
-async function mountPmFormsTab(container, qboId) {
+export async function mountPmFormsTab(container, qboId) {
   container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading forms…</div>`;
   let subs = [], settings = null, statusRows = [], loadErr = null;
   try {
@@ -1356,7 +1356,7 @@ function crewLeadsHtml(cl, crewCount) {
 // ── Contacts tab (2026-11-22, Leo): the job's site contacts, the customer's
 // contacts and the crew bosses / leads on the job, with phone and email, so
 // nobody retypes them. Backend: app/pm/contacts.py.
-async function mountPmContacts(container, qboId) {
+export async function mountPmContacts(container, qboId) {
   container.innerHTML = `<div class="p-6 text-sm text-black/45">Loading contacts…</div>`;
   let d;
   const load = async () => {
@@ -1471,7 +1471,7 @@ async function mountPmContacts(container, qboId) {
   await load();
 }
 
-async function mountPmCrewTab(container, qboId) {
+export async function mountPmCrewTab(container, qboId) {
   container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading crew setup…</div>`;
   let ov = null, pcs = null, pcErr = null, cl = null;
   try {
@@ -1718,7 +1718,7 @@ const RECEIPT_STATUS_CHIP = {
 };
 const CHARGEBACK_CHIP = `<span class="pm-chip pm-chip-flag" title="Should be charged back to the customer — needs a change order">⚑ charge back / CO</span>`;
 
-async function mountPmReceiptsTab(container, qboId) {
+export async function mountPmReceiptsTab(container, qboId) {
   container.innerHTML = `<div class="p-4 text-sm text-black/40">Loading receipts…</div>`;
   let d;
   try { d = await api(`/receipts?project_qbo_id=${encodeURIComponent(qboId)}`); }

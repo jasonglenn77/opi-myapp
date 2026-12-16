@@ -19,7 +19,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from jose import jwt, JWTError
 from passlib.context import CryptContext
 from pydantic import BaseModel
@@ -28,7 +28,7 @@ from sqlalchemy import text
 from app.db import engine
 from app.audit import record_audit
 from app.auth import get_current_user, JWT_SECRET, JWT_ALG
-from app.permissions import has_capability, PAGE_TEAMS, PAGE_PM_PORTAL
+from app.permissions import has_capability, PAGE_TEAMS, PAGE_PM_PORTAL, PAGE_CASHFLOW
 
 router = APIRouter(prefix="/api/crew-auth", tags=["crew-auth"])
 
@@ -78,6 +78,8 @@ def _decode(authorization: str):
 def _crew_actor(payload):
     """Build the crew actor dict from a crew_session token, re-checking that the
     passcode is still active (a rotated/deactivated code kills its sessions)."""
+    if payload.get("preview"):
+        return _preview_crew_actor(payload)
     if payload.get("wc") and not payload.get("pid"):
         return _email_crew_actor(payload)
     pid = payload.get("pid")
@@ -116,21 +118,72 @@ def _email_crew_actor(payload):
             "role": "lead" if row["parent_id"] else "boss", "label": row["name"], "email": row["email"]}
 
 
-def get_crew_session(authorization: str = Header(default="")):
-    """Crew-only endpoints: require a crew_session token."""
+# ── staff preview sessions (12/16, owner: "View as crew boss / crew lead") ──
+# Staff who can open the Crews page (page.cashflow) can open the crew portal as one
+# crew company (boss) or one crew lead, from the Crews page. The session is a crew
+# token ({"crew_session", "preview": True, "wc": crew row, "by": staff email}, 2 h)
+# kept in that browser tab only (sessionStorage). It is READ-ONLY: every crew write
+# refuses it here, centrally — get_crew_session / get_user_or_crew reject any
+# non-GET request made with it (form submit, uploads, file delete, receipts, offer
+# answers, and any write added later), and refuse_preview() is there for a write
+# path that doesn't come through those dependencies. It has no "sub", so it never
+# works on staff endpoints (get_current_user), nor on customer ones (cust_session).
+PREVIEW_HOURS = 2
+PREVIEW_READONLY = "This is a staff preview of the crew portal: it's read-only, nothing was saved."
+_READ_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def _preview_crew_actor(payload):
+    """A staff preview: the crew row it shows, re-checked on every request (the staff
+    user must still be active with page.cashflow; the crew row must still exist)."""
+    from app.permissions import load_capabilities
+    by = str(payload.get("by") or "").lower()
+    with engine.connect() as conn:
+        u = conn.execute(text("SELECT id, role, is_active FROM users WHERE LOWER(email) = :e LIMIT 1"),
+                         {"e": by}).mappings().first()
+        row = conn.execute(text("SELECT id, name, parent_id FROM work_crews WHERE id = :i"),
+                           {"i": payload.get("wc")}).mappings().first()
+    if (not u or int(u["is_active"] or 0) != 1 or PAGE_CASHFLOW not in load_capabilities(u["id"], u["role"])
+            or not row):
+        raise HTTPException(status_code=401, detail="The preview ended. Open it again from the Crews page.")
+    return {"kind": "crew", "passcode_id": None, "crew_id": row["id"], "crew_name": row["name"],
+            "role": "lead" if row["parent_id"] else "boss", "label": row["name"],
+            "preview": True, "preview_by": by}
+
+
+def is_preview(actor):
+    return bool(actor and actor.get("preview"))
+
+
+def refuse_preview(actor):
+    """Write paths: a staff preview session may look, never change anything."""
+    if is_preview(actor):
+        raise HTTPException(status_code=403, detail=PREVIEW_READONLY)
+
+
+def _read_only_guard(request, actor):
+    if is_preview(actor) and (request is None or request.method.upper() not in _READ_METHODS):
+        raise HTTPException(status_code=403, detail=PREVIEW_READONLY)
+    return actor
+
+
+def get_crew_session(request: Request, authorization: str = Header(default="")):
+    """Crew-only endpoints: require a crew_session token. A staff preview session
+    passes for reads only (see _read_only_guard)."""
     payload = _decode(authorization)
     if not payload.get("crew_session"):
         raise HTTPException(status_code=401, detail="Crew session required")
-    return _crew_actor(payload)
+    return _read_only_guard(request, _crew_actor(payload))
 
 
-def get_user_or_crew(authorization: str = Header(default="")):
+def get_user_or_crew(request: Request, authorization: str = Header(default="")):
     """Crew-facing endpoints the office can also hit: accepts EITHER a normal
     logged-in user token OR a crew passcode session. Returns
-    {"kind": "crew", ...} or {"kind": "user", "user": <get_current_user dict>}."""
+    {"kind": "crew", ...} or {"kind": "user", "user": <get_current_user dict>}.
+    A staff preview session passes for reads only."""
     payload = _decode(authorization)
     if payload.get("crew_session"):
-        return _crew_actor(payload)
+        return _read_only_guard(request, _crew_actor(payload))
     return {"kind": "user", "user": get_current_user(authorization)}
 
 
@@ -140,6 +193,8 @@ def actor_for_audit(actor):
     if actor.get("kind") == "user":
         u = actor["user"]
         return {"id": u.get("id"), "email": u.get("email")}
+    if is_preview(actor):
+        return {"id": None, "email": f"preview:{actor.get('preview_by')} as crew:{actor.get('label') or 'unknown'}"}
     return {"id": None, "email": f"crew:{actor.get('label') or actor.get('crew_name') or 'unknown'}"}
 
 
@@ -283,7 +338,13 @@ def crew_session_info(sess=Depends(get_crew_session)):
     """Lets a remembered device confirm its token still works."""
     return {"crew": ({"id": sess["crew_id"], "name": sess["crew_name"]}
                      if sess["crew_id"] is not None else None),
-            "role": sess["role"], "label": sess["label"]}
+            "role": sess["role"], "label": sess["label"],
+            **(_preview_extra() if is_preview(sess) else {})}
+
+
+def _preview_extra():
+    from app.crewportal.boss import crews_can_see   # local: boss.py imports this module
+    return {"preview": True, "enabled": crews_can_see()}
 
 
 # ── office + PM passcode management ─────────────────────────────────────────

@@ -29,22 +29,42 @@ import { escapeHtml } from "../utils/html.js";
 import { createFormRenderer, FORM_SHORT } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs, fillMarkedThumbs } from "../utils/drawing-markup.js";
 import { dashHtml, jobHtml, railHtml, dayPanelHtml } from "./field-portal.js";
+import { previewBarHtml, bossNav, payHtml, leadsHtml } from "./crew-boss.js";
 
 const TOKEN_KEY = "opi_crew_session";      // {token, crew, role, label}
+// 12/16: a staff preview ("View as crew boss / crew lead" on the Crews page) is kept
+// in this TAB only (sessionStorage) and wins in it; the device's real crew session in
+// localStorage is never touched. Read-only: the server refuses every write with it.
+const PV_KEY = "opi_crew_preview";
 const DRAFT_KEY = (qbo, form, row) => `opi_field_draft_${qbo}_${form}${row != null && row !== "" ? `_r${row}` : ""}`;
 
 const RECURRING = new Set(["daily", "every_other_day", "weekly"]);
 
 // ── device session helpers ───────────────────────────────────────────────────
+function pvSession() {
+  try { return JSON.parse(sessionStorage.getItem(PV_KEY)) || null; } catch (_) { return null; }
+}
+const isCrewPreview = () => !!pvSession()?.token;
 function getSession() {
+  const pv = pvSession();
+  if (pv?.token) return pv;
   try { return JSON.parse(localStorage.getItem(TOKEN_KEY)) || null; } catch (_) { return null; }
 }
 function setSession(s) {
+  if (isCrewPreview()) { try { sessionStorage.setItem(PV_KEY, JSON.stringify({ ...s, preview: true })); } catch (_) {} return; }
   try { localStorage.setItem(TOKEN_KEY, JSON.stringify(s)); } catch (_) {}
 }
 function clearSession() {
-  try { localStorage.removeItem(TOKEN_KEY); } catch (_) {}
-  C.dash = null; C.at = 0; C.tpl = {}; C.checked = false;
+  if (isCrewPreview()) { try { sessionStorage.removeItem(PV_KEY); } catch (_) {} }
+  else { try { localStorage.removeItem(TOKEN_KEY); } catch (_) {} }
+  C.dash = null; C.at = 0; C.tpl = {}; C.checked = false; C.boss = {};
+}
+/** End a staff preview: close the tab (opened from the Crews page), else back to #/field. */
+function endPreview() {
+  try { sessionStorage.removeItem(PV_KEY); } catch (_) {}
+  C.dash = null; C.at = 0; C.tpl = {}; C.checked = false; C.boss = {};
+  window.close();
+  setTimeout(() => { location.hash = "#/field"; crewFormsPage(_state?.routeFn); }, 150);
 }
 function loadDraft(qbo, form, row) {
   try { return JSON.parse(localStorage.getItem(DRAFT_KEY(qbo, form, row))) || null; } catch (_) { return null; }
@@ -66,6 +86,12 @@ function portalApi(path, opts = {}) {
  *  user session is handled by api.js (bounce to #/login). Returns true when
  *  it consumed the error. */
 function handleAuthError(e, notice) {
+  if (e && e.status === 401 && !isPmView() && isCrewPreview()) {
+    try { sessionStorage.removeItem(PV_KEY); } catch (_) {}
+    C.dash = null; C.at = 0; C.checked = false; C.boss = {};
+    renderShell(`<div class="ff-card"><div class="ff-h1 mb-1">The preview ended</div><div class="ff-muted" style="font-size:14px">A preview lasts 2 hours. Open it again from the Crews page (View as crew boss / crew lead).</div></div>`);
+    return true;
+  }
   if (e && e.status === 401 && !isPmView()) {
     clearSession();
     renderLogin(notice || "Your session expired — enter your code again.");
@@ -153,7 +179,7 @@ let _state = null; // per-mount view state
 // Survives re-mounts (every #/field hash change re-enters crewFormsPage):
 // the dashboard payload (60 s), templates per job (30 s), the once-per-load
 // session check and the last view drawn (for the view transition).
-const C = { dash: null, at: 0, tpl: {}, checked: false, view: null };
+const C = { dash: null, at: 0, tpl: {}, checked: false, view: null, boss: {} };
 
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** Swap the page, animated between dashboard and job (View Transitions API). */
@@ -186,10 +212,22 @@ export async function crewFormsPage(routeFn) {
     return openProject(p0);
   }
 
+  // 12/16: a staff preview handed over by the Crews page (#/field?preview=<session>):
+  // kept in this tab only, then dropped from the address bar.
+  const pvTok = qs0.get("preview");
+  if (pvTok) {
+    try { sessionStorage.setItem(PV_KEY, JSON.stringify({ token: pvTok, preview: true })); } catch (_) {}
+    C.dash = null; C.at = 0; C.tpl = {}; C.checked = false; C.boss = {}; C.job = {};
+    qs0.delete("preview");
+    const rest = qs0.toString();
+    history.replaceState(null, "", location.pathname + "#/field" + (rest ? `?${rest}` : ""));
+  }
+
   // 12/15: a sign-in link from the login page's email (#/field?s=<token>): trade it
   // for a crew session, then drop it from the address bar.
   const sl = qs0.get("s");
   if (sl) {
+    try { sessionStorage.removeItem(PV_KEY); } catch (_) {}   // a real sign-in always wins over a staff preview
     history.replaceState(null, "", location.pathname + "#/field");
     renderShell(`<div class="ff-card" style="text-align:center"><div class="ff-muted" style="padding:18px 0">Signing you in…</div></div>`);
     try {
@@ -215,16 +253,22 @@ export async function crewFormsPage(routeFn) {
       setSession({ ...sess, ...info });     // refresh crew/role/label
       C.checked = true;
     } catch (e) {
+      if (e.status === 401 && isCrewPreview()) return handleAuthError(e);
       if (e.status === 401) { clearSession(); return renderLogin("Your code was changed or expired — enter the new code."); }
     }
   }
 
   const p = qs0.get("p");
   if (p) return openProject(p);
+  const v = qs0.get("v");
+  if (v === "pay" || v === "leads") return renderBoss(v);
   renderHome();
 }
 
 function renderShell(inner, wide = false) {
+  // 12/16: a staff preview tab says so on every screen
+  const pv = !isPmView() && isCrewPreview() ? previewBarHtml(getSession()) : "";
+  if (pv) inner = pv + inner;
   _state.root.innerHTML = wide
     ? `<div class="crx" id="crx"><div class="crx-brand">${brandHeader()}</div>${inner}
          <div class="crx-foot">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal</div></div>`
@@ -234,6 +278,11 @@ function renderShell(inner, wide = false) {
       <div class="mt-4 text-center text-xs text-white/50">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal</div>
     </div>`;
   if (!wide) C.view = "form";
+  if (pv) {
+    document.getElementById("cbEndPv")?.addEventListener("click", endPreview);
+    const sw = document.getElementById("ffSwitch");
+    if (sw) sw.textContent = "Exit preview";
+  }
 }
 
 // ── passcode gate ────────────────────────────────────────────────────────────
@@ -301,6 +350,7 @@ function sessionBanner() {
 
 function bindSwitch() {
   document.getElementById("ffSwitch")?.addEventListener("click", () => {
+    if (isCrewPreview()) return endPreview();
     clearSession();
     renderLogin();
   });
@@ -324,6 +374,7 @@ async function loadDash(fresh = false) {
   if (!fresh && C.dash && Date.now() - C.at < 60000) return C.dash;
   const d = await crewApi("/crew-portal/dashboard");
   C.dash = d; C.at = Date.now();
+  if (d.preview && isCrewPreview()) setSession({ ...getSession(), enabled: !!d.preview.enabled });
   return d;
 }
 async function loadTemplates(qboId, fresh = false) {
@@ -352,8 +403,47 @@ async function renderHome() {
     document.getElementById("crxRetry")?.addEventListener("click", () => renderHome());
     return;
   }
-  if (new URLSearchParams(location.hash.split("?")[1] || "").get("p") || !location.hash.startsWith("#/field")) return;   // moved on
+  const qn = new URLSearchParams(location.hash.split("?")[1] || "");
+  if (qn.get("p") || qn.get("v") || !location.hash.startsWith("#/field")) return;   // moved on
+  dst.nav = bossNav(D, "jobs");
   swap("dash", () => { renderShell(dashHtml(D, dst), true); wireDash(D); });
+}
+
+// ── crew boss: Pay and Crew leads (12/16; #/field?v=pay | leads) ─────────────
+// Boss only, while the office has turned them on (or in a staff preview): the
+// dashboard's `views` says so, and the server checks again on every call.
+async function loadBoss(v, fresh = false) {
+  const hit = C.boss[v];
+  if (!fresh && hit && Date.now() - hit.at < 60000) return hit.data;
+  const data = await crewApi(`/crew-portal/boss/${v}`);
+  C.boss[v] = { data, at: Date.now() };
+  return data;
+}
+
+async function renderBoss(v, fresh = false) {
+  const view = `boss-${v}`;
+  if (C.view !== view) renderShell(`<div class="card crx-c"><p class="crx-sub">Loading…</p></div>`, true);
+  let D, B;
+  try {
+    D = await loadDash();
+    if (!D.views) { history.replaceState(null, "", location.pathname + "#/field"); return renderHome(); }
+    B = await loadBoss(v, fresh);
+  } catch (e) {
+    if (handleAuthError(e)) return;
+    if (e.status === 403) { history.replaceState(null, "", location.pathname + "#/field"); C.at = 0; return renderHome(); }
+    renderShell(`<div class="crx-top"><div class="crx-hello"><h1>${v === "pay" ? "Pay" : "Crew leads"}</h1></div><div class="crx-tools"><button type="button" class="crx-dk" id="ffSwitch">Switch code</button></div></div>
+      ${bossNav(C.dash, v)}<div class="card crx-c"><div class="ff-err">Couldn't load this: ${escapeHtml(e.message || String(e))}</div>
+      <button type="button" class="crx-btn mt-3" id="crxRetry">Try again</button></div>`, true);
+    bindSwitch();
+    document.getElementById("crxRetry")?.addEventListener("click", () => renderBoss(v, true));
+    return;
+  }
+  if (new URLSearchParams(location.hash.split("?")[1] || "").get("v") !== v) return;   // moved on
+  swap(view, () => {
+    renderShell(v === "pay" ? payHtml(D, B) : leadsHtml(D, B), true);
+    bindSwitch();
+    document.getElementById("crxRefresh")?.addEventListener("click", (e) => { e.currentTarget.disabled = true; renderBoss(v, true); });
+  });
 }
 
 function wireDash(D) {

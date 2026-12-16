@@ -372,7 +372,7 @@ function dayCount(start, end) {
 }
 
 // The Job card: who's on it and what the office set up (was the Overview tab).
-function jobCardHtml(a, cl) {
+export function jobCardHtml(a, cl) {
   if (!a) return "";
   const crewLabel = (c) => {
     const co = c.company || {};
@@ -451,7 +451,7 @@ function jobCardsHtml(d, assignment, cl) {
 }
 
 // ── the PM marks the job complete ───────────────────────────────────────────
-async function openCompleteModal(qboId, onDone) {
+export async function openCompleteModal(qboId, onDone) {
   const overlay = document.createElement("div");
   overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3";
   overlay.innerHTML = `<div class="pm-modal-card" style="max-width:560px"><div class="pm-modal-body"><div class="text-sm text-black/40 py-4">Checking the job…</div></div></div>`;
@@ -490,7 +490,7 @@ async function openCompleteModal(qboId, onDone) {
 }
 
 // Steps with an upload box: [Documents folder, what goes in it]
-const UPLOADS = {
+export const UPLOADS = {
   before_photos: [["6_project_management/2_construction/1_before_pictures", "Before photos"], ["6_project_management/2_construction/3_bols", "BOLs"]],
   completion_media: [["6_project_management/2_construction/6_project_completion", "Completion form and photos"]],
 };
