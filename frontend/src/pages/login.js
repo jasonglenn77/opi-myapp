@@ -54,16 +54,15 @@ export function loginPage(routeFn, message = "") {
       </a>
 
       <div class="mb-4 flex justify-center">
-        ${brandHeader("Staff, customer and crew sign-in")}
+        ${brandHeader()}
       </div>
 
       <div class="card p-6">
         <div class="text-lg font-extrabold mb-1">Sign in</div>
-        <div id="lgSub" class="text-sm text-black/60 mb-5">OnPoint Installers staff, customers and crews: start with your email.</div>
+        <div class="text-sm text-black/60 mb-5">Use your admin credentials to continue.</div>
         ${expiredNote ? `<div class="mb-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm px-3 py-2">${expiredNote}</div>` : ""}
         ${setNote ? `<div class="mb-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm px-3 py-2">${setNote}</div>` : ""}
 
-        <div id="lgSent" class="hidden"></div>
         <div id="msWrap" class="hidden mb-4">
           <a href="/api/auth/microsoft/start" class="w-full inline-flex items-center justify-center gap-2.5 rounded-xl border border-black/20 bg-white px-4 py-2.5 text-sm font-bold text-ink-900 hover:bg-slate-50">
             <svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
@@ -75,26 +74,25 @@ export function loginPage(routeFn, message = "") {
           <div>
             <div class="label mb-1">Email</div>
             <input id="email" class="input" type="email" autocomplete="username"
-              placeholder="you@company.com" required />
+              placeholder="you@onpointinstallers.com" required />
           </div>
 
-          <div id="lgPw" class="hidden">
+          <div>
             <div class="label mb-1">Password</div>
             <input id="password" class="input" type="password" autocomplete="current-password"
-              placeholder="Your password" />
+              placeholder="Your password" required />
           </div>
 
-          <label id="lgRem" class="hidden flex items-center gap-2 text-sm text-black/70">
+          <label class="flex items-center gap-2 text-sm text-black/70">
             <input id="remember" type="checkbox" class="h-4 w-4 rounded border-black/20" checked />
             Remember me
           </label>
 
-          <button id="lgBtn" class="btn-primary w-full" type="submit">Continue</button>
+          <button class="btn-primary w-full" type="submit">Sign in</button>
 
-          <div id="lgForgot" class="hidden text-center">
+          <div class="text-center">
             <button type="button" id="forgotLink" class="text-sm font-semibold text-brand-600 hover:underline">Forgot password?</button>
           </div>
-          <div id="lgAlt" class="text-center text-xs text-black/50">Crew on a shared device? <a href="#/field" class="font-semibold text-brand-600 hover:underline">Use your crew code</a></div>
 
           <div class="text-sm text-red-700 min-h-[1.25rem]">${message}</div>
         </form>
@@ -106,59 +104,12 @@ export function loginPage(routeFn, message = "") {
     </div>
   `;
 
-  // 12/15 one login page: the email decides the path. Staff get the password
-  // (or Microsoft); customers and crews get a sign-in link by email and land in
-  // their own portal. The answer for a customer, a crew or an unknown email is the same.
-  let staff = false;
-  const showStaff = (ms) => {
-    staff = true;
-    ["lgPw", "lgRem", "lgForgot"].forEach((id) => document.getElementById(id)?.classList.remove("hidden"));
-    document.getElementById("lgAlt")?.classList.add("hidden");
-    if (ms) document.getElementById("msWrap")?.classList.remove("hidden");
-    document.getElementById("lgBtn").textContent = "Sign in";
-    document.getElementById("lgSub").textContent = "Enter your password, or sign in with Microsoft.";
-    const pw = document.getElementById("password");
-    pw.required = true;
-    pw.focus();
-    if (emailConfigured === false) document.getElementById("lgForgot")?.classList.add("hidden");
-  };
-  const showSent = (email, emailed) => {
-    const box = document.getElementById("lgSent");
-    document.getElementById("loginForm").classList.add("hidden");
-    document.getElementById("lgSub").classList.add("hidden");
-    box.classList.remove("hidden");
-    const safe = String(email).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    box.innerHTML = (emailed
-      ? `<div class="text-sm text-black/70 mb-3">If <b>${safe}</b> has access, a sign-in link is on its way. It works for one hour. Nothing in a few minutes? Check your spam folder, or ask your OnPoint Installers contact.</div>`
-      : `<div class="text-sm text-black/70 mb-3">Thanks. If <b>${safe}</b> has access, the OnPoint Installers office has your request and will send your sign-in link. Need it sooner? Ask your project manager or the office.</div>`)
-      + `<button type="button" id="lgAgain" class="text-sm font-semibold text-brand-600 hover:underline">Use a different email</button>`;
-    document.getElementById("lgAgain").onclick = () => loginPage(routeFn);
-  };
-
   document.getElementById("loginForm").onsubmit = async (e) => {
     e.preventDefault();
 
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
     const remember = document.getElementById("remember").checked;
-
-    if (!staff) {
-      const btn = document.getElementById("lgBtn");
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { document.getElementById("email").focus(); return; }
-      btn.disabled = true; btn.textContent = "Checking…";
-      try {
-        const d = await api("/auth/start", { method: "POST", body: JSON.stringify({ email }) });
-        try { if (d.kind === "staff") sessionStorage.setItem("opi_login_email", email); } catch (_) {}
-        btn.disabled = false;
-        if (d.kind === "staff") return showStaff(d.microsoft);
-        return showSent(email, d.emailed);
-      } catch (err) {
-        btn.disabled = false; btn.textContent = "Continue";
-        const m = document.querySelector("#loginForm .text-red-700");
-        if (m) m.textContent = (err && err.message) || "Something went wrong. Try again.";
-        return;
-      }
-    }
 
     try {
       const data = await api("/login", {
@@ -178,17 +129,13 @@ export function loginPage(routeFn, message = "") {
   document.getElementById("forgotLink").onclick = () => renderForgot(root, routeFn);
 
   // Forgot-password relies on email delivery — hide it until SMTP is configured.
-  let emailConfigured = null;
   api("/config").then((c) => {
-    emailConfigured = !!(c && c.email_enabled);
-    if (c && !c.email_enabled) document.getElementById("lgForgot")?.classList.add("hidden");
+    if (c && c.microsoft_enabled) document.getElementById("msWrap")?.classList.remove("hidden");
+    if (c && !c.email_enabled) {
+      const fl = document.getElementById("forgotLink");
+      if (fl && fl.parentElement) fl.parentElement.classList.add("hidden");
+    }
   }).catch(() => {});
-  // Back from a failed Microsoft sign-in or a timed-out session: that's staff, so go
-  // straight to the password step.
-  try { const last = sessionStorage.getItem("opi_login_email"); if (last) document.getElementById("email").value = last; } catch (_) {}
-  if (ssoErr || expiredNote || setNote || message) {
-    api("/config").then((c) => showStaff(!!(c && c.microsoft_enabled))).catch(() => showStaff(false));
-  }
 }
 
 function renderForgot(root, routeFn) {

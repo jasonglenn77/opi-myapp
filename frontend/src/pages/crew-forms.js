@@ -251,7 +251,6 @@ function renderLogin(notice) {
         <div id="ffLoginMsg" class="mt-3" style="min-height:22px"></div>
       </form>
       <div class="ff-hint mt-2" style="text-align:center">4-6 digits. Ask the OPI office if you don't have a code.</div>
-      <div class="ff-hint mt-2" style="text-align:center">No code? <a href="#/login" style="font-weight:700;text-decoration:underline">Sign in with your email</a></div>
     </div>`);
   const input = document.getElementById("ffCode");
   input?.focus();

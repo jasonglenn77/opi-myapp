@@ -149,18 +149,42 @@ function setUnread(n) {
   if (nb) nb.outerHTML = newsHtml();
 }
 
-// 12/15 (owner): one login page for staff, customers and crews (#/login, which
-// asks for the email and sends a customer a sign-in link: authhub/routes.py).
-// The portal's own email box is retired; with no session it sends people there.
+// 12/9 (owner): the website's Customer Login lands here. With no session, the
+// customer types their email and gets a sign-in link (POST /request-link; the
+// answer is the same whether or not the email is on file).
 function signIn(note = "") {
-  if (!note) { location.replace("#/login"); return; }
   const r = root();
   r.innerHTML = frame(`<div class="card cpx-c cpx-msg cpx-signin">
       <h1>Your projects with OnPoint Installers</h1>
-      <p class="cpx-si-note bad" role="alert">${esc(note)}</p>
-      <p><a href="#/login" class="cpx-si-go">Sign in again</a></p>
-      <p class="cpx-si-help">Use the email OnPoint Installers has for you. Questions? Ask your project manager or email mason@onpointinstallers.com.</p>
+      <p>Sign in to see your projects: status and dates, invoices, documents and change orders.</p>
+      ${note ? `<p class="cpx-si-note bad" role="alert">${esc(note)}</p>` : ""}
+      <form id="cpxSi" novalidate>
+        <label for="cpxSiEmail">Your email</label>
+        <div class="cpx-si-row"><input id="cpxSiEmail" type="email" autocomplete="email" inputmode="email" required placeholder="you@company.com">
+          <button type="submit">Email me a sign-in link</button></div>
+      </form>
+      <p class="cpx-si-help">Use the email OnPoint Installers has for you. Already have a link from us? Open it and you're in. Questions? Ask your project manager or email mason@onpointinstallers.com.</p>
     </div>`);
+  const f = r.querySelector("#cpxSi"), inp = r.querySelector("#cpxSiEmail");
+  inp.focus();
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = inp.value.trim();
+    const btn = f.querySelector("button");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { inp.setAttribute("aria-invalid", "true"); inp.focus(); return; }
+    btn.disabled = true; btn.textContent = "Sending…";
+    try {
+      const d = await capi("/request-link", { method: "POST", body: JSON.stringify({ email }) });
+      const card = r.querySelector(".cpx-signin");
+      card.innerHTML = d.emailed
+        ? `<h1>Check your email</h1><p>If ${esc(email)} has access to the portal, a sign-in link is on its way. It works for one hour. Nothing there in a few minutes? Check your spam folder, or ask your project manager.</p><p class="cpx-si-help"><a href="#/client" id="cpxSiAgain">Use a different email</a></p>`
+        : `<h1>Request sent</h1><p>Thanks. The OnPoint Installers office has your request and will send your sign-in link to ${esc(email)}. If you need it sooner, ask your project manager or email mason@onpointinstallers.com.</p><p class="cpx-si-help"><a href="#/client" id="cpxSiAgain">Use a different email</a></p>`;
+      card.querySelector("#cpxSiAgain")?.addEventListener("click", (ev) => { ev.preventDefault(); signIn(); });
+    } catch (err) {
+      btn.disabled = false; btn.textContent = "Email me a sign-in link";
+      signIn(err.message);
+    }
+  });
 }
 
 function message(title, text, tone2 = "") {
