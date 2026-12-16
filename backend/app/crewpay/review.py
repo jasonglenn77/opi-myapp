@@ -413,7 +413,16 @@ def build():
         # 12/16: the leftover money's entered-not-paid part (bills matched to no
         # line) is used last, so the oldest payments are covered by money paid
         loose = [b for b in B if b["line"] is None and b["open"] > 0.004]
-        pool_open = min(max(0.0, pool), sum(b["open"] for b in loose))
+        loose_ids = [b["id"] for b in loose]
+        pool_open = sum(b["open"] for b in loose)
+        for l in L:                                    # a bill bigger than its payment: the open part of the extra
+            over_open = min(max(0.0, l["got"] - l["amount"]), l["open"]) if not l["marked"] else 0.0
+            if over_open > 0.004:                      # moved to the pool, still unpaid; the line keeps its own share
+                l["open"] -= over_open
+                l["moved"] = over_open
+                pool_open += over_open
+                loose_ids += [i for i in l["open_bills"] if i not in loose_ids]
+        pool_open = min(max(0.0, pool), pool_open)
         for l in L:
             if pool <= 0.004:
                 break
@@ -423,7 +432,7 @@ def build():
             from_open = max(0.0, c - (pool - pool_open))
             if from_open > 0.004:
                 l["open"] += from_open
-                l["open_bills"] += [b["id"] for b in loose if b["id"] not in l["open_bills"]]
+                l["open_bills"] += [i for i in loose_ids if i not in l["open_bills"]]
                 pool_open -= from_open
             l["got"] += c
             l["cover"] = round(l["cover"] + c, 2)
@@ -446,11 +455,13 @@ def build():
             l["state"] = "planned"
         # 12/16 (Ashley): a bill entered in QuickBooks but not paid yet doesn't pay
         # the line. got = money actually paid, billed = entered and still open.
+        moved = l.pop("moved", 0.0)                 # an entered bill's extra, used on other payments
         opn = round(min(l["open"], got), 2)
-        paid_part = round(got - opn, 2)
+        paid_part = round(max(0.0, got - opn - moved), 2)
         if opn > 0.5 and paid_part < l["amount"] - tol:
-            l["state"] = "billed" if got >= l["amount"] - tol else "part"
-        l["got"], l["billed"] = (paid_part, opn) if opn > 0.5 else (got, 0.0)
+            l["state"] = "billed" if got >= l["amount"] - tol or paid_part < 0.5 else "part"
+        l["got"] = paid_part if opn > 0.5 or moved > 0.5 else got
+        l["billed"] = round(min(opn, l["amount"]), 2) if opn > 0.5 else 0.0
         if l["billed"] == 0.0:
             l["open_bills"] = []
         l.pop("open", None)
