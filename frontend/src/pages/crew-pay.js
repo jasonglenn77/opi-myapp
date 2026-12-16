@@ -196,7 +196,7 @@ const isOpenIssue = (i) => !i.decision || i.changed || OPEN.includes(i.decision.
 const LINE = {
   paid: ["Paid", "st-paid"], early: ["Paid early", "st-early"], more: ["Paid more", "st-more"], part: ["Part paid", "st-late"],
   marked: ["Marked paid", "st-pending"], unpaid: ["Not paid", "st-late"], due: ["Due", "st-due"], planned: ["Planned", "st-pending"],
-  covered: ["Covered by other payments", "st-paid"],
+  covered: ["Covered by other payments", "st-paid"], billed: ["Bill entered, not paid", "st-due"],
 };
 const DONE = ["paid", "early", "more", "marked", "covered"];
 // 12/15 (owner): the money row's boxes, each a filter on every tab
@@ -520,13 +520,13 @@ export async function crewPayPage(routeFn) {
     <div class="k"><span class="sw" style="background:#fffbeb;color:#b45309">$0</span><span>Past Friday, paid less than scheduled (or not yet).</span></div>
     <div class="k"><span class="sw" style="background:#eff6ff;color:#1d4ed8">$2.1K</span><span>Paid with nothing scheduled that Friday.</span></div>
     <div class="k"><span class="sw" style="background:#fff;border:1px solid rgba(0,0,0,.12);position:relative">$1K<i style="position:absolute;top:0;right:0;border-style:solid;border-width:0 9px 9px 0;border-color:transparent #f59e0b transparent transparent"></i></span><span>A payment dated off a pay Friday; it's shown on the nearest pay Friday.</span></div>
-    <div class="k" style="color:rgba(0,0,0,.56)">Pay Fridays: every other Friday from ${mdy(ANCHOR)}, worked out from the schedules (${D.on_cycle[0]} of ${D.on_cycle[1]} Friday payments fall on them). Paid means QuickBooks Contract Labor bills plus the crew's own Lodging bills, matched to the payment due that Friday. Left to pay = what the payments still need; a payment counts as left while nothing is paid on it, or it's short by more than ${money(D.rules.tol_abs || 250)} or ${Math.round((D.rules.tol_pct || 0.05) * 100)}%. Money paid on a job beyond what matched a pay Friday (early, in a lump, or more than a payment) covers the payments still short, oldest first ("Covered by other payments"). Older schedules not tied to a current estimate are shown for reference only and never counted.</div>`;
+    <div class="k" style="color:rgba(0,0,0,.56)">Pay Fridays: every other Friday from ${mdy(ANCHOR)}, worked out from the schedules (${D.on_cycle[0]} of ${D.on_cycle[1]} Friday payments fall on them). Paid means QuickBooks Contract Labor bills plus the crew's own Lodging bills, matched to the payment due that Friday, counted once QuickBooks has paid them: a bill entered but not paid yet shows as "Bill entered, not paid" and stays on Pay runs. Left to pay = what the payments still need; a payment counts as left while nothing is paid on it, or it's short by more than ${money(D.rules.tol_abs || 250)} or ${Math.round((D.rules.tol_pct || 0.05) * 100)}%. Money paid on a job beyond what matched a pay Friday (early, in a lump, or more than a payment) covers the payments still short, oldest first ("Covered by other payments"). Older schedules not tied to a current estimate are shown for reference only and never counted.</div>`;
 
   // ---------- Pay Fridays ----------
   function cellsFor(lines, bills, k0, k1) {
     const by = {};
     lines.forEach((l) => { if (l.k == null || l.k < k0 || l.k > k1) return; const c = (by[l.k] ||= { plan: 0, due: 0, paid: 0, early: 0, off: [] }); c.plan += l.amount; if (l.state !== "marked" && !shutJ(l.e) && owes(l)) c.due += Math.max(0, l.amount - l.got); if (l.k > curK) c.early += Math.min(l.got, l.amount); if (l.dd && isOff(l.dd)) c.off.push(l); });
-    bills.forEach((b) => { if (b.k < k0 || b.k > k1) return; (by[b.k] ||= { plan: 0, due: 0, paid: 0, early: 0, off: [] }).paid += b.amount; });
+    bills.forEach((b) => { if (b.k < k0 || b.k > k1) return; (by[b.k] ||= { plan: 0, due: 0, paid: 0, early: 0, off: [] }).paid += b.amount - (b.open || 0); });
     return by;
   }
   function cellHtml(c, k, attrs) {
@@ -951,7 +951,7 @@ export async function crewPayPage(routeFn) {
       const r = rows[key] ||= { date: l.date, dd: l.dd, crew: l.crew, amount: 0, housing: 0, got: 0, lines: [], k: l.k };
       r.amount += l.amount; r.housing += l.housing || 0; r.got += l.got || 0; r.lines.push(l);
     });
-    const order = ["more", "part", "unpaid", "due", "early", "covered", "marked", "planned", "paid"];
+    const order = ["more", "part", "unpaid", "billed", "due", "early", "covered", "marked", "planned", "paid"];
     const rowState = (r) => { const sts = r.lines.map((l) => l.state); return sts.every((x) => x === "paid") ? "paid" : order.find((x) => sts.includes(x)) || sts[0]; };
     const rs = Object.values(rows).sort((a, c) => (a.date || "9999").localeCompare(c.date || "9999") || a.crew.localeCompare(c.crew));
     const crews = [...new Set(rs.map((r) => r.crew))];
@@ -1017,10 +1017,15 @@ export async function crewPayPage(routeFn) {
     // (d) QuickBooks actuals
     const qb = X.bills.slice().sort((a, c) => c.date.localeCompare(a.date));
     const lineLbl = {}; withLines.forEach((x) => X.lines.filter((l) => l.sid === x.id).forEach((l) => (lineLbl[l.id] = `${l.date ? md(pd(l.date)) : "undated"} · ${estLabel(x)} #${lineNo[l.id] || ""}`)));
-    const byc = {}; qb.forEach((bl) => (byc[bl.crew] = (byc[bl.crew] || 0) + bl.amount));
-    h += `<div class="sec"><h3>Paid in QuickBooks <span class="c">${Object.entries(byc).map(([c, v]) => `${esc(c)} ${money(v)}`).join(" · ") || "nothing yet"}</span></h3>
+    const byc = {}; qb.forEach((bl) => (byc[bl.crew] = (byc[bl.crew] || 0) + bl.amount - (bl.open || 0)));
+    const qbOpen = qb.reduce((t, bl) => t + (bl.open || 0), 0);
+    // 12/16 (Ashley): a bill entered in QuickBooks isn't paid until QuickBooks records the bill payment
+    const payCell = (bl) => bl.pay === "open" ? `<span class="st st-due">Entered, not paid</span>${bl.due ? `<div class="faint">due ${md(pd(bl.due))}</div>` : ""}`
+      : bl.pay === "part" ? `<span class="st st-late">Part paid</span><div class="faint">${money(bl.open)} still open${bl.due ? `, due ${md(pd(bl.due))}` : ""}</div>`
+      : `<span class="st st-paid">Paid</span>${bl.paid_on && bl.paid_on !== bl.date ? `<div class="faint">${md(pd(bl.paid_on))}</div>` : ""}`;
+    h += `<div class="sec"><h3>Paid in QuickBooks <span class="c">${Object.entries(byc).map(([c, v]) => `${esc(c)} ${money(v)}`).join(" · ") || "nothing yet"}${qbOpen > 0.5 ? ` · ${money(qbOpen)} entered, not paid yet` : ""}</span></h3>
       <div class="faint" style="font-size:12px;margin-bottom:6px">QuickBooks tags crew bills to the project, not to an estimate, so each bill is matched to a scheduled payment by crew and pay date.</div>`;
-    if (qb.length) h += `<div class="ox"><table class="qb"><thead><tr><th>Date</th><th>Crew</th><th class="n">Amount</th><th>For</th><th>Matched payment</th><th>Description</th></tr></thead><tbody>${qb.slice(0, 50).map((bl) => `<tr><td>${mdy(bl.dd)}</td><td>${esc(bl.crew)}</td><td class="n">${money(bl.amount)}</td><td>${bl.kind === "housing" ? "Lodging" : "Labor"} · ${esc(bl.type)}${bl.doc ? ` #${esc(bl.doc)}` : ""}</td><td>${bl.line ? esc(lineLbl[bl.line] || "") : '<span class="faint">none</span>'}</td><td>${esc(bl.desc || "")}</td></tr>`).join("")}</tbody></table></div>${qb.length > 50 ? `<div class="note">${qb.length - 50} older payments not shown.</div>` : ""}`;
+    if (qb.length) h += `<div class="ox"><table class="qb"><thead><tr><th>Date</th><th>Crew</th><th class="n">Amount</th><th>For</th><th>Paid?</th><th>Matched payment</th><th>Description</th></tr></thead><tbody>${qb.slice(0, 50).map((bl) => `<tr><td>${mdy(bl.dd)}</td><td>${esc(bl.crew)}</td><td class="n">${money(bl.amount)}</td><td>${bl.kind === "housing" ? "Lodging" : "Labor"} · ${esc(bl.type)}${bl.doc ? ` #${esc(bl.doc)}` : ""}</td><td>${payCell(bl)}</td><td>${bl.line ? esc(lineLbl[bl.line] || "") : '<span class="faint">none</span>'}</td><td>${esc(bl.desc || "")}</td></tr>`).join("")}</tbody></table></div>${qb.length > 50 ? `<div class="note">${qb.length - 50} older payments not shown.</div>` : ""}`;
     else h += `<div class="note">No crew bills on this job in QuickBooks yet.</div>`;
     const extras = X.bills.filter((bl) => !bl.line && X.pairs.some((p) => p.crew === bl.crew && p.has_sched));
     const cov = X.lines.reduce((t, l) => t + (l.cover || 0), 0);
@@ -1091,10 +1096,10 @@ export async function crewPayPage(routeFn) {
     for (const dt of dates) {
       const g = rows.filter((r) => r.date === dt);
       const lab = g.reduce((t, r) => t + (r.labor ?? r.amount), 0), hz = g.reduce((t, r) => t + (r.housing || 0), 0), tot = g.reduce((t, r) => t + r.amount, 0);
-      const part = g.reduce((t, r) => t + (r.got || 0), 0);
+      const part = g.reduce((t, r) => t + (r.got || 0), 0), billedD = g.reduce((t, r) => t + (r.billed || 0), 0);
       const ok = g.filter((r) => r.approval?.decision === "approved").length, held = g.filter((r) => r.approval?.decision === "hold").length;
       h += `<section class="pr-day"><div class="pr-dh"><b>${mdy(pd(dt))}</b>${dt < todayIso ? `<span class="pill p-look">Date passed, no matching payment yet</span>` : ""}
-        <span class="r">${g.length} payment${g.length === 1 ? "" : "s"} · labor ${money(lab)}${hz ? ` + housing ${money(hz)}` : ""} = <b>${money(tot)}</b>${part > 0.5 ? ` · ${money(part)} already paid, <b>${money(tot - part)}</b> left` : ""} · ${ok} approved${held ? ` · ${held} on hold` : ""}</span>
+        <span class="r">${g.length} payment${g.length === 1 ? "" : "s"} · labor ${money(lab)}${hz ? ` + housing ${money(hz)}` : ""} = <b>${money(tot)}</b>${part > 0.5 ? ` · ${money(part)} already paid, <b>${money(tot - part)}</b> left` : ""}${billedD > 0.5 ? ` · ${money(billedD)} entered in QuickBooks, not paid yet` : ""} · ${ok} approved${held ? ` · ${held} on hold` : ""}</span>
         ${sign ? `<button class="pd-btn" type="button" data-rall="${esc(dt)}">Approve all without a flag</button>` : ""}</div>
         <div class="ox"><table><thead><tr><th>Crew · job</th><th>Estimate</th><th class="n">Labor</th><th class="n">Housing</th><th class="n">Total</th><th>Check</th><th></th></tr></thead><tbody>`;
       for (const c of [...new Set(g.map((r) => r.crew))].sort()) {
@@ -1103,7 +1108,7 @@ export async function crewPayPage(routeFn) {
         h += `<tr class="pr-crew"><td>${esc(c)}</td><td class="faint">${cg.length} payment${cg.length === 1 ? "" : "s"}</td><td class="n">${money(cl)}</td><td class="n">${ch ? money(ch) : "—"}</td><td class="n">${money(ct)}</td><td colspan="2"></td></tr>`;
         for (const r of cg) {
           const after = r.paid_on_job + r.amount, over = r.budget > 0 && after > r.budget * 1.1, a = r.approval;
-          h += `<tr><td style="padding-left:20px"><button type="button" class="link" data-job="${esc(r.entity_id)}" data-jc="${esc(r.crew)}" data-k="${r.k ?? ""}">${esc(r.job)}</button>${r.note ? `<div class="faint">${esc(r.note)}</div>` : ""}${r.got > 0.5 ? `<div class="faint">Part paid: ${money(r.got)} matched, ${money(r.left)} left</div>` : ""}</td>
+          h += `<tr><td style="padding-left:20px"><button type="button" class="link" data-job="${esc(r.entity_id)}" data-jc="${esc(r.crew)}" data-k="${r.k ?? ""}">${esc(r.job)}</button>${r.note ? `<div class="faint">${esc(r.note)}</div>` : ""}${r.got > 0.5 ? `<div class="faint">Part paid: ${money(r.got)} matched, ${money(r.left)} left</div>` : ""}${r.billed > 0.5 ? `<div><span class="st st-due">Bill entered, not paid</span> <span class="faint">${(r.open_bills || []).map((b) => `${b.doc ? `#${esc(b.doc)} ` : ""}${money(b.open)} entered ${md(pd(b.date))}${b.due ? `, due ${md(pd(b.due))}` : ""}`).join("; ") || money(r.billed)}</span></div>` : ""}</td>
             <td>${r.estimate ? `#${esc(r.estimate)}` : '<span class="faint">—</span>'}</td>
             <td class="n">${money(r.labor ?? r.amount)}</td><td class="n">${r.housing ? money(r.housing) : '<span class="faint">—</span>'}</td><td class="n"><b>${money(r.amount)}</b></td>
             <td>${over ? `<span class="pill p-over" title="Paid so far plus this payment is ${money(after)}, more than 10% over the ${money(r.budget)} labor + housing budget">Over budget if paid</span>` : ""}${r.approval_lapsed ? `<span class="pill p-look">Changed since approved</span>` : ""}

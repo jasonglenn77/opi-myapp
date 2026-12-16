@@ -368,7 +368,7 @@ def build():
             sent_at = pick["sent_at"] if pick else None
             answered_at = (pick or {}).get("approved_at") or (pick or {}).get("answered_at") if pick else None
             pr = pr_by_crew.get(cname) or {}
-            sched, paid = float(pr.get("schedule") or 0), float(pr.get("paid") or 0)
+            sched, paid = float(pr.get("schedule") or 0), float(pr.get("paid") or 0)   # paid = QuickBooks paid (12/16: not bills only entered)
             crews.append({
                 "name": cname, "crew_id": cid_by_name.get(cname), "on_estimate": cname in est_crews, "on_dates": cname in range_crews.get(e, set()),
                 "on_pay": cname in sched_crews.get(e, set()), "needs_offer": cname in need_offer,
@@ -376,7 +376,7 @@ def build():
                 "answered_at": answered_at,
                 "waiting_days": pick["waiting_days"] if pick else None, "offers": len(mine), "live": len(live),
                 "outside": bool(pick and pick["outside"]),
-                "sched": round(sched, 2), "paid": round(paid, 2),
+                "sched": round(sched, 2), "paid": round(paid, 2), "billed": round(float(pr.get("billed") or 0), 2),
                 "paid_full": sched > 0.005 and paid >= sched - tol(sched),
             })
         stand = {pr: standing(offs, *pr) for pr in owed.get(e, set())}
@@ -390,7 +390,7 @@ def build():
         acc_all = assigned and e in has_lines and all(s["status"] == "accepted" for s in stand.values())
         # 12/14 (owner): paid in full = QuickBooks paid each crew its scheduled crew pay, and the
         # schedules cover every accepted estimate with contract labor (else the labor paid covers it)
-        pp = [p for p in pairs_by_e.get(e, []) if p["schedule"] > 0.005 or p["paid"] > 0.005]
+        pp = [p for p in pairs_by_e.get(e, []) if p["schedule"] > 0.005 or p["booked"] > 0.005]
         sp = [p for p in pp if p["schedule"] > 0.005]
         lab_rows = [r for r in ec if not r.get("pass_through") and float(r.get("labor") or 0) > 0.005]
         lab_total = sum(float(r["labor"]) for r in lab_rows)
@@ -444,6 +444,7 @@ def build():
     for p in R["pairs"]:
         job_paid[p["e"]] += p["paid"]
         job_hz[p["e"]] += p["housing"]
+    bill_by_id = {b["id"]: b for b in R["bills"]}
     runs = []
     for l in R["lines"]:
         rj = R["jobs"].get(l["e"]) or {}
@@ -456,7 +457,11 @@ def build():
                      "job": rj.get("name") or l["e"], "pm": rj.get("pm"), "crew": l["crew"], "amount": l["amount"],
                      "housing": hz, "labor": round(l["amount"] - hz, 2), "got": round(l["got"], 2), "left": round(left, 2),
                      "state": l["state"], "estimate": s.get("est"), "note": l["note"], "file": s.get("file"), "doc_id": s.get("doc_id"),
-                     "paid_on_job": round(job_paid[l["e"]], 2), "budget": round((rj.get("labor_est") or 0) + job_hz[l["e"]], 2)})
+                     "paid_on_job": round(job_paid[l["e"]], 2), "budget": round((rj.get("labor_est") or 0) + job_hz[l["e"]], 2),
+                     # 12/16 (Ashley): bills entered in QuickBooks for this payment, not paid yet
+                     "billed": l.get("billed") or 0.0,
+                     "open_bills": [{"doc": b["doc"], "date": b["date"], "due": b.get("due"), "open": b["open"]}
+                                    for b in (bill_by_id.get(i) for i in l.get("open_bills") or []) if b]})
     runs.sort(key=lambda r: (r["date"], r["crew"], r["job"]))
 
     out = {**R, "runs": runs, "hub": {
@@ -467,7 +472,7 @@ def build():
             "offers": "Offer sent / accepted: every crew still to be paid on an accepted estimate has an offer for that estimate (Setup's \"not sent\" count); a job with no crew pay lines yet isn't counted; one whose crew pay is all paid needs no offer.",
             "reviewed": "Schedule reviewed: \"Crew payment schedule reviewed\" is marked in Project Setup and no change has reopened it.",
             "outside": "An offer recorded in Project Setup as sent outside the app (email, text, phone, the Drive sheet) is a real offer: it counts like any other and is tagged \"Outside the app\".",
-            "paid_full": "Paid in full: QuickBooks has paid each crew at least its scheduled crew pay (within $250 or 1%) and every accepted estimate with contract labor has crew pay lines, or else the labor paid covers the accepted estimates' contract labor. These need confirming in Setup, not chasing; nothing is marked reviewed for you.",
+            "paid_full": "Paid in full: QuickBooks has paid (a bill entered but not paid yet doesn't count) each crew at least its scheduled crew pay (within $250 or 1%) and every accepted estimate with contract labor has crew pay lines, or else the labor paid covers the accepted estimates' contract labor. These need confirming in Setup, not chasing; nothing is marked reviewed for you.",
         },
         "ms": round((time.time() - t0) * 1000),
     }}

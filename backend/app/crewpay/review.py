@@ -39,6 +39,13 @@ pay runs, crew forms) and adds what the review page needs:
                 every job whose books are open (projects/books.forecast_candidates,
                 the Cash Flow rule): crew pay still owed there shows wherever
                 Pay runs shows it. A job whose books are closed owes nothing here.
+  entered bills (12/16, Ashley) a crew bill entered in QuickBooks but not paid yet
+                (an open balance) still matches its pay line, but the line isn't
+                paid: it shows "Bill entered, not paid" and stays on Pay runs until
+                QuickBooks records the bill payment. A part-paid bill counts only
+                what's been paid. "got" on a line is money actually paid; "billed"
+                is what's entered and still open. The checks (over the estimate,
+                paid ahead) count entered bills too: the crew's work is billed.
   Drive         each schedule beside the Payment Schedule sheet it came from,
                 compared live: the app as it is now against the sheet as last
                 read (nightly). The app never writes to the sheets.
@@ -62,7 +69,7 @@ TZ = ZoneInfo("America/Chicago")      # the office's day; the server runs in UTC
 PAPER = {"no_forms"}
 DRIVE = {"app_edit", "file"}
 REPLACED = {"paid_over", "labor_over", "no_schedule"}   # judged here per crew instead
-OWED = ("unpaid", "due", "planned", "part")             # a pay line still to pay (when short by more than the tolerance)
+OWED = ("unpaid", "due", "planned", "part", "billed")   # a pay line still to pay (when short by more than the tolerance)
 
 
 def _x(sql, *names):
@@ -176,7 +183,7 @@ def build():
             SELECT l.id AS line_id, l.line_customer_qbo_id AS e, t.txn_date AS d, t.entity_type AS type, t.doc_number AS doc, t.qbo_id AS txn,
                    COALESCE(t.vendor_qbo_id, JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.value'))) AS vendor,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.VendorRef.name')), JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.EntityRef.name'))) AS vendor_name,
-                   l.amount AS a, l.description AS descr,
+                   l.amount AS a, l.description AS descr, t.balance_amt AS bal, t.total_amt AS tot, t.due_date AS due,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')),
                             JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name'))) AS acct
             FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
@@ -184,6 +191,21 @@ def build():
               AND LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')),
                                  JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')), '')) REGEXP 'lodg|hotel|housing'
             ORDER BY t.txn_date""", "es"), {"es": cand}).mappings()]
+        # 12/16 (Ashley): when QuickBooks paid each bill (Bill Payments link to the bills they pay)
+        bill_ids = {str(l["txn"]) for l in labor if l["type"] == "Bill"} | {str(l["txn"]) for l in lodg if l["type"] == "Bill"}
+        paid_on = {}
+        if bill_ids:
+            for r in conn.execute(text("""SELECT txn_date, raw_json FROM qbo_transactions
+                                         WHERE entity_type = 'BillPayment' AND txn_date >= CURDATE() - INTERVAL 800 DAY""")).mappings():
+                try:
+                    pj = _j(r["raw_json"])
+                except ValueError:
+                    continue
+                for ln in pj.get("Line") or []:
+                    for lt in ln.get("LinkedTxn") or []:
+                        t = str(lt.get("TxnId") or "")
+                        if lt.get("TxnType") == "Bill" and t in bill_ids and (t not in paid_on or r["txn_date"] > paid_on[t]):
+                            paid_on[t] = r["txn_date"]
         assigned = defaultdict(set)
         for e, cid in conn.execute(_x("""SELECT entity_id, crew_id FROM project_estimate_billing
                                          WHERE entity_id IN :es AND crew_id IS NOT NULL AND pass_through = 0""", "es"), {"es": cand}):
@@ -280,13 +302,28 @@ def build():
             crew = "No crew set"              # an unnamed schedule: its bills count against it
         return crew
 
+    def open_share(l):
+        """The part of a bill QuickBooks hasn't paid yet (0..1): its open balance over
+        its total. Checks, card charges and credits are paid when entered."""
+        if l["type"] != "Bill":
+            return 0.0
+        tot, bal = float(l.get("tot") or 0), float(l.get("bal") or 0)
+        return min(1.0, max(0.0, bal / tot)) if tot > 0.004 else 0.0
+
+    def bill_meta(l):
+        sh = open_share(l)
+        pd = paid_on.get(str(l["txn"])) if l["type"] == "Bill" else l["d"]
+        return {"share": sh, "due": _iso(l.get("due")) if l["type"] == "Bill" else None,
+                "pay": "paid" if sh < 0.005 else "open" if sh > 0.995 else "part",
+                "paid_on": _iso(pd) if sh < 0.995 else None}
+
     for l in labor:
         e = str(l["e"])
         crew = crew_key(e, by_vendor.get(str(l["vendor"] or "")), l["vendor_name"])
         key = (e, crew, str(l["txn"]), "labor")
         b = bills.setdefault(key, {"id": f"{l['type'][0]}{l['txn']}:{e}:L", "e": e, "crew": crew, "d": l["d"], "date": _iso(l["d"]),
                                    "amount": 0.0, "kind": "labor", "type": "Card/check" if l["type"] == "Purchase" else "Bill",
-                                   "doc": l["doc"], "desc": " ".join((l["descr"] or "").split())[:80]})
+                                   "doc": l["doc"], "desc": " ".join((l["descr"] or "").split())[:80], **bill_meta(l)})
         b["amount"] += float(l["a"] or 0)
     lodging_out = []
     for l in lodg:
@@ -302,7 +339,7 @@ def build():
         key = (e, crew, str(l["txn"]), "housing")
         b = bills.setdefault(key, {"id": f"{l['type'][0]}{l['txn']}:{e}:H", "e": e, "crew": crew, "d": l["d"], "date": _iso(l["d"]),
                                    "amount": 0.0, "kind": "housing", "type": "Lodging bill", "doc": l["doc"],
-                                   "desc": " ".join((l["descr"] or "").split())[:80] or (l["vendor_name"] or "")})
+                                   "desc": " ".join((l["descr"] or "").split())[:80] or (l["vendor_name"] or ""), **bill_meta(l)})
         b["amount"] += amt
     # 12/15: a crew's own Lodging bills are crew pay only up to the housing planned
     # on its pay lines; the rest stays a Lodging expense (Project Setup's and the
@@ -324,13 +361,14 @@ def build():
     bills = [b for b in bills.values() if abs(b["amount"]) > 0.004]
     for b in bills:
         b["amount"] = round(b["amount"], 2)
+        b["open"] = round(b["amount"] * b.pop("share"), 2) if b["amount"] > 0 else 0.0   # entered, not paid yet
         b["k"] = cyc.k(b["d"])
         b["line"] = None
 
     # ---- match bills to lines, per job and crew ----
     by_pair_l, by_pair_b = defaultdict(list), defaultdict(list)
     for l in lines:
-        l["got"], l["bills"], l["cover"] = 0.0, [], 0.0
+        l["got"], l["bills"], l["cover"], l["open"], l["open_bills"] = 0.0, [], 0.0, 0.0, []
         by_pair_l[(l["e"], l["crew"])].append(l)
     for b in bills:
         by_pair_b[(b["e"], b["crew"])].append(b)
@@ -346,6 +384,9 @@ def build():
             l["got"] += b["amount"]
             l["bills"].append(b["id"])
             b["line"] = l["id"]
+            if b["open"] > 0.004:
+                l["open"] += b["open"]
+                l["open_bills"].append(b["id"])
 
         bl.sort(key=lambda b: (b["d"] or date.max, b["kind"] != "labor"))
         for b in bl:                                   # same pay Friday
@@ -369,12 +410,21 @@ def build():
         L = sorted(L, key=lambda x: (x["d"] or date.max, x["seq"], x["id"]))
         spent = sum(l["amount"] if l["marked"] else min(l["got"], l["amount"]) for l in L)
         pool = sum(b["amount"] for b in B) - spent
+        # 12/16: the leftover money's entered-not-paid part (bills matched to no
+        # line) is used last, so the oldest payments are covered by money paid
+        loose = [b for b in B if b["line"] is None and b["open"] > 0.004]
+        pool_open = min(max(0.0, pool), sum(b["open"] for b in loose))
         for l in L:
             if pool <= 0.004:
                 break
             if l["marked"] or not owes(l):
                 continue
             c = min(l["amount"] - l["got"], pool)
+            from_open = max(0.0, c - (pool - pool_open))
+            if from_open > 0.004:
+                l["open"] += from_open
+                l["open_bills"] += [b["id"] for b in loose if b["id"] not in l["open_bills"]]
+                pool_open -= from_open
             l["got"] += c
             l["cover"] = round(l["cover"] + c, 2)
             pool -= c
@@ -394,6 +444,16 @@ def build():
             l["state"] = "due"
         else:
             l["state"] = "planned"
+        # 12/16 (Ashley): a bill entered in QuickBooks but not paid yet doesn't pay
+        # the line. got = money actually paid, billed = entered and still open.
+        opn = round(min(l["open"], got), 2)
+        paid_part = round(got - opn, 2)
+        if opn > 0.5 and paid_part < l["amount"] - tol:
+            l["state"] = "billed" if got >= l["amount"] - tol else "part"
+        l["got"], l["billed"] = (paid_part, opn) if opn > 0.5 else (got, 0.0)
+        if l["billed"] == 0.0:
+            l["open_bills"] = []
+        l.pop("open", None)
 
     # ---- job x crew ----
     pairs = {}
@@ -412,13 +472,16 @@ def build():
             housing_sched = sum(s["lodging"] for s in ss)
             housing_lines = sum(l["housing"] for l in L)
             housing_bills = sum(b["amount"] for b in B if b["kind"] == "housing")
-            paid = sum(b["amount"] for b in B)
+            booked = sum(b["amount"] for b in B)          # paid + entered, not paid yet
+            billed = sum(b["open"] for b in B)
+            paid = booked - billed
             to_date = sum(l["amount"] for l in L if l["k"] is not None and l["k"] <= k_now)
             open_l = [l for l in L if l["state"] in OWED and l["k"] is not None and l["k"] >= k_now and owes(l)]
             nx = min((l["k"] for l in open_l), default=None)
             pairs[(e, crew)] = {
                 "e": e, "crew": crew, "has_sched": bool(L), "assigned": crew in assigned.get(e, set()),
                 "schedule": round(sum(l["amount"] for l in L), 2), "to_date": round(to_date, 2), "paid": round(paid, 2),
+                "billed": round(billed, 2), "booked": round(booked, 2),
                 "housing": round(max(housing_sched, housing_lines, housing_bills), 2), "housing_bills": round(housing_bills, 2),
                 "left": round(sum(max(0.0, l["amount"] - l["got"]) for l in L if l["state"] != "marked"), 2),
                 "extra": round(sum(b["amount"] for b in B if b["line"] is None), 2),
@@ -500,7 +563,8 @@ def build():
         P = [p for (x, _), p in pairs.items() if x == e]
         est, pend = j["est"].get(S.LAB, 0.0), (j.get("pend") or {}).get(S.LAB, 0.0)
         lod_est, lod_pend = j["est"].get("Lodging", 0.0), (j.get("pend") or {}).get("Lodging", 0.0)
-        paid = sum(p["paid"] for p in P)
+        paid = sum(p["booked"] for p in P)                 # 12/16: entered bills count here (the work is billed)
+        billed = sum(p["billed"] for p in P)
         housing = sum(p["housing"] for p in P)
         labor_paid = paid - housing
         # 12/11 (Ashley): the budget is the accepted estimates' labor; labor on a
@@ -508,22 +572,23 @@ def build():
         budget = est
         if budget > 0 and labor_paid > budget + _tol(budget):
             over = labor_paid - budget
-            why = f"Labor estimate {m(est)}" + (f" ({m(pend)} more on pending change orders, not counted until accepted)" if pend else "") + f". Paid the crews {m(paid)}"
+            why = f"Labor estimate {m(est)}" + (f" ({m(pend)} more on pending change orders, not counted until accepted)" if pend else "") + f". Paid the crews {m(paid)}" + (f" ({m(billed)} of it billed, not paid yet)" if billed > 0.5 else "")
             why += f", {m(housing)} of it housing, so {m(labor_paid)} for labor." if housing else ", none of it recorded as housing."
             if lod_est and not housing:
                 why += f" The estimate has {m(lod_est)} of lodging: if the crew housed itself, type it in the Housing column."
-            add("over_est", e, ", ".join(sorted(p["crew"] for p in P if p["paid"])) or None, over, why, "job")
+            add("over_est", e, ", ".join(sorted(p["crew"] for p in P if p["booked"])) or None, over, why, "job")
         for p in P:
             if p["has_sched"]:
-                ahead = p["paid"] - p["to_date"]
+                ahead = p["booked"] - p["to_date"]
                 if ahead > _tol(p["to_date"]):
                     add("ahead", e, p["crew"], ahead,
-                        f"Scheduled through the next pay Friday ({cyc.friday(k_now):%b %-d}): {m(p['to_date'])}. Paid: {m(p['paid'])}"
-                        + (f" (all {m(p['schedule'])} of the schedule and {m(p['paid'] - p['schedule'])} more)" if p["paid"] > p["schedule"] + 1 else "")
+                        f"Scheduled through the next pay Friday ({cyc.friday(k_now):%b %-d}): {m(p['to_date'])}. Paid: {m(p['booked'])}"
+                        + (f" ({m(p['billed'])} of it billed, not paid yet)" if p["billed"] > 0.5 else "")
+                        + (f" (all {m(p['schedule'])} of the schedule and {m(p['booked'] - p['schedule'])} more)" if p["booked"] > p["schedule"] + 1 else "")
                         + ".", p["crew"][:60])
-            elif p["paid"] > 0 or (j["state"] == "active" and p["assigned"]):
-                add("crew_no_sched", e, p["crew"], p["paid"] or None,
-                    (f"Paid {m(p['paid'])} on this job in QuickBooks" if p["paid"] else "Assigned to this running job in Project Setup")
+            elif p["booked"] > 0 or (j["state"] == "active" and p["assigned"]):
+                add("crew_no_sched", e, p["crew"], p["booked"] or None,
+                    (f"Paid {m(p['booked'])} on this job in QuickBooks" if p["booked"] else "Assigned to this running job in Project Setup")
                     + ", with no crew pay schedule.", p["crew"][:60], fp_round=-2)
 
     def is_open(i):
