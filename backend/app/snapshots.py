@@ -141,6 +141,11 @@ def _crewhub():
     hub.dataset(fresh=True)        # 12/15: the Crews page opens from this copy
 
 
+def _recap():
+    from app.recap import service as RS
+    RS.warm()                      # 12/17: the 2026 recap deck opens from its saved copy
+
+
 def warm():
     """Rebuild every page snapshot (nightly after the sync, and on demand)."""
     out = {}
@@ -154,7 +159,8 @@ def warm():
     for name, fn in (("review", review.refresh_snapshot), ("jobcost", JC.refresh_snapshot),
                      ("tracker", TR.refresh_snapshot), ("receipts", matching.match_all),
                      ("crewpay", CP.refresh_snapshot), ("progress", PR.refresh_snapshot),
-                     ("closeout", CO.refresh_snapshot), ("crewhub", lambda: _crewhub())):
+                     ("closeout", CO.refresh_snapshot), ("crewhub", lambda: _crewhub()),
+                     ("recap", lambda: _recap())):
         t = time.time()
         try:
             fn()

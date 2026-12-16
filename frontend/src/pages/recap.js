@@ -74,6 +74,38 @@ function columns(bars, { h = 210, ticks = null, fmt = money, labelAll = false, v
   return `<svg class="rc-svg" viewBox="0 0 ${W} ${h}" role="img" preserveAspectRatio="xMidYMid meet">${g}</svg>`;
 }
 
+// 13-week net cash flow (SVG): weekly net bars (green in > out, red out > in) and the running
+// total from today as a line, one axis; the lowest point of the running total is labeled.
+function netChart(fc, { h = 200 } = {}) {
+  const W = 560, top = 18, bot = 24, left = 52, right = 8, wk = fc.weeks || [];
+  if (!wk.length) return "";
+  const vals = wk.flatMap((w) => [w.net, w.cum]).concat([0]);
+  const max = Math.max(...vals), min = Math.min(...vals);
+  const nice = (x) => { const p = Math.pow(10, Math.floor(Math.log10(x || 1))); const f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
+  const step = nice((max - min) / 4 || 1), hi = Math.ceil(max / step) * step, lo = Math.floor(min / step) * step;
+  const y = (v) => top + (h - top - bot) * (1 - (v - lo) / (hi - lo || 1));
+  const axf = (v) => (Math.abs(v) >= 1e6 ? `$${+(v / 1e6).toFixed(1)}M` : Math.abs(v) >= 1e3 ? `$${Math.round(v / 1e3)}K` : `$${v}`);
+  const bw = (W - left - right) / wk.length, barW = Math.max(6, Math.min(26, bw * 0.5));
+  const cx = (i) => left + bw * i + bw / 2;
+  let g = "";
+  for (let v = lo; v <= hi + 1e-6; v += step) g += `<line x1="${left}" x2="${W - right}" y1="${y(v)}" y2="${y(v)}" class="rc-grid"/><text x="${left - 6}" y="${y(v) + 3.5}" class="rc-ax" text-anchor="end">${axf(v)}</text>`;
+  const lowI = wk.reduce((b, w, i) => (w.cum < wk[b].cum ? i : b), 0);
+  wk.forEach((w, i) => {
+    const y0 = y(Math.max(0, w.net)), y1 = y(Math.min(0, w.net));
+    g += `<g><title>${esc(`Week ending ${md(w.end)}: in ${full$(w.in)}, out ${full$(w.out)}, net ${full$(w.net)}; running total ${full$(w.cum)}`)}</title>
+      <rect x="${cx(i) - bw / 2}" y="${top}" width="${bw}" height="${h - top - bot}" fill="transparent"/>
+      <rect x="${cx(i) - barW / 2}" y="${y0}" width="${barW}" height="${Math.max(1, y1 - y0)}" rx="2" class="rc-nb${w.net < 0 ? " neg" : ""}"/>
+      <text x="${cx(i)}" y="${h - 8}" class="rc-ax" text-anchor="middle">${esc(md(w.end))}</text></g>`;
+  });
+  g += `<line x1="${left}" x2="${W - right}" y1="${y(0)}" y2="${y(0)}" class="rc-base"/>`;
+  g += `<polyline class="rc-cum" points="${wk.map((w, i) => `${cx(i)},${y(w.cum)}`).join(" ")}"/>`;
+  wk.forEach((w, i) => { g += `<circle cx="${cx(i)}" cy="${y(w.cum)}" r="${i === lowI ? 4.5 : 2.5}" class="rc-cumd${i === lowI && w.cum < 0 ? " low" : ""}"/>`; });
+  const lw = wk[lowI], last = wk.length - 1;
+  if (lw.cum < 0) g += `<text x="${cx(lowI) - 8}" y="${y(lw.cum) + 4}" class="rc-val neg" text-anchor="end">${esc(money(lw.cum))}</text>`;
+  g += `<text x="${Math.min(cx(last), W - right - 4)}" y="${y(wk[last].cum) - 8}" class="rc-val" text-anchor="end">${esc((wk[last].cum >= 0 ? "+" : "") + money(wk[last].cum))}</text>`;
+  return `<svg class="rc-svg" viewBox="0 0 ${W} ${h}" role="img" aria-label="Weekly net cash flow and running total" preserveAspectRatio="xMidYMid meet">${g}</svg>`;
+}
+
 function table(head, rows, { cls = "" } = {}) {
   return `<table class="rc-t ${cls}"><thead><tr>${head.map((h) => `<th class="${h.r ? "r" : ""}">${esc(h.t)}</th>`).join("")}</tr></thead>
     <tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td class="${head[i].r ? "r" : ""}">${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
@@ -90,6 +122,7 @@ function cell(c) {
   const f = c.f || "text", v = c.v;
   if (f === "link") return openA(c.href, c.label);
   let t;
+  if (c.chip) return `<span class="rc-new">${esc(v)}</span>${c.sub ? `<small class="rc-faint rc-csub">${esc(c.sub)}</small>` : ""}`;
   if (v == null || v === "") t = '<span class="rc-faint">n/a</span>';
   else {
     t = esc(f === "money" ? money(v) : f === "moneyd" ? sgn(v, money) : f === "pct" ? pct(v) : f === "pct1" ? pct(v, 1)
@@ -109,7 +142,14 @@ const BLOCK = {
   table: (b) => h3(b.title) + table(b.head, b.rows.map((r) => r.map(cell)), { cls: `rc-gt ${b.cls || ""}` }),
   hbars: (b) => h3(b.title) + hbars(b.rows, { max: b.max }),
   note: (b) => note(b.text),
-  facts: (b) => `<div class="rc-facts">${b.items.map((f) => `<span>${esc(f.label)} <b>${num(f.value)}</b></span>`).join("")}</div>`,
+  facts: (b) => `<div class="rc-facts">${b.items.map((f) => (f.text != null ? `<span>${esc(f.label)} <b class="rc-new">${esc(f.text)}</b></span>` : `<span>${esc(f.label)} <b>${num(f.value)}</b></span>`)).join("")}</div>`,
+  list: (b) => h3(b.title) + `<ul class="rc-list">${b.items.map((it) => `<li><a href="${esc(it.href || "#")}"><b>${esc(it.t)}</b></a><span>${esc(it.d || "")}</span></li>`).join("")}</ul>`,
+  pmwhy: (b) => `<div class="rc-pmw">${b.items.map((p) => `<div class="rc-card">
+    <div class="rc-pmh"><b>${esc(p.name)}</b><span class="${(p.ratio || 0) > 1.1 ? "rc-neg" : ""}">${pct(p.ratio)} of estimate</span></div>
+    <div class="rc-pms">${num(p.n)} finished jobs · ${num(p.over)} ran 10%+ over · ${p.d >= 0 ? "+" : ""}${money(p.d)} vs estimate</div>
+    <div class="rc-pmc">${p.cats.map((c) => `<span class="${(c.ratio || 0) > 1.1 ? "over" : ""}"><em>${esc(c.k)}</em> ${pct(c.ratio)} <small>${c.d >= 0 ? "+" : ""}${money(c.d)}</small></span>`).join("")}</div>
+    <div class="rc-pmj"><div class="rc-pml">Biggest gaps</div>${p.jobs.map((j) => `<div><span>${esc(j.label)}</span><b class="${j.d > 0 ? "rc-neg" : ""}">${j.d >= 0 ? "+" : ""}${money(j.d)}</b><small>${esc(j.cat.toLowerCase())}</small></div>`).join("")}</div>
+    ${p.caveats.length ? `<div class="rc-pmv">${p.caveats.map(esc).join(" ")}</div>` : ""}</div>`).join("")}</div>`,
   cards: (b) => h3(b.title) + cards(b.items, b.cols || 2),
   compare: (b) => `<div class="rc-cmp"><div><div class="rc-h3">Before: sheets, Drive, email</div><ul>${b.before.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
     <div class="now"><div class="rc-h3">Now: one record in the app</div><ul>${b.after.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div></div>`,
@@ -129,11 +169,12 @@ function blocks(s) {
   let html;
   if (!s.grid) html = s.blocks.map(one).join("");
   else {
-    const n = s.grid === "split3" ? 3 : 2, cols = Array.from({ length: n }, () => []);
+    const n = s.grid === "split4" ? 4 : s.grid === "split3" ? 3 : 2, cols = Array.from({ length: n }, () => []);
     s.blocks.forEach((b) => cols[Math.min(n - 1, b.col || 0)].push(one(b)));
     html = `<div class="rc-grid g-${esc(s.grid)}">${cols.map((c) => `<div>${c.join("")}</div>`).join("")}</div>`;
   }
-  return html + note(s.note) + (s.quote ? `<blockquote class="rc-quote">${esc(s.quote)}</blockquote>` : "");
+  const chips = s.chips ? `<div class="rc-chips"><b>${esc(s.chips.title)}</b>${s.chips.items.map((x) => `<span>${esc(x)}</span>`).join("")}</div>` : "";
+  return html + chips + note(s.note);
 }
 
 // ---- one renderer per slide ----
@@ -142,7 +183,7 @@ const R = {
     return `<div class="rc-hero"><div class="rc-kicker">OnPoint Installers</div><h1>${esc(TITLE.replace(/^./, (c) => c.toUpperCase()))}</h1>
       <div class="rc-heros">${esc(s.sub)}</div><div class="rc-by">${esc(s.by)}</div>
       <div class="rc-asof">Numbers as of ${esc(new Date(D.as_of).toLocaleString("en-US", { month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}, live from the app (QuickBooks syncs nightly)</div>
-      <ol class="rc-agenda"><li>Why the app matters: now we can see everything</li><li>2026 results: revenue, pipeline, cash, job costs</li><li>Which jobs, customers, PMs and crews pay best</li><li>Savings and growth opportunities</li><li>What the app found, what's working, what to fix</li><li>2027 plan, decisions and my commitments</li></ol></div>`;
+      <ol class="rc-agenda"><li>Why the app matters: now we can see everything</li><li>2026 results: revenue, pipeline, cash, job costs</li><li>Which jobs, customers, PMs and crews pay best</li><li>Savings and growth opportunities</li><li>What the app found, what's working, what to fix</li><li>2027 plan, decisions and the numbers to move</li></ol></div>`;
   },
   process(s) {
     return `<div class="rc-flow">${s.steps.map((st, i) => `
@@ -172,19 +213,21 @@ const R = {
     const rows = s.cats.map((c) => [esc(c.cat), num(c.jobs), full$(c.est), full$(c.act),
       `<div class="rc-ratio">${hbars([{ label: "", v: c.ratio || 0, text: pct(c.ratio), warn: (c.ratio || 0) > 1.1 }], { max, marker: 1, cls: "bare" })}</div>`,
       c.over_jobs ? `${c.over_jobs}` : "0"]);
-    return `<div class="rc-split w37">${tiles(s.tiles, "c1")}<div>
+    const left = s.sources ? `<div><div class="rc-h3">How these costs are recorded (2026)</div>${table([{ t: "Category" }, { t: "Spend", r: 1 }, { t: "Bills", r: 1 }, { t: "Cards", r: 1 }, { t: "Tagged", r: 1 }],
+        s.sources.map((r) => [`<b>${esc(r.cat)}</b>`, money(r.total), pct(r.bill), pct(r.card), pct(Math.min(1, r.job))]), { cls: "rc-gt rc-dense" })}
+        <div class="rc-note rc-srcn">${esc(s.sources_note)}</div></div>` : tiles(s.tiles, "c1");
+    return `<div class="rc-split ${s.sources ? "w40" : "w37"}">${left}<div>
       <div class="rc-h3">Actual vs estimate by cost category <span class="rc-key"><b class="k-mk"></b>100% = on the estimate</span></div>
       ${table([{ t: "Category" }, { t: "Jobs", r: 1 }, { t: "Estimated", r: 1 }, { t: "Actual", r: 1 }, { t: "Actual / estimate" }, { t: "Jobs 10%+ over", r: 1 }], rows, { cls: "rc-jc" })}
-      <div class="rc-sub">All categories: ${full$(s.total.act)} actual vs ${full$(s.total.est)} estimated (${pct(s.total.ratio)}), ${s.total.jobs} jobs.</div></div></div>` + note(s.note);
+      <div class="rc-sub">All categories: ${full$(s.total.act)} actual vs ${full$(s.total.est)} estimated (${pct(s.total.ratio)}), ${s.total.jobs} jobs.</div></div></div>` +
+      note(s.note);
   },
   cash(s) {
     const fc = s.forecast;
     const ag = s.aging.map((a) => ({ label: a.label, v: a.amt, text: `${money(a.amt)} · ${a.n}`, warn: ["1_30", "31_60", "61_90", "90_plus"].includes(a.k) && a.amt > 0 }));
-    const lowI = fc.weeks.findIndex((w) => w.end === fc.low_week);
-    const wk = fc.weeks.map((w, i) => ({ label: md(w.end).replace(/ /, " "), v: w.bal, low: i === lowI, show: i === 0 || i === fc.weeks.length - 1, tip: `Week ending ${md(w.end)}: ending cash ${full$(w.bal)} (in ${full$(w.in)}, out ${full$(w.out)})` }));
-    return tiles(s.tiles, "c5") + `<div class="rc-split">
+    return tiles(s.tiles, "c6") + `<div class="rc-split">
       <div><div class="rc-h3">Open A/R by age (${money(s.ar_total)})</div>${hbars(ag)}</div>
-      <div><div class="rc-h3">13-week forecast: ending cash each week <span class="rc-key">low point marked</span></div>${columns(wk, { h: 190 })}</div></div>` + note(s.note);
+      <div><div class="rc-h3">Next 13 weeks: net cash flow <span class="rc-key"><i class="k-bar"></i>in > out <i class="k-bar neg"></i>out > in <i class="k-line"></i>running total from today</span></div>${netChart(fc)}</div></div>` + note(s.note);
   },
   pms(s) {
     const mx = Math.max(...s.rows.map((r) => r.jobs));
@@ -215,7 +258,7 @@ const R = {
   },
   working(s) { return cards(s.items, 3); },
   improve(s) {
-    return `<div class="rc-cards c5">${s.items.map((it) => `<div class="rc-card"><div class="rc-cn${it.n ? " bad" : ""}">${num(it.n)}${it.amt ? `<small>${money(it.amt)}</small>` : ""}</div>
+    return `<div class="rc-cards c5">${s.items.map((it) => `<div class="rc-card${it.new ? " rc-newcard" : ""}">${it.new ? `<div class="rc-cn new">New in 2027</div>` : `<div class="rc-cn${it.n ? " bad" : ""}">${num(it.n)}${it.amt ? `<small>${money(it.amt)}</small>` : ""}</div>`}
       <div class="rc-ct">${esc(it.t)}</div><div class="rc-cd">${esc(it.d)}</div>${openA(it.href)}</div>`).join("")}</div>`;
   },
   kpis(s) {
@@ -254,6 +297,7 @@ export async function recapPage(routeFn) {
   let cur = Math.max(0, (parseInt(hp.get("s"), 10) || 1) - 1);
   let D;
 
+  let polls = 0, pollT = null;
   async function load(fresh) {
     try {
       D = await api(`/recap/2026${fresh ? "?fresh=1" : ""}`);
@@ -262,6 +306,21 @@ export async function recapPage(routeFn) {
       return;
     }
     render();
+    polls = 0;
+    if (D.cache && D.cache.refreshing) poll();
+  }
+  // 12/17: the page always opens from the saved copy; while it's being rebuilt, check back
+  // quietly and swap the new numbers in (same slide) when they're ready.
+  function poll() {
+    clearTimeout(pollT);
+    pollT = setTimeout(async () => {
+      if (!document.body.contains(root)) return;
+      let N;
+      try { N = await api("/recap/2026"); } catch { return; }
+      if (N.as_of !== D.as_of) { D = N; render(); return; }
+      if (N.cache && N.cache.refreshing && ++polls < 40) poll();
+      else { D = N; render(); }
+    }, 8000);
   }
 
   function render() {
@@ -274,8 +333,8 @@ export async function recapPage(routeFn) {
         <button type="button" class="pd-btn" id="rcNext" aria-label="Next slide">Next →</button>
         <span class="rc-count" id="rcCount"></span>
         <span class="rc-sp"></span>
-        <span class="rc-asof-s">As of ${esc(new Date(D.as_of).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}${D.cache && D.cache.cached ? " (saved copy)" : ""}</span>
-        <button type="button" class="pd-btn" id="rcFresh" title="Rebuild every number from the app's data now">Refresh data</button>
+        <span class="rc-asof-s">Numbers as of ${esc(new Date(D.as_of).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</span>
+        <button type="button" class="pd-btn" id="rcFresh" title="Rebuild every number from the app's data; the slides update by themselves when it's done"${D.cache && D.cache.refreshing ? " disabled" : ""}>${D.cache && D.cache.refreshing ? "Updating… numbers will refresh" : "Refresh data"}</button>
         <button type="button" class="pd-btn" id="rcFull" title="Present full screen (Esc to leave)">Full screen</button>
         <button type="button" class="pd-btn" id="rcPrint" title="Print or save as PDF: one slide per page">Print / PDF</button>
       </div>
@@ -297,7 +356,7 @@ export async function recapPage(routeFn) {
     root.querySelector("#rcFsNext").onclick = () => go(cur + 1);
     root.querySelector("#rcMenu").onchange = (e) => go(+e.target.value);
     root.querySelector("#rcPrint").onclick = () => window.print();
-    root.querySelector("#rcFresh").onclick = async (e) => { e.target.disabled = true; e.target.textContent = "Rebuilding…"; await load(true); };
+    root.querySelector("#rcFresh").onclick = async (e) => { e.target.disabled = true; e.target.textContent = "Updating… numbers will refresh"; await load(true); };
     root.querySelector("#rcFull").onclick = () => {
       const st = root.querySelector("#rcStage");
       if (document.fullscreenElement) document.exitFullscreen();
