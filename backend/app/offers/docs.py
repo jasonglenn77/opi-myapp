@@ -62,6 +62,22 @@ def daily_est(amount, housing, rate):
     return f"Est. ${float(amount or 0):,.0f} \u00b7 {daily_basis(amount, housing, rate)} (paid for days actually worked)"
 
 
+def line_daily(r):
+    """12/16 (#61): a daily-rate pay line's basis, "10 days × $500 = $5,000", or ''."""
+    if (r.get("pay_basis") or "") != "daily" or r.get("day_rate") is None or r.get("est_days") is None:
+        return ""
+    m = lambda v: f"${float(v):,.2f}".replace(".00", "")
+    d = float(r["est_days"])
+    n = int(d) if d.is_integer() else d
+    return f"{n} est. day{'' if d == 1 else 's'} × {m(r['day_rate'])}/day = {m(float(r['day_rate']) * d)}"
+
+
+def line_daily_note(r):
+    """'Daily rate: 10 est. days × $500/day = $5,000 (an estimate, paid for days actually worked)'"""
+    b = line_daily(r)
+    return f"Daily rate: {b} (an estimate, paid for days actually worked)" if b else ""
+
+
 def _daily_of(conn, entity_id, estimate_qbo_id):
     try:
         from app.billing.routes import _daily_rate_labor
@@ -108,7 +124,7 @@ def schedule_data(conn, entity_id, estimate_qbo_id, plan_id=None, crew_id=None):
     if s:
         rows = [dict(r) for r in conn.execute(text("""
             SELECT i.seq, i.pay_date, i.amount, i.housing, i.send_invoice_date, i.status, i.note,
-                   COALESCE(i.crew_id, ps.crew_id) AS crew_id
+                   COALESCE(i.crew_id, ps.crew_id) AS crew_id, i.pay_basis, i.day_rate, i.est_days
             FROM project_payment_installments i JOIN project_payment_schedules ps ON ps.id = i.schedule_id
             WHERE i.schedule_id = :s ORDER BY i.pay_date IS NULL, i.pay_date, i.seq, i.id"""), {"s": s["id"]}).mappings()]
         if mine:
@@ -194,8 +210,10 @@ def schedule_xlsx(sd):
     for i, r in enumerate(sd["rows"], start=hr + 1):
         amt = round(float(r["amount"] or 0), 2)
         # 12/8: a daily-rate payment is an estimate: say its basis beside the amount
-        note = " \u00b7 ".join(x for x in [("Est. " + daily_basis(amt, r.get("housing"), dr["rate"])
-                                             + " (paid for days actually worked)") if dr else "", r["note"] or ""] if x)
+        # 12/16 (#61): a daily-rate pay line says its own rate x days
+        own = line_daily_note(r)
+        note = " \u00b7 ".join(x for x in [own or (("Est. " + daily_basis(amt, r.get("housing"), dr["rate"])
+                                             + " (paid for days actually worked)") if dr else ""), r["note"] or ""] if x)
         vals = ([i - hr, _d(r["pay_date"]), r.get("labor", amt), r.get("housing", 0.0), amt, _d(r["send_invoice_date"]), note] if hz
                 else [i - hr, _d(r["pay_date"]), amt, _d(r["send_invoice_date"]), note, ""])
         for j, v in enumerate(vals, start=1):

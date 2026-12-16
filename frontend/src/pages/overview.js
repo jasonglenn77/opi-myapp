@@ -15,6 +15,7 @@ import { api, hasCapability } from "../api.js";
 import { setShell } from "../shell.js";
 import { fmtMoney } from "../utils/format.js";
 import { escapeHtml } from "../utils/html.js";
+import { wireSetupLinks } from "../utils/setup-overlay.js";
 import { mountToday } from "../utils/today.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
 import { money0 } from "../utils/ui.js";
@@ -174,7 +175,7 @@ export function mountJobCost(root) {
     const catTotal = rows.reduce((a, r) => a + (r.category_cost || 0), 0);
     return `<div class="min-w-0 rounded-lg p-2" style="grid-column:1/-1;background:#fffbeb;border:1px dashed #fcd34d">
       <div class="text-[11px] uppercase tracking-wide text-amber-800 mb-1">Pending change orders · ${fmtMoney(total)} contract${catTotal ? ` · ${fmtMoney(catTotal)} ${escapeHtml(jcat.toLowerCase())} cost` : ""} · not in the estimate yet
-        <a href="#/entity/project/${encodeURIComponent(jid)}?tab=changeorders" class="ml-2 normal-case tracking-normal font-semibold text-blue-600 hover:underline">Change Orders →</a></div>
+        <a href="#/setup?job=${encodeURIComponent(jid)}" data-setup-job="${escapeHtml(String(jid))}" class="ml-2 normal-case tracking-normal font-semibold text-blue-600 hover:underline">Open in Project Setup →</a></div>
       <table class="w-full text-xs"><tbody>${rows.map((r) => `<tr class="border-t border-black/[0.05]">
         <td class="py-1 pr-2 whitespace-nowrap"><span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${r.status === "draft" ? "bg-slate-100 text-slate-600" : "bg-amber-50 text-amber-700"}">${r.status === "draft" ? "Draft (app)" : "Sent"}</span></td>
         <td class="py-1 pr-2">${r.kind === "change_order" && r.co_number ? `CO ${r.co_number}` : "Estimate"}${r.doc_number ? ` <span class="text-black/50">#${escapeHtml(r.doc_number)}</span>` : ""}${r.title ? ` <span class="text-black/60">${escapeHtml(r.title)}</span>` : ""}</td>
@@ -270,6 +271,7 @@ export async function overviewPage(routeFn) {
   });
   const cash = hasCapability("page.cashflow");
   mountToday(document.getElementById("ovToday"));
+  wireSetupLinks(document.getElementById("main") || document.body);   // 12/17: project links open Project Setup
 
   // Results: finished jobs (Closeout's definition: closing or closed) in the last
   // 12 months, from the same rows as Margins & job cost. Jobs with nothing billed

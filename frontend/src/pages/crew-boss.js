@@ -96,7 +96,7 @@ function payJob(j, open) {
     </summary>
     <div class="cb-jd">
       ${j.lines.length ? `<div class="cb-h">Pay schedule</div><div class="cb-lines">${j.lines.map((l) => `<div class="cb-ln">
-          <span>${esc(l.pay_friday ? fdw(l.pay_friday) : l.date ? fdw(l.date) : "Date to be set")}<small>payment ${l.seq || ""}${l.housing ? ` · includes ${usd(l.housing)} housing` : ""}</small></span>
+          <span>${esc(l.pay_friday ? fdw(l.pay_friday) : l.date ? fdw(l.date) : "Date to be set")}<small>payment ${l.seq || ""}${l.rate ? ` · daily rate ${usd(l.rate)}/day × ${(Math.round(Number(l.days || 0) * 100) / 100).toLocaleString("en-US")} est. days, paid for days worked` : ""}${l.housing ? ` · includes ${usd(l.housing)} housing` : ""}</small></span>
           <b class="amt">${usd(l.amount)}</b>${chip(l.state, l.tone)}${l.left && l.paid ? `<small class="cb-left">${usd(l.left)} left</small>` : ""}</div>`).join("")}</div>`
         : `<p class="crx-sub">No pay schedule for your company on this job yet. Ask the OPI office.</p>`}
       <div class="cb-h">Payments received <span class="crx-sub">(QuickBooks)</span></div>

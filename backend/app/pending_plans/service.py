@@ -134,7 +134,11 @@ def schedule_rows(p):
         # 12/11: a row can name its own crew (several crews on one change order)
         out.append({"seq": k, "pay_date": pd, "amount": amt, "housing": hz, "labor": round(amt - hz, 2),
                     "send_invoice_date": sid, "status": "pending", "note": r.get("note") or "",
-                    "crew_id": r.get("crew_id") or p.get("crew_id"), "schedule_item_id": r.get("schedule_item_id")})
+                    "crew_id": r.get("crew_id") or p.get("crew_id"), "schedule_item_id": r.get("schedule_item_id"),
+                    # 12/16 (#61): a daily-rate row keeps its rate and days
+                    "pay_basis": "daily" if r.get("pay_basis") == "daily" else None,
+                    "day_rate": r.get("day_rate") if r.get("pay_basis") == "daily" else None,
+                    "est_days": r.get("est_days") if r.get("pay_basis") == "daily" else None})
     return out
 
 
@@ -283,6 +287,8 @@ def save(conn, eid, *, estimate_qbo_id=None, co_id=None, fields=None, user_id=No
                 row["schedule_item_id"] = int(r["schedule_item_id"])
             if r.get("housing"):
                 row["housing"] = round(float(r["housing"]), 2)
+            if r.get("pay_basis") == "daily" and r.get("day_rate") is not None and r.get("est_days") is not None:
+                row.update(pay_basis="daily", day_rate=round(float(r["day_rate"]), 2), est_days=float(r["est_days"]))
             clean.append(row)
         sets.append("rows_json = :rj")
         params["rj"] = json.dumps(clean)
@@ -422,11 +428,13 @@ def promote(eid, p, it, actor_user_id=None):
                     hz = round(float(r.get("housing") or 0), 2)
                     conn.execute(text("""INSERT INTO project_payment_installments
                                            (schedule_id, crew_id, schedule_item_id, seq, pay_date, amount, housing, housing_edited,
-                                            send_invoice_date, status, note, edited, amount_edited)
-                                         VALUES (:sid,:c,:si,:seq,:pd,:amt,:h,:he,:inv,'pending',:nt,:ed,:ed)"""),
+                                            send_invoice_date, status, note, edited, amount_edited, pay_basis, day_rate, est_days)
+                                         VALUES (:sid,:c,:si,:seq,:pd,:amt,:h,:he,:inv,'pending',:nt,:ed,:ed,:pb,:dr,:dd)"""),
                                  {"sid": sch, "c": own, "si": r.get("schedule_item_id"), "seq": r["seq"], "pd": r["pay_date"],
                                   "amt": r["amount"], "h": hz or None, "he": 1 if hz else 0,
-                                  "inv": r["send_invoice_date"], "nt": r["note"] or None, "ed": 1 if multi or hz else 0})
+                                  "inv": r["send_invoice_date"], "nt": r["note"] or None,
+                                  "ed": 1 if multi or hz or r.get("pay_basis") else 0,
+                                  "pb": r.get("pay_basis"), "dr": r.get("day_rate"), "dd": r.get("est_days")})
                 if any(float(r.get("housing") or 0) for r in rows):
                     from app.crewlines.service import sync_housing
                     sync_housing(conn, sch)

@@ -11,6 +11,7 @@ import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { fmtMoney } from "../utils/format.js";
 import { escapeHtml } from "../utils/html.js";
+import { setupLink, wireSetupLinks } from "../utils/setup-overlay.js";
 
 const PREF_KEY = "opi_money_prefs";
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY) || "{}"); } catch (_) { return {}; } };
@@ -62,7 +63,8 @@ export async function moneyPage(routeFn) {
     return true;
   }
   const sum = (rows) => rows.reduce((a, r) => a + (r.amount || 0), 0);
-  const projLink = (id) => `<a href="#/entity/project/${encodeURIComponent(id)}" class="font-semibold hover:underline">${escapeHtml(proj(id).name)}</a>`;
+  // 12/17: a project opens its Project Setup (side overlay), not the old workspace
+  const projLink = (id) => setupLink(id, proj(id).name);
   const what = (r) => r.kind === "crew" ? `Crew · ${escapeHtml(r.crew || r.vendor || "unassigned")}` : `${escapeHtml(r.category || "Expense")}${r.vendor ? ` · ${escapeHtml(r.vendor)}` : ""}`;
 
   function kpis(planned, actual) {
@@ -216,6 +218,7 @@ export async function moneyPage(routeFn) {
     </div>`;
   }
 
+  wireSetupLinks(root);
   root.addEventListener("click", (ev) => {
     const tr = ev.target.closest("tr[data-toggle]");
     if (tr && !ev.target.closest("a")) {

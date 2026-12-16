@@ -98,6 +98,14 @@ select.cps-in{border-color:rgba(0,0,0,.12);background:#fff;width:auto;max-width:
 .cps-unlock:hover{background:#f1f5f9}
 .cps-t tr.unlocked td{background:#fff7ed}
 .cps-in.dp{width:9.6em}
+.cps-lab{display:flex;flex-direction:column;align-items:flex-end;gap:1px}
+.cps-lab1{display:flex;flex-wrap:nowrap;align-items:center;justify-content:flex-end;gap:6px}
+.cps-lb button{padding:1px 7px;font-size:10.5px}
+.cps-t tr:not(:hover) .cps-lb:not(.on):not(:focus-within){opacity:.4}
+.cps-dr{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;color:rgba(0,0,0,.55);white-space:nowrap}
+.cps-in.cps-rate{width:5.6em}.cps-in.cps-days{width:3.8em}
+.cps-lab .cps-sub{text-align:right;white-space:nowrap}
+.cps-form input[readonly]{background:#f8fafc;color:rgba(0,0,0,.6)}
 .cps-split{display:flex;flex-direction:column;gap:6px;background:#f8fafc;border:1px dashed rgba(0,0,0,.18);border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:12.5px}
 .cps-del{border:0;background:none;color:rgba(0,0,0,.35);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}
 .cps-del:hover{background:#ffe4e6;color:#be123c}
@@ -155,7 +163,7 @@ function lineStatus(l, c) {
 
 export async function mountCrewPayStep(host, entityId, opts = {}) {
   injectCss();
-  const ui = { folds: {}, form: null, armed: null, msg: {}, unlocked: {}, allCrews: {}, split: {} };
+  const ui = { folds: {}, form: null, armed: null, msg: {}, unlocked: {}, allCrews: {}, split: {}, dailyDraft: {} };
   const ctl = { data: null, summary: null, reload, host, jump };
   let busy = false;
 
@@ -318,9 +326,18 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const dt = (f, v) => `<input type="date" class="cps-in dp" data-cps-f="${f}" data-dp data-k="${k}" data-l="${id}" value="${isoOf(v)}" ${dis} aria-label="${f === "pay_date" ? "Pay date" : "Crew invoice date"}">`;
     const amt = (f, v) => `<input class="cps-in n money" data-cps-f="${f}" data-num data-k="${k}" data-l="${id}" value="${v ? num2(v) : ""}" placeholder="${f === "housing" ? "–" : "0"}" ${dis} aria-label="${f === "labor" ? "Labor" : "Housing"}">`;
     const canDel = !ro && !lk && !(Number(l.paid) > 0.5);
+    // 12/16 (#61): a payment can be a daily rate: rate x estimated days = its labor (the app works it out)
+    const draft = ui.dailyDraft[String(l.id)];
+    const isDaily = l.pay_basis === "daily" || !!draft;
+    const seg = `<span class="cps-seg cps-lb ${isDaily ? "on" : ""}" role="group" aria-label="How this payment is paid">${[["lump", "Lump", "A set amount"], ["daily", "Daily", "A day rate × the estimated days: the crew is paid for the days actually worked"]].map(([v, t, ti]) =>
+      `<button type="button" data-cps-lb="${v}" data-k="${k}" data-l="${id}" aria-selected="${(v === "daily") === isDaily}" title="${ti}" ${dis}>${t}</button>`).join("")}</span>`;
+    const dnum = (f, v, ph, cls, lbl) => `<input class="cps-in n ${cls}" data-cps-f="${f}" data-num data-k="${k}" data-l="${id}" value="${v != null && v !== "" ? num2(v) : ""}" placeholder="${ph}" ${dis} aria-label="${lbl}">`;
+    const labCell = !isDaily ? `<div class="cps-lab"><div class="cps-lab1">${seg}${amt("labor", l.labor)}</div></div>`
+      : `<div class="cps-lab"><div class="cps-lab1">${seg}<span class="cps-dr">$${dnum("day_rate", l.pay_basis === "daily" ? l.day_rate : draft?.rate, "rate", "cps-rate", "Day rate")}/day ×${dnum("est_days", l.pay_basis === "daily" ? l.est_days : draft?.days, "days", "cps-days", "Estimated days")}days</span></div>
+        <span class="cps-sub">${l.pay_basis === "daily" ? `= ${money(l.labor)} est., paid for days worked` : "type the day rate and the estimated days"}</span></div>`;
     return `<tr class="${lk ? "lock" : unl ? "unlocked" : ""}" title="${esc(why)}" data-cps-row="${k}:${id}">
       <td>${crewSel}</td><td>${rangeSel}</td><td>${dt("send_invoice_date", l.send_invoice_date)}</td><td>${dt("pay_date", l.pay_date)}</td>
-      <td class="n">${amt("labor", l.labor)}</td><td class="n">${amt("housing", l.housing)}</td>
+      <td class="n">${labCell}</td><td class="n">${amt("housing", l.housing)}</td>
       <td class="n" style="font-weight:800">${money(l.amount)}</td>
       <td style="min-width:130px"><input class="cps-in" data-cps-f="note" data-k="${k}" data-l="${id}" value="${esc(l.note || "")}" placeholder="—" ${ro ? "disabled" : ""} aria-label="Note"></td>
       <td style="white-space:nowrap">${lineStatus(l, c)}${wasLocked && !ro ? ` <button type="button" class="cps-unlock" data-cps-unlock="${id}" title="${esc(unl ? "Lock it again" : why)}">${unl ? "🔓 Lock" : "🔒 Unlock"}</button>` : lk ? ` <span class="cps-sub" title="${esc(why)}">🔒</span>` : ""}</td>
@@ -332,7 +349,7 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const formOpen = ui.form && ui.form.k === e.key && String(ui.form.crew) === String(cid);
     const pend = e.status === "pending";
     const daily = o.pay_basis === "daily" && o.day_rate && ["sent", "crew_accepted", "accepted"].includes(st) ? ` · offered at a daily rate: ${money(o.day_rate)} × ${num2(o.est_days)} days (est. ${money(Number(o.day_rate) * Number(o.est_days))}), paid for days worked` : "";
-    const amt = c.lines ? `${money(c.labor)} labor${c.housing > 0.5 ? ` + ${money(c.housing)} housing` : ""} · ${c.lines} payment${c.lines === 1 ? "" : "s"}` : "no pay lines yet";
+    const amt = c.lines ? `${c.day_rate ? `${money(c.day_rate)}/day × ${num2(c.est_days)} est. days · ` : ""}${money(c.labor)} labor${c.housing > 0.5 ? ` + ${money(c.housing)} housing` : ""} · ${c.lines} payment${c.lines === 1 ? "" : "s"}` : "no pay lines yet";
     let btns = "";
     if (!closed() && e.status !== "rejected") {
       const send = (label, pri) => `<button type="button" class="cps-btn ${pri ? "pri" : ""}" data-cps-o="send" data-k="${k}" data-c="${cid}" ${c.lines ? "" : `disabled title="Add this crew's pay lines first: the offer is sent with them"`}>${label}</button>`;
@@ -370,11 +387,13 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const rate = f.rate ?? d.day_rate ?? (e.daily && e.daily.rate) ?? "";
     const days = f.days ?? d.est_days ?? (e.daily && e.daily.days) ?? "";
     const est = isDaily && Number(rate) && Number(days) ? Number(rate) * Number(days) : null;
+    const fromLines = isDaily && !!d.daily_from_lines;   // 12/16 (#61): the daily-rate pay lines name them
+    const ro = fromLines ? `readonly title="From this crew's daily-rate pay lines: change them on the lines"` : "";
     return `<div class="cps-form" data-cps-form="send">
       <label>How it's paid<span class="cps-seg"><button type="button" data-cps-basis="lump" aria-selected="${!isDaily}">Lump sum · ${money(c.labor)}</button><button type="button" data-cps-basis="daily" aria-selected="${isDaily}">Daily rate</button></span></label>
-      ${isDaily ? `<label>Day rate<input data-ff="rate" inputmode="decimal" value="${esc(num2(rate))}" style="width:7em"></label>
-        <label>Est. days<input data-ff="days" inputmode="decimal" value="${esc(num2(days))}" style="width:5em"></label>
-        <span class="cps-hint" style="align-self:center">${est ? `Est. ${money(est)}, paid for the days actually worked` : "paid for the days actually worked"}</span>` : ""}
+      ${isDaily ? `<label>Day rate<input data-ff="rate" inputmode="decimal" value="${esc(num2(rate))}" style="width:7em" ${ro}></label>
+        <label>Est. days<input data-ff="days" inputmode="decimal" value="${esc(num2(days))}" style="width:5em" ${ro}></label>
+        <span class="cps-hint" style="align-self:center">${est ? `Est. ${money(est)}, paid for the days actually worked` : "paid for the days actually worked"}${fromLines ? " · from the pay lines" : ""}</span>` : ""}
       <button type="button" class="cps-btn pri" data-cps-o="write" data-k="${k}" data-c="${cid}">Write the offer…</button>
       <button type="button" class="cps-link" data-cps-o="cancel">Cancel</button>
       ${e.status === "pending" ? `<span class="cps-hint" style="width:100%">The customer hasn't approved this change order: the offer says the work depends on it, and the crew goes on the job when it's approved.</span>` : ""}</div>`;
@@ -562,12 +581,27 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       else if (f === "crew_id" || f === "schedule_item_id") v = v ? Number(v) : null;
       else v = String(v).trim();
     } catch (err) { say(`e:${k}`, err.message, true); render(); return; }
-    const cur = f === "labor" || f === "housing" ? r2(l[f]) : f === "note" ? (l.note || "") : (l[f] ?? null);
-    if (String(cur ?? "") === String(v ?? "")) { if (inp.dataset.date !== undefined) inp.value = mdy(v); return; }
-    if (f === "labor" && v == null) { say(`e:${k}`, "Labor needs an amount (0 is fine).", true); render(); return; }
+    let body = { [f]: v };
+    if (f === "day_rate" || f === "est_days") {
+      // 12/16 (#61): a daily-rate payment. Switching a lump one over waits for its day rate.
+      if (l.pay_basis !== "daily") {
+        const dr = ui.dailyDraft[String(lid)] = { ...(ui.dailyDraft[String(lid)] || {}), [f === "day_rate" ? "rate" : "days"]: v };
+        if (!(Number(dr.rate) > 0)) { say(`e:${k}`, "Type the day rate: the payment becomes rate × days.", true); render(); return; }
+        body = { pay_basis: "daily", day_rate: dr.rate };
+        if (dr.days != null) body.est_days = dr.days;
+      } else {
+        if (String(r2(l[f])) === String(v ?? "")) return;
+        if (v == null) { say(`e:${k}`, f === "day_rate" ? "The day rate needs an amount." : "Type the estimated days (0 is fine).", true); render(); return; }
+      }
+    } else {
+      const cur = f === "labor" || f === "housing" ? r2(l[f]) : f === "note" ? (l.note || "") : (l[f] ?? null);
+      if (String(cur ?? "") === String(v ?? "")) { if (inp.dataset.date !== undefined) inp.value = mdy(v); return; }
+      if (f === "labor" && v == null) { say(`e:${k}`, "Labor needs an amount (0 is fine).", true); render(); return; }
+    }
     busy = true;
     try {
-      await call(`${base(k)}/lines/${enc(lid)}`, "PATCH", ui.unlocked[String(lid)] ? { [f]: v, unlock: true } : { [f]: v });
+      await call(`${base(k)}/lines/${enc(lid)}`, "PATCH", ui.unlocked[String(lid)] ? { ...body, unlock: true } : body);
+      delete ui.dailyDraft[String(lid)];
       delete ui.msg[`e:${k}`];
       await reload("crew");
     } catch (err) { say(`e:${k}`, `Couldn't save: ${err?.message || "error"}`, true); render(); }
@@ -643,6 +677,35 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       catch (err) { say(`e:${k}`, `Couldn't remove it: ${err?.message || "error"}`, true); render(); }
       return;
     }
+    const lb = t.closest("[data-cps-lb]");
+    if (lb && !lb.disabled) {
+      const k = lb.dataset.k, lid = String(lb.dataset.l), e = estByKey(k), l = e && (e.lines || []).find((x) => String(x.id) === lid);
+      if (!l) return;
+      const want = lb.dataset.cpsLb, isDaily = l.pay_basis === "daily";
+      if (want === "daily" && !isDaily) {
+        const rate = e.daily && Number(e.daily.rate);   // the estimate's own daily rate, when it's a daily-rate one
+        if (!(rate > 0)) {
+          ui.dailyDraft[lid] = ui.dailyDraft[lid] || {};
+          say(`e:${k}`, "Type the day rate and the estimated days: the payment becomes rate × days.");
+          render();
+          const r = host.querySelector(`input[data-cps-f="day_rate"][data-l="${CSS.escape(lid)}"]`); if (r) r.focus();
+          return;
+        }
+        busy = true;
+        try { await call(`${base(k)}/lines/${enc(lid)}`, "PATCH", { pay_basis: "daily", day_rate: rate, ...(ui.unlocked[lid] ? { unlock: true } : {}) }); delete ui.msg[`e:${k}`]; await reload("crew"); }
+        catch (err) { say(`e:${k}`, `Couldn't change it: ${err?.message || "error"}`, true); render(); }
+        finally { busy = false; }
+        return;
+      }
+      if (want === "lump") {
+        if (!isDaily) { if (ui.dailyDraft[lid]) { delete ui.dailyDraft[lid]; delete ui.msg[`e:${k}`]; render(); } return; }
+        busy = true;
+        try { await call(`${base(k)}/lines/${enc(lid)}`, "PATCH", { pay_basis: "lump", ...(ui.unlocked[lid] ? { unlock: true } : {}) }); delete ui.msg[`e:${k}`]; await reload("crew"); }
+        catch (err) { say(`e:${k}`, `Couldn't change it: ${err?.message || "error"}`, true); render(); }
+        finally { busy = false; }
+      }
+      return;
+    }
     const basis = t.closest("[data-cps-basis]");
     if (basis && ui.form) { readForm(); ui.form.basis = basis.dataset.cpsBasis; render(); return; }
     const o = t.closest("[data-cps-o]");
@@ -664,8 +727,10 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
       b.disabled = true;
       try {
         const draft = await api(`${base(k)}/crew/${enc(cid)}/offer-draft`);
-        ui.form = { kind: "send", k, crew: cid, draft, basis: (c.offer && c.offer.pay_basis) || draft.pay_basis || (e.daily ? "daily" : "lump"),
-          rate: c.offer && c.offer.day_rate != null ? c.offer.day_rate : undefined, days: c.offer && c.offer.est_days != null ? c.offer.est_days : undefined };
+        // 12/16 (#61): daily-rate pay lines decide it (their rate and days)
+        const fl = !!draft.daily_from_lines;
+        ui.form = { kind: "send", k, crew: cid, draft, basis: fl ? "daily" : ((c.offer && c.offer.pay_basis) || draft.pay_basis || (e.daily ? "daily" : "lump")),
+          rate: !fl && c.offer && c.offer.day_rate != null ? c.offer.day_rate : undefined, days: !fl && c.offer && c.offer.est_days != null ? c.offer.est_days : undefined };
         delete ui.msg[mk];
       } catch (err) { say(mk, `Couldn't start the offer: ${err?.message || "error"}`, true); }
       render(); return;
