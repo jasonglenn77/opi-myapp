@@ -41,7 +41,7 @@ from app.auth import require_capability
 from app.db import engine
 
 router = APIRouter(prefix="/api/change-orders", tags=["change-orders-register"])
-CAP = "page.customers"
+CAP = "page.change_orders"
 CACHE_SECONDS = 90
 OFFER_RECENT_DAYS = 45
 _cache = {}

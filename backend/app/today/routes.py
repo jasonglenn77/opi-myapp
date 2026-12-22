@@ -77,9 +77,9 @@ def _pastdue():
 TILES = {
     "cash": ("page.cashflow", _cash),
     "setup": ("page.assignment", _setup),
-    "dates": ("page.cashflow", _dates),
-    "closeout": ("page.assignment", _closeout),
-    "issues": ("page.customers", _issues),
+    "dates": ("page.pay_dates", _dates),
+    "closeout": ("page.closeout", _closeout),
+    "issues": ("page.issues", _issues),
     "pastdue": ("page.financials", _pastdue),
 }
 

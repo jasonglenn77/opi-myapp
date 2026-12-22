@@ -14,6 +14,6 @@ router = APIRouter(prefix="/api/cash-plan", tags=["cash-plan"])
 
 @router.get("")
 def cash_plan(weeks: int = 13, biweekly: int = 1, anchor: Optional[str] = None, min_prob: int = 40,
-              user=Depends(require_capability("page.cashflow"))):
+              user=Depends(require_capability("page.cash_plan"))):
     weeks = max(4, min(int(weeks), 26))
     return PLAN.build(weeks=weeks, biweekly=bool(biweekly), anchor=anchor or None, min_prob=max(20, min(int(min_prob), 80)))

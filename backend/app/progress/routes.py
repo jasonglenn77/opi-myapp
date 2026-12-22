@@ -18,14 +18,14 @@ from sqlalchemy import text
 from app.audit import record_audit
 from app.auth import get_current_user
 from app.db import engine
-from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_CASHFLOW, PAGE_CUSTOMERS
+from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_COST_TAGS, PAGE_RUNNING
 from . import service as S
 
 router = APIRouter(prefix="/api/progress", tags=["progress"])
 
 
 def _require(user):
-    if not any(has_capability(user, c) for c in (PAGE_CASHFLOW, PAGE_CUSTOMERS)):
+    if not any(has_capability(user, c) for c in (PAGE_COST_TAGS, PAGE_RUNNING)):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 

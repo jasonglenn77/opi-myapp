@@ -20,7 +20,7 @@ import hashlib
 from . import mailer
 from .auth import create_access_token, get_current_user, require_admin, require_any_capability, require_capability, renewed_token, RENEW_HEADER
 from .permissions import (
-    valid_roles, filter_visible, permission_snapshot, ALL_CAPABILITIES,
+    valid_roles, filter_visible, permission_snapshot, ALL_CAPABILITIES, ADMIN_ONLY, catalog as permission_catalog,
     get_role_defaults, bump_roles_cache, BUILTIN_ROLE_META, ADMIN_ROLE,
 )
 
@@ -763,6 +763,8 @@ def set_user_permissions(user_id: int, req: PermissionsUpdateRequest, _admin=Dep
         effect = (item.effect or "").strip().lower()
         if cap not in valid_caps:
             raise HTTPException(status_code=400, detail=f"Unknown capability: {cap}")
+        if cap in ADMIN_ONLY:
+            continue        # only an administrator's login opens it; giving it out did nothing
         if effect not in ("allow", "deny"):
             raise HTTPException(status_code=400, detail="effect must be 'allow' or 'deny'")
         cleaned.append({"cap": cap, "effect": effect})
@@ -787,7 +789,7 @@ def set_user_permissions(user_id: int, req: PermissionsUpdateRequest, _admin=Dep
                 VALUES (:uid, :cap, :effect)
             """), {"uid": user_id, "cap": c["cap"], "effect": c["effect"]})
 
-    record_audit(_admin, "perms.update", "user", user_id, exists["email"], {"overrides": len(cleaned)})
+    record_audit(_admin, "perms.update", "user", user_id, exists["email"], {"overrides": len(cleaned), "set": {c["cap"]: c["effect"] for c in cleaned}})
     return {"ok": True}
 
 
@@ -825,7 +827,7 @@ def list_roles(_admin=Depends(require_admin)):
         "user_count": count_map.get(r["name"], 0),
         "capabilities": sorted(defaults.get(r["name"], set())),
     } for r in roles]
-    return {"roles": out, "all_capabilities": ALL_CAPABILITIES}
+    return {"roles": out, "all_capabilities": ALL_CAPABILITIES, "catalog": permission_catalog()}
 
 
 @app.post("/api/roles")
@@ -851,7 +853,7 @@ def create_role(req: RoleCreateRequest, _admin=Depends(require_admin)):
         raise
     except Exception:
         raise HTTPException(status_code=400, detail="Could not create role.")
-    record_audit(_admin, "role.create", "role", rid, name, {"capabilities": len(caps)})
+    record_audit(_admin, "role.create", "role", rid, name, {"capabilities": sorted(caps)})
     bump_roles_cache()
     return {"ok": True}
 

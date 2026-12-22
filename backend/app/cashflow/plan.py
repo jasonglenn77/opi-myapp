@@ -76,15 +76,10 @@ def build(weeks=13, biweekly=True, anchor=None, min_prob=40):
     if si:
         line("to_bill", "in", "Invoices to send (won, scheduled)", si["weekly_totals"], note="Project billing schedules, paid on their expected date.")
 
-    # Crew pay vs expenses from the forecast's by-type view of the schedules.
-    so = sec.get(("outflow", "scheduled"))
-    crew, exp = z(), z()
-    if so:
-        for r in so.get("alt_rows") or []:
-            tgt = crew if "crew" in (r.get("label") or "").lower() else exp
-            for i, v in enumerate(r.get("weekly") or []):
-                if i < n:
-                    tgt[i] += float(v or 0)
+    # Crew pay (what's past due and still owed is in week 1) and expenses
+    # (past-due plans aren't expected: docs/cashflow-rules.md)
+    wk = lambda k: [float(v or 0) for v in ((sec.get(("outflow", k)) or {}).get("weekly_totals") or z())][:n]
+    crew, exp = wk("crew"), wk("expenses")
     anchor_d = date.fromisoformat(anchor) if anchor else None
     if biweekly:
         # Every other Friday from the anchor payday: a week's crew pay moves to the

@@ -21,15 +21,15 @@ const TILES = [
       const urgent = d.urgent;
       return { value: d.n, caption: urgent ? `${urgent} urgent (not in QuickBooks, starting soon…)` : "Nothing urgent", bad: urgent > 0, at: d.as_of };
     } },
-  { key: "dates", cap: "page.cashflow", href: "#/pay-dates", label: "Invoices overdue to send", load: async () => {
+  { key: "dates", cap: "page.pay_dates", href: "#/pay-dates", label: "Invoices overdue to send", load: async () => {
       const s = await api("/today/dates");
       return { value: money0(s.overdue_send), caption: `${s.overdue_send_n} invoices · ${s.late_paid_n} payments late (${money0(s.late_paid)})`, bad: s.overdue_send_n > 0, at: s.as_of };
     } },
-  { key: "closeout", cap: "page.assignment", href: "#/closeout", label: "Finished, not closed", load: async () => {
+  { key: "closeout", cap: "page.closeout", href: "#/closeout", label: "Finished, not closed", load: async () => {
       const d = await api("/today/closeout");
       return { value: d.n, caption: `${d.recent} ended since Oct 1 · ${money0(d.unbilled)} still to bill`, bad: d.unbilled > 0, at: d.as_of };
     } },
-  { key: "issues", cap: "page.customers", href: "#/issues", label: "Open problems", load: async () => {
+  { key: "issues", cap: "page.issues", href: "#/issues", label: "Open problems", load: async () => {
       const d = await api("/today/issues");
       const top = d.top;
       return { value: d.bad, caption: top ? `Most in ${top.label.toLowerCase()} (${top.bad})` : "", bad: d.bad > 0, at: d.as_of };

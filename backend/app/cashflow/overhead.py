@@ -72,11 +72,58 @@ def _record_history(conn, oid, action, actor, item_name, old, new):
            "oad": old.get("anchor_date"), "nad": new.get("anchor_date")})
 
 
+def _friday(d: date) -> date:
+    return d + timedelta(days=(4 - d.weekday()) % 7)
+
+
+def week_amounts() -> dict:
+    """{overhead_id: {week ending Friday: {amount, by, at}}}: amounts typed in the
+    grid for one week (12/22)."""
+    out = {}
+    try:
+        with engine.connect() as conn:
+            for r in conn.execute(text("SELECT overhead_id, week_end, amount, by_email, at FROM cashflow_overhead_weeks")).mappings():
+                out.setdefault(int(r["overhead_id"]), {})[r["week_end"]] = {
+                    "amount": float(r["amount"]), "by": r["by_email"], "at": r["at"].isoformat() if r["at"] else None}
+    except Exception:  # noqa: BLE001  (before migration 0171)
+        pass
+    return out
+
+
+def set_weeks(items: list, actor: str | None = None) -> int:
+    """Save (amount) or undo (amount None) one-week amounts. items: [{id, week_end,
+    amount, was}]; was = what the grid showed, kept in the history."""
+    ensure_table()
+    n = 0
+    with engine.begin() as conn:
+        for it in items:
+            oid, we = int(it["id"]), _friday(it["week_end"])
+            name = conn.execute(text("SELECT name FROM cashflow_overhead WHERE id = :i AND deleted_at IS NULL"), {"i": oid}).scalar()
+            if not name:
+                raise ValueError("That overhead line no longer exists")
+            old = conn.execute(text("SELECT amount FROM cashflow_overhead_weeks WHERE overhead_id = :i AND week_end = :w"),
+                               {"i": oid, "w": we}).scalar()
+            if it.get("amount") is None:
+                if old is None:
+                    continue
+                conn.execute(text("DELETE FROM cashflow_overhead_weeks WHERE overhead_id = :i AND week_end = :w"), {"i": oid, "w": we})
+            else:
+                conn.execute(text("""INSERT INTO cashflow_overhead_weeks (overhead_id, week_end, amount, by_email)
+                                     VALUES (:i, :w, :a, :b) ON DUPLICATE KEY UPDATE amount = VALUES(amount), by_email = VALUES(by_email)"""),
+                             {"i": oid, "w": we, "a": round(float(it["amount"]), 2), "b": actor})
+            conn.execute(text("""INSERT INTO cashflow_overhead_history (overhead_id, action, actor, item_name, old_amount, new_amount, week_end)
+                                 VALUES (:i, :act, :b, :n, :o, :a, :w)"""),
+                         {"i": oid, "act": "week undone" if it.get("amount") is None else "week", "b": actor, "n": name,
+                          "o": old if old is not None else it.get("was"), "a": it.get("amount"), "w": we})
+            n += 1
+    return n
+
+
 def list_history(oid: int):
     ensure_table()
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT action, actor, item_name, old_amount, new_amount,
+            SELECT action, actor, item_name, old_amount, new_amount, week_end,
                    old_cadence, new_cadence, old_anchor_date, new_anchor_date, created_at
             FROM cashflow_overhead_history WHERE overhead_id = :oid
             ORDER BY id DESC
@@ -344,6 +391,7 @@ def expand(week_ends):
     weekly = [0.0] * weeks
     detail = []
     cat_wk = {}  # category (top-level) -> weekly[]
+    typed = week_amounts()
     for r in list_overhead(active_only=True):
         amt = float(r["amount"] or 0)
         wk = [0.0] * weeks
@@ -351,11 +399,22 @@ def expand(week_ends):
             i = week_index(d)
             if i is not None:
                 wk[i] += amt
-                weekly[i] += amt
+        edits = {}          # week index -> the amount typed for that week, and what it replaces
+        for we, t in (typed.get(int(r["id"])) or {}).items():
+            i = week_index(we)
+            if i is not None:
+                edits[i] = {**t, "was": round(wk[i], 2), "week_end": we.isoformat()}
+                wk[i] = t["amount"]
+        for i in range(weeks):
+            weekly[i] += wk[i]
         # item label shows just the sub-account (its category groups it)
         sub = r["name"].split(":", 1)[1].strip() if r["name"] and ":" in r["name"] else r["name"]
         detail.append({"id": r["id"], "label": sub, "category": r["category"],
-                       "cadence": r["cadence"], "amount": round(amt, 2),
+                       "cadence": r["cadence"], "amount": round(amt, 2), "edits": edits,
+                       # the regular amount was changed from the QuickBooks figure
+                       "changed": bool(r["edited"]) and r["seed_amount"] is not None and r["source"] == "qbo_runrate"
+                       and (abs(float(r["seed_amount"]) - amt) > 0.5 or r["seed_cadence"] != r["cadence"]),
+                       "seed": {"amount": float(r["seed_amount"]), "cadence": r["seed_cadence"]} if r["seed_amount"] is not None else None,
                        "weekly": [round(x, 2) for x in wk], "total": round(sum(wk), 2)})
         ca = cat_wk.setdefault(r["category"] or "Other", [0.0] * weeks)
         for i in range(weeks):

@@ -56,64 +56,61 @@ import { initSandbox } from "./utils/sandbox.js";
 // route is intentionally retired. The mountable function is still exported from
 // base-quoting-metrics.js and is consumed by estimate.js.
 
-// Which capability each route requires (mirrors backend page.* capabilities).
+// The permission each page needs: one per page in the menu (backend/app/permissions.py
+// CATALOG, 12/22). The API behind each page checks the same one.
+const ADMIN = "admin only";
 const ROUTE_CAPS = {
-  "#/projects":   "page.dashboard",
-  "#/financials": "page.financials",
-  "#/cashflow":   "page.cashflow",
-  "#/revenue":    "page.cashflow",
-  "#/crew-payments": "page.cashflow",
-  "#/crew-payments/checks": "page.cashflow",
-  "#/customers":  "page.customers",   // retired 12/9: redirects to #/contacts (kept for landing order)
-  "#/pipeline":   "page.estimate",
-  "#/estimate":   "page.estimate",
-  "#/estimating": "page.estimate",
-  "#/schedule":   "page.schedule",
-  "#/schedule2":  "page.schedule",
-  "#/assignment": "page.assignment",
-  "#/setup":      "page.assignment",
-  "#/closeout":   "page.assignment",
-  "#/issues":     "page.customers",
-  "#/change-orders": "page.customers",
-  "#/pay-dates":  "page.cashflow",
-  "#/invoices":   "page.cashflow",   // Invoices hub (12/14): ?v=att|ar|plan|cust&f=<filter>
-  "#/cashflow-plan": "page.cashflow",
-  "#/customer-portal": "page.customers",
-  "#/margins":    "page.financials",
-  "#/crew-ops":   "page.assignment",
-  "#/tracker":    "page.customers",
-  "#/review":     "page.customers",
-  "#/pm":         "page.pm_portal",
-  "#/teams":      "page.teams",
-  "#/users":      "page.users",
-  "#/quickbooks": "page.quickbooks",
-  "#/settings":   "page.settings",
+  // Sales, Marketing
+  "#/pipeline": "page.estimate", "#/estimate": "page.estimate", "#/estimating": "page.estimate",
+  "#/contacts": "page.contacts", "#/customers": "page.contacts", "#/customer-portal": "page.customer_portal",
+  "#/marketing": "page.marketing",
+  // Start projects
+  "#/setup": "page.assignment", "#/assignment": "page.assignment",
+  "#/schedule": "page.schedule", "#/schedule2": "page.schedule",
+  // Run projects
+  "#/running": "page.running", "#/projects": "page.dashboard", "#/pm": "page.pm_portal", "#/tracker": "page.tracker",
+  "#/issues": "page.issues", "#/closeout": "page.closeout", "#/change-orders": "page.change_orders",
+  // Bill & pay
+  "#/crew-payments": "page.crew_pay", "#/crew-payments/checks": "page.crew_pay", "#/crew-ops": "page.crew_pay",
+  "#/invoices": "page.invoices", "#/pay-dates": "page.pay_dates", "#/progress": "page.cost_tags",
+  // Finance
+  "#/financials": "page.financials", "#/margins": "page.financials", "#/overview": "page.financials", "#/money": "page.cashflow",
+  "#/cashflow": "page.cashflow", "#/cashflow-plan": "page.cash_plan", "#/revenue": "page.cash_plan",
+  "#/assumptions": "page.assumptions", "#/recap": ADMIN,
+  // Data
+  "#/review": "page.data_review", "#/quickbooks": "page.quickbooks",
+  "#/settings/lookups": "page.settings", "#/settings/rates": "page.settings",
+  // People & access
+  "#/users": ADMIN, "#/settings": ADMIN, "#/help-admin": "users.manage", "#/teams": "page.teams",
   "#/crew": "page.crew_portal",
 };
+const can = (cap) => !cap || (cap === ADMIN ? getMe()?.role === "admin" : hasCapability(cap));
 
 // Preference order for choosing a landing page the user is actually allowed to see.
 const ROUTE_ORDER = [
-  "#/pm", "#/projects", "#/financials", "#/cashflow", "#/customers", "#/estimate", "#/schedule",
-  "#/assignment", "#/crew-ops", "#/crew", "#/teams", "#/users", "#/settings", "#/quickbooks",
+  "#/pm", "#/projects", "#/running", "#/setup", "#/schedule", "#/pipeline", "#/financials", "#/cashflow", "#/crew-payments",
+  "#/invoices", "#/closeout", "#/contacts", "#/marketing", "#/crew", "#/teams", "#/review", "#/quickbooks",
 ];
 
 function requiredCapForHash(hash) {
   if (hash.startsWith("#/entity/")) return "page.customers";
-  if (hash.startsWith("#/estimate") || hash === "#/base-quoting-metrics") return "page.estimate";
-  if (hash.startsWith("#/crew") && !hash.startsWith("#/crew-ops") && !hash.startsWith("#/crew-payments")) return "page.crew_portal";
-  if (hash === "#/pm" || hash.startsWith("#/pm/")) return "page.pm_portal";
-  return ROUTE_CAPS[hash] || ROUTE_CAPS[hash.split("?")[0]] || null;
+  if (hash.startsWith("#/estimating") || hash.startsWith("#/estimate") || hash === "#/base-quoting-metrics") return "page.estimate";
+  if (hash.startsWith("#/crew/")) return "page.crew_portal";
+  if (hash.startsWith("#/pm/")) return "page.pm_portal";
+  return ROUTE_CAPS[hash.split("?")[0]] || null;
 }
 
 function firstAllowedRoute() {
-  return ROUTE_ORDER.find((r) => hasCapability(ROUTE_CAPS[r])) || null;
+  return ROUTE_ORDER.find((r) => can(ROUTE_CAPS[r])) || null;
 }
 
 function renderNoAccess() {
+  const first = firstAllowedRoute();
   setShell({
     title: "No access",
     subtitle: "",
-    bodyHtml: `<div class="card p-6">Your account doesn't have access to any pages yet. Please contact an administrator.</div>`,
+    bodyHtml: `<div class="card p-6 space-y-2"><p>${first ? "Your account doesn't have access to this page. An administrator can turn it on for you on the Users page." : "Your account doesn't have access to any pages yet. Please contact an administrator."}</p>
+      ${first ? `<p><a href="${first}" class="text-brand-700 font-semibold hover:underline">Go to your start page</a></p>` : ""}</div>`,
     routeFn: route,
   });
 }
@@ -262,19 +259,9 @@ async function routePage() {
     // 12/16: admin-only links (the 2026 recap): shown for the admin role only
     document.querySelectorAll("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", getMe()?.role !== "admin"));
 
-    // Route guard (UI only; the backend enforces too). If we have a known user
-    // and they lack the target page's capability, send them somewhere allowed.
-    if (getMe()) {
-      const needed = requiredCapForHash(hash);
-      if (needed && !hasCapability(needed)) {
-        const dest = firstAllowedRoute();
-        if (dest && dest !== hash) {
-          location.hash = dest;
-          return;
-        }
-        return renderNoAccess();
-      }
-    }
+    // Route guard (UI only; the backend enforces too). A page they can't open says
+    // so. (It used to jump to another page without a word: Shanna, 12/22.)
+    if (getMe() && !can(requiredCapForHash(hash))) return renderNoAccess();
   }
 
   if (hash.startsWith("#/login")) return loginPage(route);

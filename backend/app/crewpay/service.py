@@ -615,7 +615,11 @@ def job_detail(entity_id):
                                     "note": r["note"], "sheet_paid": bool(r["sheet_paid"]), "paid_source": r["paid_source"]} for r in rows]})
         bills = [{"date": str(l["d"]), "type": "Card/check" if l["type"] == "Purchase" else "Bill", "doc": l["doc"],
                   "crew": (by_vendor.get(str(l["vendor"] or "")) or {}).get("name") or l["vendor_name"],
-                  "description": l["descr"], "amount": float(l["a"] or 0)}
+                  "description": l["descr"], "amount": float(l["a"] or 0),
+                  # 12/18 (Ashley): the part of the bill QuickBooks hasn't paid yet
+                  "open": round(float(l["a"] or 0) * (min(1.0, max(0.0, float(l["bal"] or 0) / float(l["tot"])))
+                                                      if l["type"] == "Bill" and float(l["tot"] or 0) > 0.004 else 0.0), 2),
+                  "due": str(l["due"]) if l.get("due") else None}
                  for l in sorted(_paid_lines(conn, entity_id), key=lambda x: str(x["d"]))]
         # the same burn-down as the list: each crew's bills pay its rows off in date order
         paid_by = defaultdict(float)

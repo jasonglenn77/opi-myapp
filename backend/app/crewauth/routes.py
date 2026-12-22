@@ -28,7 +28,7 @@ from sqlalchemy import text
 from app.db import engine
 from app.audit import record_audit
 from app.auth import get_current_user, JWT_SECRET, JWT_ALG
-from app.permissions import has_capability, PAGE_TEAMS, PAGE_PM_PORTAL, PAGE_CASHFLOW
+from app.permissions import has_capability, PAGE_TEAMS, PAGE_PM_PORTAL, PAGE_CREW_PAY
 
 router = APIRouter(prefix="/api/crew-auth", tags=["crew-auth"])
 
@@ -143,7 +143,7 @@ def _preview_crew_actor(payload):
                          {"e": by}).mappings().first()
         row = conn.execute(text("SELECT id, name, parent_id FROM work_crews WHERE id = :i"),
                            {"i": payload.get("wc")}).mappings().first()
-    if (not u or int(u["is_active"] or 0) != 1 or PAGE_CASHFLOW not in load_capabilities(u["id"], u["role"])
+    if (not u or int(u["is_active"] or 0) != 1 or PAGE_CREW_PAY not in load_capabilities(u["id"], u["role"])
             or not row):
         raise HTTPException(status_code=401, detail="The preview ended. Open it again from the Crews page.")
     return {"kind": "crew", "passcode_id": None, "crew_id": row["id"], "crew_name": row["name"],

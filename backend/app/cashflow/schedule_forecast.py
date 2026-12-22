@@ -9,12 +9,16 @@ QuickBooks): the *committed* tier (open QBO invoices/bills) is already counted b
 the QBO-driven committed layer in service.generate_forecast, so taking only the
 scheduled tier avoids double-counting a bill/invoice that's already booked.
 
-Placement rules:
-  - a scheduled item dated within the horizon  -> its week
-  - a scheduled item dated in the PAST but still unpaid (overdue) -> current week
-  - a scheduled item dated past the horizon     -> `beyond`
-  - a scheduled item with NO date (project awaiting a start date) -> the option-a
-    "committed, not yet scheduled" backlog (kept OFF the weekly grid, per owner)
+The rules are written out in docs/cashflow-rules.md (12/22, agreed with the owner);
+keep that file and the Cash Flow page's info panel in step with this one.
+
+Placement:
+  - dated within the horizon            -> its week
+  - date passed, still owed             -> Past due. Crew pay counts in the balance;
+                                           planned invoices never sent and planned
+                                           expenses are shown, not counted
+  - dated past the horizon              -> `beyond`
+  - no date, or estimate not planned    -> Not scheduled
 """
 from datetime import date, timedelta
 
@@ -29,7 +33,7 @@ WEEK_END_WEEKDAY = 4  # Friday
 # schedule-row timestamps, so a logic change alone wouldn't invalidate it. A
 # mismatch wipes project_cash_cache + marks the singleton cache stale (no
 # manual clear needed on deploy).
-LOGIC_VERSION = "2026-12-17b.estimate-never-omitted"   # 12/17: every estimate amount counted (max(estimate, plans) - QuickBooks; the rest "Not scheduled"); QuickBooks syncs refresh jobs. Before: 12/15 (#58/#59): older crew pay schedules not tied to a current estimate don't count. Before: 2026-12-11 per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
+LOGIC_VERSION = "2026-12-22b.per-crew"   # 12/22: crew pay burns down per crew on this job's own bills; over the estimate, rows still ahead count in full; per-job check. Before: 12/17: every estimate amount counted (max(estimate, plans) - QuickBooks; the rest "Not scheduled"); QuickBooks syncs refresh jobs. Before: 12/15 (#58/#59): older crew pay schedules not tied to a current estimate don't count. Before: 2026-12-11 per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
 _PAID_STATUSES = ("paid", "realized", "complete", "completed")
 
 
@@ -147,60 +151,12 @@ def _project_events(conn, entity_id, force_open=False):
         _uns("in", "invoice", float(e.get("value") or 0) - invoiced - sched_left,
              "Contract not on the invoice schedule", est=e.get("doc"))
 
-    # Outflow crew: burn the installments down against what's ACTUALLY been paid to
-    # the crews (earliest pay dates first) and forecast only the UNPAID remainder —
-    # so a partially-paid boundary installment contributes just its remaining balance
-    # (e.g. a $10k lump with $3k already paid adds $7k), matching the project
-    # workspace rather than the whole lump.
-    crew_paid = float(crew.get("paid_qbo") or 0)
-    # installment -> (crew vendor, crew name, send-invoice date, status) so an
-    # overdue installment can be matched to the crew's QBO payments at forecast
-    # time (service._match_overdue_crew) and listed with its dates.
-    inst_meta = {}
-    for r in conn.execute(text("""
-        SELECT i.id, i.send_invoice_date, i.status, COALESCE(i.crew_id, s.crew_id) AS crew_id   -- 12/11: the line's crew
-        FROM project_payment_installments i JOIN project_payment_schedules s ON s.id = i.schedule_id
-        WHERE s.entity_id = :e"""), {"e": entity_id}).mappings().all():
-        inst_meta[r["id"]] = r
-    crew_name_by_inst = {}
-    for sc in crew.get("schedules") or []:
-        for x in sc.get("installments") or []:
-            crew_name_by_inst[x.get("id")] = x.get("line_crew_name") or sc.get("crew_name")
-    vendor_cache = {}
-
-    def _vendor(crew_id):
-        if crew_id not in vendor_cache:
-            try:
-                vendor_cache[crew_id] = B._crew_vendor(conn, crew_id)
-            except Exception:
-                vendor_cache[crew_id] = None
-        return vendor_cache[crew_id]
-
-    ccum, crew_owed, crew_marked = 0.0, 0.0, 0.0
-    for i in sorted(crew["installments"],
-                    key=lambda x: (str(x.get("pay_date")) if x.get("pay_date") else "9999", x.get("id") or 0)):
-        amt = float(i.get("amount") or 0)
-        covered = min(amt, max(0.0, crew_paid - ccum))
-        ccum += amt
-        owed = round(amt - covered, 2)
-        meta = inst_meta.get(i.get("id")) or {}
-        if str(meta.get("status") or "").lower() in _PAID_STATUSES:
-            crew_marked += max(0.0, owed)   # marked paid (e.g. by the Payment Schedule importer)
-            continue
-        if owed <= EPS:
-            continue
-        crew_owed += owed
-        d = _iso(i.get("pay_date"))
-        if d and has_dates:
-            events.append({"date": d, "dir": "out", "amt": owed, "src": "crew",
-                           "iid": i.get("id"), "vendor": _vendor(meta.get("crew_id")),
-                           "crew": crew_name_by_inst.get(i.get("id")),
-                           "send": _iso(meta.get("send_invoice_date")), "full": round(amt, 2)})
-        else:
-            _uns("out", "crew", owed, "Crew pay lines with no pay date" if has_dates else "Crew pay: job has no dates yet",
-                 crew=crew_name_by_inst.get(i.get("id")))
-    # contract labor (+ housing paid with the crew) the accepted estimates expect,
-    # beyond what's paid and what the pay lines still plan
+    # Outflow crew (12/22, owner): each crew company's own bills on THIS job pay its
+    # own lines, earliest first: the same burn-down Project Setup shows
+    # (crewlines.service.burn_down). A bill counts once it's entered (until it's
+    # paid it is on the grid as an open bill). Another crew's overpayment, or a
+    # payment to this crew for another job, never covers a line.
+    from app.crewlines import service as CL
     est_labor = sum(float(a.get("labor") or 0) for a in est.get("accepted", [])
                     if not (a.get("pass_through") or str(a.get("qbo_id")) in pt))
     try:
@@ -208,6 +164,39 @@ def _project_events(conn, entity_id, force_open=False):
         crew_housing = sum(float(v or 0) for v in housing_by_estimate(conn, entity_id).values())
     except Exception:  # noqa: BLE001
         crew_housing = 0.0
+    crew_paid = float(crew.get("paid_qbo") or 0)
+    cidx = CL.crew_index(conn)
+    est_st = B._estimate_statuses(conn, str(entity_id))
+    sch = CL.schedules(conn, entity_id)
+    crew_lines = [x for v in CL.lines_of(conn, [v["id"] for q, v in sch.items() if CL.schedule_counts(est_st.get(str(q)))],
+                                         cidx).values() for x in v]
+    burn = CL.burn_down([(x, None) for x in crew_lines], CL.crew_bills(conn, entity_id, cidx), cidx,
+                        est_total=est_labor + CL.counted_housing(conn, entity_id))
+    # labor billed by a vendor no crew company is linked to: it can only be for a
+    # line whose crew has no QuickBooks vendor on Team Management (or no crew yet)
+    other = float(burn["other_total"] or 0)
+    crew_owed = crew_marked = 0.0
+    for x in sorted(crew_lines, key=lambda x: (x["pay_date"] or "9999", x["id"])):
+        amt = float(x["amount"] or 0)
+        owed = round(amt - float(x.get("paid") or 0), 2)
+        if other > EPS and owed > EPS and not (x["crew_id"] and (cidx.get(x["crew_id"]) or {}).get("vendor")):
+            t = min(owed, other)
+            other, owed = round(other - t, 2), round(owed - t, 2)
+        if str(x.get("status") or "").lower() in _PAID_STATUSES:
+            crew_marked += max(0.0, owed)   # marked paid by hand
+            continue
+        if owed <= EPS:
+            continue
+        crew_owed += owed
+        d = x["pay_date"]
+        if d and has_dates:
+            events.append({"date": d, "dir": "out", "amt": owed, "src": "crew", "iid": x["id"],
+                           "crew": x["crew_name"], "send": x["send_invoice_date"], "full": round(amt, 2)})
+        else:
+            _uns("out", "crew", owed, "Crew pay lines with no pay date" if has_dates else "Crew pay: job has no dates yet",
+                 crew=x["crew_name"])
+    # contract labor (+ housing paid with the crew) the accepted estimates expect,
+    # beyond what's paid and what the pay lines still plan
     crew_short = round(est_labor + crew_housing - crew_paid - crew_marked - crew_owed, 2)
     _uns("out", "crew", crew_short, "Contract labor not on crew pay lines")
 
@@ -253,6 +242,23 @@ def _project_events(conn, entity_id, force_open=False):
                        "cat": "Pass-through", "week_of": b["date"], "exp": b["date"],
                        "est": b["est"], "invoice": b["invoice"]})
 
+    # 12/22: does every dollar add up? Per job: the estimate, what QuickBooks shows,
+    # and what's still planned (dated or not). Over = more than the estimate.
+    acc = [a for a in est.get("accepted", []) if not (a.get("pass_through") or str(a.get("qbo_id")) in pt)]
+    pt_inv = sum(float(x.get("amount") or 0) for a in est.get("accepted", [])
+                 if a.get("pass_through") or str(a.get("qbo_id")) in pt for x in (a.get("invoice_actuals") or []))
+    left = {k: round(sum(e["amt"] for e in events if e["src"] == k and e.get("cat") != "Pass-through")
+                     + sum(u["amt"] for u in unsched if u["src"] == k), 2) for k in ("invoice", "crew", "expense")}
+
+    def _chk(estimate, qbo, remaining):
+        return {"estimate": round(estimate, 2), "qbo": round(qbo, 2), "left": remaining,
+                "over": round(qbo + remaining - estimate, 2)}
+    check = {"invoice": _chk(sum(float(a.get("value") or 0) for a in acc), float(est.get("invoiced_qbo") or 0) - pt_inv, left["invoice"]),
+             "crew": _chk(est_labor + crew_housing, crew_paid + crew_marked, left["crew"]),
+             "expense": _chk(sum(float(v or 0) for v in exp_est.values()), sum(actual_by_cat.values()), left["expense"])}
+    check["invoice"]["open"] = round(float(est.get("open_ar") or 0), 2)
+    check["crew"]["billed"] = round(float(burn["total_billed"] or 0), 2)
+
     backlog_in = round(sum(u["amt"] for u in unsched if u["dir"] == "in"), 2)
     backlog_out = round(sum(u["amt"] for u in unsched if u["dir"] == "out"), 2)
     by_src = {s: round(sum(u["amt"] for u in unsched if u["src"] == s), 2) for s in ("invoice", "crew", "expense")}
@@ -275,6 +281,9 @@ def _project_events(conn, entity_id, force_open=False):
         "events": events,
         "backlog_in": backlog_in, "backlog_out": backlog_out,
         "unsched_crew": by_src["crew"], "unsched_expense": by_src["expense"],
+        "check": check,
+        # over the estimate, "still ahead" depends on the day: rebuild tomorrow
+        "day": date.today().isoformat() if any(check[k]["over"] > EPS and check[k]["left"] > EPS for k in ("crew", "expense")) else None,
         "backlog_detail": backlog_detail,
         "scheduled_in": round(sum(e["amt"] for e in events if e["dir"] == "in"), 2),
         "scheduled_out": round(sum(e["amt"] for e in events if e["dir"] == "out"), 2),
@@ -380,11 +389,15 @@ def refresh_stale():
     with engine.connect() as conn:
         cands = _candidate_project_ids(conn)
         cur = {str(r["entity_id"]): r["v"] for r in conn.execute(_VERSIONS_SQL).mappings().all()}
-        stored = {r["entity_id"]: r["source_version"] for r in
-                  conn.execute(text("SELECT entity_id, source_version FROM project_cash_cache")).mappings().all()}
+        stored, day_old = {}, set()
+        for r in conn.execute(text("""SELECT entity_id, source_version, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.day')) AS day
+                                      FROM project_cash_cache""")).mappings():
+            stored[r["entity_id"]] = r["source_version"]
+            if r["day"] and r["day"] != "null" and r["day"] < date.today().isoformat():
+                day_old.add(r["entity_id"])
     stale = [e for e in cands
              # != (not >=): deleting a project's newest row moves its version BACK, and that must recompute too
-             if not (e in stored and stored[e] is not None and cur.get(e) is not None and stored[e] == cur[e])]
+             if e in day_old or not (e in stored and stored[e] is not None and cur.get(e) is not None and stored[e] == cur[e])]
     for eid in stale:
         with engine.begin() as conn:  # ensure-pass may write; own txn per project
             ev = _project_events(conn, eid)
@@ -422,7 +435,7 @@ def compute_all_events() -> dict:
         projects.append({k: p.get(k) for k in
                          ("entity_id", "name", "status", "has_dates",
                           "backlog_in", "backlog_out", "unsched_crew", "unsched_expense",
-                          "scheduled_in", "scheduled_out")})
+                          "scheduled_in", "scheduled_out", "check")})
         for e in p.get("events", []):
             all_events.append({**e, "entity_id": r["entity_id"]})
         if p.get("backlog_detail"):
@@ -450,177 +463,95 @@ def compute_all_events() -> dict:
     }
 
 
-def bucket_events(payload: dict, start_date: date | None = None, weeks: int = 26,
-                  overdue_fn=None, count_overdue: bool = False) -> dict:
-    """Cheaply bucket a cached event payload into a weekly horizon, one row per
-    project (in: invoices to send; out: crew + expenses), each with its weeks,
-    `beyond` (past the horizon) and `unsched` (Not scheduled: estimate amounts with
-    no date yet, 12/17) so every planned dollar shows on the page.
+# What a past-due plan does to the balance (12/22, owner). Crew pay whose date passed
+# is still owed: counted. An invoice never sent can't be collected, and a planned
+# expense that didn't come by its date usually isn't coming: shown, not counted,
+# until someone gives it a new date in Project Setup.
+PASTDUE_COUNTS = {"crew": True, "invoice": False, "expense": False}
 
-    Overdue events (dated before the current week) are handed back in `overdue`.
-    With overdue_fn (service._match_overdue_crew) the crew ones are first matched
-    to the crews' QuickBooks payments (matched = paid, dropped); the unpaid rest
-    sit on their project's row: in week 1 when count_overdue, else in the row's
-    `pastdue` (shown, not in the totals)."""
+
+def bucket_events(payload: dict, start_date: date | None = None, weeks: int = 26,
+                  pastdue_in_week1: bool = False) -> dict:
+    """Bucket a cached event payload into weeks, per kind ("invoice" in, "crew" and
+    "expense" out): {weekly, beyond, pastdue, unsched, rows (one per project), alt
+    (crew: per crew company; expense: per type)}. Every dollar of a job is in one
+    of: a week, `beyond` (past the horizon), `pastdue`, `unsched` (no date).
+    pastdue_in_week1: the past-due kinds that count go into week 1 (for the callers
+    without a Past due column: Today, Cash Plan, Recap); the others are left out."""
     today = date.today()
     if start_date is None:
         start_date = _next_weekday(today, WEEK_END_WEEKDAY)  # coming Friday
     week_ends = [start_date + timedelta(days=7 * i) for i in range(weeks)]
-    win_start = week_ends[0] - timedelta(days=6)
-    win_end = week_ends[-1]
-
-    def classify(iso_d):
-        d = date.fromisoformat(iso_d)
-        if d < win_start:
-            return "past"                  # overdue
-        if d > win_end:
-            return "beyond"                # past the horizon
-        for i, we in enumerate(week_ends):
-            if (we - timedelta(days=6)) <= d <= we:
-                return i
-        return "beyond"
-
-    inflow = [0.0] * weeks
-    outflow = [0.0] * weeks
-    beyond_in = beyond_out = 0.0
-    pastdue_in = pastdue_out = 0.0
+    win_start, win_end = week_ends[0] - timedelta(days=6), week_ends[-1]
     projects = payload.get("projects", [])
-    name_by = {p["entity_id"]: p.get("name") for p in projects}
-    proj_in, proj_out = {}, {}   # entity_id -> {weekly, pastdue, beyond, unsched, src{}}
-    type_out = {}                # src ('crew'/'expense') -> {weekly, pastdue, beyond, unsched}
-    overdue = []                 # events dated before the first week (unpaid)
+    name_by = {str(p["entity_id"]): p.get("name") for p in projects}
+    check_by = {str(p["entity_id"]): p.get("check") or {} for p in projects}
 
-    def _pg(bucket, key):
-        return bucket.setdefault(key, {"weekly": [0.0] * weeks, "pastdue": 0.0, "beyond": 0.0,
-                                       "unsched": 0.0, "src": {}})
+    blank = lambda: {"weekly": [0.0] * weeks, "pastdue": 0.0, "beyond": 0.0, "unsched": 0.0}
+    kinds = {k: {**blank(), "proj": {}, "alt": {}} for k in ("invoice", "crew", "expense")}
+    NO_NAME = {"invoice": "Invoice", "crew": "No crew yet", "expense": "Other"}
 
-    def _place(e, c):
-        is_in = e["dir"] == "in"
-        pg = _pg(proj_in if is_in else proj_out, e.get("entity_id"))
-        pg["src"][e.get("src")] = round(pg["src"].get(e.get("src"), 0.0) + e["amt"], 2)
-        tg = None if is_in else _pg(type_out, e.get("src") or "other")
-        for g in (pg, tg):
-            if g is None:
-                continue
-            if c == "beyond":
-                g["beyond"] += e["amt"]
-            elif c == "pastdue":
-                g["pastdue"] += e["amt"]
-            else:
-                g["weekly"][c] += e["amt"]
-        return is_in
+    def _groups(kind, eid, sub):
+        g = kinds[kind]
+        yield g
+        yield g["proj"].setdefault(str(eid), blank())
+        yield g["alt"].setdefault(sub or NO_NAME[kind], blank())
 
+    overdue = []
     for e in payload.get("events", []):
-        c = classify(e["date"])
-        if c == "past":
-            # Expected date already passed and still unpaid: NOT cash now and NOT
-            # settled into the opening (owner rule 2026-10-26); see below.
-            overdue.append({**e, "project": name_by.get(e.get("entity_id")) or str(e.get("entity_id"))})
-            continue
-        is_in = _place(e, c)
-        if c == "beyond":
-            if is_in:
-                beyond_in += e["amt"]
+        kind = e.get("src") if e.get("src") in kinds else "expense"
+        d = date.fromisoformat(e["date"][:10])
+        sub = e.get("crew") if kind == "crew" else e.get("cat") if kind == "expense" else None
+        if d < win_start:
+            overdue.append({**e, "project": name_by.get(str(e.get("entity_id"))) or str(e.get("entity_id"))})
+            if pastdue_in_week1:
+                if not PASTDUE_COUNTS[kind]:
+                    continue
+                where, w = "weekly", 0
             else:
-                beyond_out += e["amt"]
-        elif is_in:
-            inflow[c] += e["amt"]
+                where, w = "pastdue", None
+        elif d > win_end:
+            where, w = "beyond", None
         else:
-            outflow[c] += e["amt"]
-
-    crew_paid_matched, plan_overdue = [], overdue
-    if overdue_fn is not None:
-        crew_od = [e for e in overdue if e.get("src") == "crew"]
-        crew_paid_matched, crew_unpaid = overdue_fn(crew_od) if crew_od else ([], [])
-        plan_overdue = [e for e in overdue if e.get("src") != "crew"] + crew_unpaid
-        for e in plan_overdue:
-            is_in = _place(e, 0 if count_overdue else "pastdue")
-            if count_overdue:
-                if is_in:
-                    inflow[0] += e["amt"]
-                else:
-                    outflow[0] += e["amt"]
-            elif is_in:
-                pastdue_in += e["amt"]
+            where, w = "weekly", (d - win_start).days // 7
+        for g in _groups(kind, e.get("entity_id"), sub):
+            if w is None:
+                g[where] += e["amt"]
             else:
-                pastdue_out += e["amt"]
+                g["weekly"][w] += e["amt"]
 
-    # Not scheduled (no date yet): per project and, for the by-type view, per kind
-    unsched_in = unsched_out = 0.0
-    for p in projects:
-        bi, bo = float(p.get("backlog_in") or 0), float(p.get("backlog_out") or 0)
-        if bi > EPS:
-            _pg(proj_in, p["entity_id"])["unsched"] += bi
-            unsched_in += bi
-        if bo > EPS:
-            _pg(proj_out, p["entity_id"])["unsched"] += bo
-            unsched_out += bo
-            uc, ue = float(p.get("unsched_crew") or 0), float(p.get("unsched_expense") or 0)
-            if p.get("unsched_crew") is None and p.get("unsched_expense") is None:
-                ue = bo                       # older cache rows: no split
-            if uc > EPS:
-                _pg(type_out, "crew")["unsched"] += uc
-            if ue > EPS:
-                _pg(type_out, "expense")["unsched"] += ue
+    for p in (payload.get("backlog") or {}).get("projects") or []:
+        for u in p.get("items") or []:
+            kind = u.get("src") if u.get("src") in kinds else "expense"
+            sub = u.get("crew") if kind == "crew" else u.get("cat") if kind == "expense" else None
+            for g in _groups(kind, p.get("entity_id"), sub):
+                g["unsched"] += float(u.get("amt") or 0)
 
-    def _proj_rows(bucket):
+    def _rows(bucket, is_project, kind):
         rows = []
-        for eid, g in bucket.items():
+        for k, g in bucket.items():
             wk = [round(x, 2) for x in g["weekly"]]
-            total = round(sum(wk), 2)
-            pastd, bey, uns = round(g["pastdue"], 2), round(g["beyond"], 2), round(g["unsched"], 2)
-            if total + pastd + bey + uns <= EPS:
+            r = {"label": (name_by.get(k) or k) if is_project else k, "link_id": k if is_project else None,
+                 "is_project": is_project, "weekly": wk, "total": round(sum(wk), 2),
+                 "pastdue": round(g["pastdue"], 2), "beyond": round(g["beyond"], 2), "unsched": round(g["unsched"], 2)}
+            if r["total"] + r["pastdue"] + r["beyond"] + r["unsched"] <= EPS:
                 continue
-            rows.append({"label": name_by.get(eid) or str(eid), "link_id": str(eid),
-                         "is_project": True, "weekly": wk,
-                         "pastdue": pastd, "beyond": bey, "unsched": uns,
-                         "src": g["src"], "total": total})
-        rows.sort(key=lambda r: (r["label"] or "").lower())  # by project name
+            if is_project:
+                over = float((check_by.get(k, {}).get(kind) or {}).get("over") or 0)
+                r["over"] = over if over > max(25.0, 0.005 * float((check_by[k].get(kind) or {}).get("estimate") or 0)) else 0.0
+            rows.append(r)
+        rows.sort(key=(lambda r: (r["label"] or "").lower()) if is_project
+                  else (lambda r: -(r["total"] + r["pastdue"] + r["beyond"] + r["unsched"])))
         return rows
 
-    _TYPE_LABEL = {"crew": "Contract labor (crew pay)", "expense": "Project expenses"}
-
-    def _type_rows(bucket):
-        rows = []
-        for src, g in bucket.items():
-            wk = [round(x, 2) for x in g["weekly"]]
-            total = round(sum(wk), 2)
-            pastd, bey, uns = round(g["pastdue"], 2), round(g["beyond"], 2), round(g["unsched"], 2)
-            if total + pastd + bey + uns <= EPS:
-                continue
-            rows.append({"label": _TYPE_LABEL.get(src, src or "Other"), "weekly": wk,
-                         "pastdue": pastd, "beyond": bey, "unsched": uns, "total": total})
-        rows.sort(key=lambda r: -(r["total"] + r["pastdue"]))
-        return rows
-
-    return {
-        "week_ends": [d.isoformat() for d in week_ends],
-        "weeks": weeks,
-        "inflow": [round(x, 2) for x in inflow],
-        "outflow": [round(x, 2) for x in outflow],
-        "beyond_in": round(beyond_in, 2),
-        "beyond_out": round(beyond_out, 2),
-        "pastdue_in": round(pastdue_in, 2),
-        "pastdue_out": round(pastdue_out, 2),
-        "unsched_in": round(unsched_in, 2),
-        "unsched_out": round(unsched_out, 2),
-        "sched_in_rows": _proj_rows(proj_in),
-        "sched_out_rows": _proj_rows(proj_out),
-        "sched_out_by_type": _type_rows(type_out),
-        "overdue": overdue,
-        "plan_overdue": plan_overdue,
-        "crew_paid_matched": crew_paid_matched,
-        "backlog": payload.get("backlog", {"in": 0.0, "out": 0.0}),
-        "projects": projects,
-        "project_count": payload.get("project_count", 0),
-        "computed_at": payload.get("computed_at"),
-    }
-
-
-def collect_scheduled(start_date: date | None = None, weeks: int = 26) -> dict:
-    """Convenience: compute events live (uncached) + bucket. Prefer the cached
-    path (get_events + bucket_events) for anything user-facing."""
-    return bucket_events(compute_all_events(), start_date, weeks)
+    out = {}
+    for k, g in kinds.items():
+        out[k] = {"weekly": [round(x, 2) for x in g["weekly"]], "pastdue": round(g["pastdue"], 2),
+                  "beyond": round(g["beyond"], 2), "unsched": round(g["unsched"], 2),
+                  "rows": _rows(g["proj"], True, k), "alt": _rows(g["alt"], False, k)}
+    return {"week_ends": [d.isoformat() for d in week_ends], "weeks": weeks, "kinds": out, "overdue": overdue,
+            "backlog": payload.get("backlog", {"in": 0.0, "out": 0.0}), "projects": projects,
+            "project_count": payload.get("project_count", 0), "computed_at": payload.get("computed_at")}
 
 
 # ---------------------------------------------------------------------------

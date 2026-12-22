@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 
 import json
 
-from app.auth import get_current_user, require_admin
+from app.auth import get_current_user, require_admin, require_capability
 from app.permissions import filter_visible, can_edit_assignment, visible_project_qbo_ids
 from .service import (
     list_assignable_projects,
@@ -1729,9 +1729,9 @@ def set_project_status(qbo_id: str, body: ProjectStatusUpdate, user=Depends(get_
 
 
 @router.post("/projects/refresh-financials")
-def refresh_financials(_admin=Depends(require_admin)):
+def refresh_financials(_admin=Depends(require_capability("projects.admin_tools"))):
     """
-    Admin-only: manually recompute project_financial_summary. Normally this
+    Project repair tools: manually recompute project_financial_summary. Normally this
     runs automatically after each QBO sync; use this when you've edited data
     out-of-band or want to rebuild the summary without waiting for a sync.
     """
@@ -1739,9 +1739,9 @@ def refresh_financials(_admin=Depends(require_admin)):
 
 
 @router.post("/projects/reset-untouched-statuses")
-def reset_untouched_statuses_endpoint(_admin=Depends(require_admin)):
+def reset_untouched_statuses_endpoint(_admin=Depends(require_capability("projects.admin_tools"))):
     """
-    Admin-only: bulk-reset master schedule-item rows that look auto-provisioned
+    Project repair tools: bulk-reset master schedule-item rows that look auto-provisioned
     and untouched (status='not_started', no dates, is_extra_row=0) to status=NULL,
     so they render as "Needs Attention" on the Assignments page. Idempotent.
     """

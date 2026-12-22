@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import bindparam, text
 
 from app.audit import record_audit
-from app.auth import get_current_user
+from app.auth import require_capability
 from app.db import engine
 from app.documents.routes import store_document_bytes
 from app.s3 import signed_file_url
@@ -51,7 +51,7 @@ class ItemPatch(BaseModel):
 
 
 @router.get("")
-def list_items(user=Depends(get_current_user)):
+def list_items(user=Depends(require_capability("page.marketing"))):
     with engine.connect() as conn:
         items = [dict(r) for r in conn.execute(text("""
             SELECT m.*, COALESCE(u.email, m.submitted_by_name) AS submitted_email
@@ -70,7 +70,7 @@ def list_items(user=Depends(get_current_user)):
 
 
 @router.post("")
-def create_item(body: ItemIn, user=Depends(get_current_user)):
+def create_item(body: ItemIn, user=Depends(require_capability("page.marketing"))):
     kind = body.kind if body.kind in KINDS else "media"
     title = (body.title or "").strip()[:200]
     if not title:
@@ -90,7 +90,7 @@ def create_item(body: ItemIn, user=Depends(get_current_user)):
 
 
 @router.post("/{item_id}/files")
-async def add_file(item_id: int, file: UploadFile = File(...), user=Depends(get_current_user)):
+async def add_file(item_id: int, file: UploadFile = File(...), user=Depends(require_capability("page.marketing"))):
     with engine.connect() as conn:
         if not conn.execute(text("SELECT 1 FROM marketing_items WHERE id = :i"), {"i": item_id}).scalar():
             raise HTTPException(status_code=404, detail="Item not found")
@@ -106,7 +106,7 @@ async def add_file(item_id: int, file: UploadFile = File(...), user=Depends(get_
 
 
 @router.patch("/{item_id}")
-def update_item(item_id: int, body: ItemPatch, user=Depends(get_current_user)):
+def update_item(item_id: int, body: ItemPatch, user=Depends(require_capability("page.marketing"))):
     sets, params = [], {"i": item_id}
     if body.status is not None:
         if body.status not in STATUSES:
@@ -127,7 +127,7 @@ def update_item(item_id: int, body: ItemPatch, user=Depends(get_current_user)):
 
 
 @router.get("/file/{doc_id}")
-def file_url(doc_id: int, user=Depends(get_current_user)):
+def file_url(doc_id: int, user=Depends(require_capability("page.marketing"))):
     with engine.connect() as conn:
         r = conn.execute(text("""SELECT s3_key, original_filename FROM documents
                                  WHERE id = :i AND entity_type = 'marketing'"""), {"i": doc_id}).mappings().first()

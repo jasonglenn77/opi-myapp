@@ -21,7 +21,7 @@ from sqlalchemy import text
 from app.audit import record_audit
 from app.auth import get_current_user
 from app.db import engine
-from app.permissions import has_capability, PAGE_CASHFLOW, PAGE_CUSTOMERS, PAGE_SETTINGS
+from app.permissions import has_capability, PAGE_ASSUMPTIONS, PAGE_SETTINGS
 from app.progress import service as PR
 from . import calibrate as CAL, catalog
 
@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/assumptions", tags=["assumptions"])
 
 
 def _require_view(user):
-    if not any(has_capability(user, c) for c in (PAGE_CASHFLOW, PAGE_CUSTOMERS, PAGE_SETTINGS)):
+    if not any(has_capability(user, c) for c in (PAGE_ASSUMPTIONS, PAGE_SETTINGS)):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 

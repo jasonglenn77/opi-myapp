@@ -33,7 +33,7 @@ from sqlalchemy import bindparam, text
 
 from app.auth import get_current_user
 from app.db import engine
-from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_CASHFLOW, PAGE_CUSTOMERS
+from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_RUNNING
 from app.progress import service as PS
 
 router = APIRouter(prefix="/api/running", tags=["running"])
@@ -56,7 +56,7 @@ COMM_KEYS = {k for k, *_ in COMMS}
 
 
 def _require(user):
-    if not any(has_capability(user, c) for c in (PAGE_CASHFLOW, PAGE_CUSTOMERS)):
+    if not has_capability(user, PAGE_RUNNING):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 

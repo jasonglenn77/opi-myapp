@@ -926,6 +926,10 @@ function render(container, qboId, D, parts, ui, opts) {
   }
   function expSection(c, rows, recs, nCats) {
     const key = `exp:${c.category}`;
+    // 12/18 (owner): the estimate's cost for this type not spent and not planned on
+    // a date yet: Cash Flow's "Not scheduled" for it, until it's planned or closed out
+    const ns = Number(c.not_scheduled) || 0;
+    const nsChip = ns > 0.5 ? ` <span title="${esc(`The accepted estimates have ${money(c.estimate_cost)} of ${c.category}. Not spent in QuickBooks and not planned on a date yet: ${money(ns)}. Cash Flow shows it in the Not scheduled column until it's planned here or the job is closed out.`)}">${chip(`Not scheduled ${money(ns)}`, "warn")}</span>` : "";
     const planned = r2(rows.reduce((s, r) => s + r.total, 0));
     const acts = expActs(c, recs);
     const recSum = r2(acts.filter((x) => x.rec).reduce((s, x) => s + x.amount, 0));
@@ -945,11 +949,11 @@ function render(container, qboId, D, parts, ui, opts) {
       return `<span class="sp-mini" style="width:120px" title="${esc(`${money(bud)} Lodging budget`)}">${seg(Math.max(0, hotel - over), "sp-m-g", `${money(hotel)} hotels OPI booked`)}${seg(paidC, "sp-m-acc", `${money(paidC)} housing paid to crews`)}${seg(comm, "sp-m-lb", `${money(comm)} housing committed to crews, not paid yet`)}${seg(Math.max(0, bud - used), "sp-m-no", `${money(Math.max(0, bud - used))} left`)}${seg(over, "sp-m-r", `${money(over)} over the budget`)}</span>`;
     })() : "";
     const head = H ? secHead(key, open, `<span class="t">${esc(c.category)}</span>
-      <span class="sp-hint">budget ${money(H.budget)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>
+      <span class="sp-hint">budget ${money(H.budget)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>${nsChip}
       <span class="m">${hzMeter}<span class="sp-hint">hotels <b style="color:#111827">${money(spent)}</b> · housing paid to crews <b style="color:#111827">${money(H.crew_paid)}</b>${Number(H.crew_committed) > 0.5 ? ` · committed to crews ${money(H.crew_committed)}` : ""} · ${Number(H.over) > 0.5 ? `<span style="color:#be123c;font-weight:700">${money(H.over)} over</span>` : `${money(H.left)} left`}</span>${rows.map((r) => r.check || "").join("")}</span>`,
       open ? "Fold this expense type away" : "Open its planned rows and what QuickBooks has")
       : secHead(key, open, `<span class="t">${esc(c.category)}</span>
-      <span class="sp-hint">est. ${money(c.estimated)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>
+      <span class="sp-hint">est. ${money(c.estimate_cost != null && Math.abs((c.estimate_cost || 0) - (c.estimated || 0)) > 0.5 && !c.estimated ? c.estimate_cost : c.estimated)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>${nsChip}
       <span class="m">${miniMeter(spent, target, `${money(spent)} spent of ${money(target)} planned`)}<span class="sp-hint"><b style="color:#111827">${money(spent)}</b> spent of ${money(target)} planned${spent > target + 0.5 && target ? ` · <span style="color:#be123c;font-weight:700">${money(spent - target)} over</span>` : ""}</span>${rows.map((r) => r.check || "").join("")}</span>`,
       open ? "Fold this expense type away" : "Open its planned rows and what QuickBooks has");
     if (!open) return `<div class="sp-es">${head}</div>`;

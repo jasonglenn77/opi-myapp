@@ -3,8 +3,9 @@ import { setShell } from "../shell.js";
 
 export async function usersPage(routeFn) {
   // Users plus the resource records a login can be linked to (PMs / work crews).
-  const [users, pms, crews] = await Promise.all([
+  const [users, roleData, pms, crews] = await Promise.all([
     api("/users"),
+    api("/roles").catch(() => ({ roles: [] })),
     api("/project-managers").catch(() => []),
     api("/work-crews").catch(() => []),
   ]);
@@ -22,42 +23,18 @@ export async function usersPage(routeFn) {
     return c.parent_id ? `— ${base}` : base;  // indent sub-crews
   };
 
-  // Friendlier capability labels for the permissions matrix.
-  const CAP_LABELS = {
-    "page.dashboard": "Page: Projects (dashboard)",
-    "page.financials": "Page: Financials",
-    "page.estimate": "Page: Estimate",
-    "page.schedule": "Page: Schedule",
-    "page.assignment": "Page: Assignment",
-    "page.teams": "Page: Teams",
-    "page.users": "Page: Users",
-    "page.quickbooks": "Page: QuickBooks",
-    "page.cashflow": "Page: Cash Flow",
-    "page.crew_portal": "Page: Crew Portal",
-    "page.customers": "Page: Customers & Jobs",
-    "page.settings": "Page: Settings (roles)",
-    "project.view_all": "See all projects (not just assigned)",
-    "assignment.edit_any": "Edit any project's schedule",
-    "assignment.edit_own": "Edit own assigned schedule items",
-    "users.manage": "Manage users & permissions",
-    "teams.manage": "Manage PMs & work crews",
-    "qbo.sync": "Run QuickBooks syncs",
-    "projects.admin_tools": "Project admin tools (refresh/reset)",
-    "financial.signoff": "Approve or hold crew payments, sign off progress checks",
-  };
-  const capLabel = (c) => CAP_LABELS[c] || c;
-
   // ---- inline-control styling (borderless until hover/focus = "click to edit") ----
   const INPUT = "w-full min-w-[8rem] bg-transparent rounded px-1.5 py-1 text-sm border border-transparent hover:border-black/15 focus:border-black/30 focus:outline-none focus:ring-1 focus:ring-black/10";
   const SELECT = "bg-transparent rounded px-1.5 py-1 text-sm border border-black/10 hover:border-black/25 focus:outline-none focus:ring-1 focus:ring-black/10";
   const BTN = "rounded-lg border border-black/15 px-2.5 py-1 text-xs font-semibold text-ink-800 hover:bg-black/5";
 
-  const ROLE_OPTS = [
-    ["user", "user (office)"], ["admin", "admin"], ["pm", "pm"],
-    ["crew_lead", "crew_lead"], ["crew_foreman", "crew_foreman"],
-  ];
+  // the roles as they are on Roles & Permissions, by their names there
+  const ROLE_OPTS = (roleData.roles || []).length
+    ? roleData.roles.map((r) => [r.name, r.label || r.name])
+    : [["user", "Office staff"], ["admin", "Administrator"], ["pm", "Project manager"], ["crew_lead", "Crew lead"], ["crew_foreman", "Crew foreman"]];
+  const roleName = (n) => (ROLE_OPTS.find(([v]) => v === String(n || "").toLowerCase()) || [])[1] || n;
   const roleOpts = (sel) =>
-    ROLE_OPTS.map(([v, t]) => `<option value="${v}" ${sel === v ? "selected" : ""}>${t}</option>`).join("");
+    ROLE_OPTS.map(([v, t]) => `<option value="${esc(v)}" ${sel === v ? "selected" : ""}>${esc(t)}</option>`).join("");
 
   // The PM/crew link selector for a row, depending on its role.
   const linkSelect = (u) => {
@@ -405,34 +382,38 @@ export async function usersPage(routeFn) {
   document.getElementById("closePermsBtn").addEventListener("click", closePerms);
   document.getElementById("permsCancelBtn").addEventListener("click", closePerms);
 
+  // Grouped like the menu (backend/app/permissions.py CATALOG). Every row says
+  // what the person has now; a change is an exception to their role.
   function renderPermsRows(snapshot) {
-    const overrideMap = {};
-    for (const o of (snapshot.overrides || [])) overrideMap[o.capability] = o.effect;
+    const over = {};
+    for (const o of (snapshot.overrides || [])) over[o.capability] = o.effect;
     const defaults = new Set(snapshot.defaults || []);
-    permsList.innerHTML = (snapshot.all_capabilities || []).map(cap => {
-      const cur = overrideMap[cap] || "default";
-      const defOn = defaults.has(cap);
-      const sel = (v, t) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`;
-      return `
-        <div class="flex items-center justify-between gap-3 py-2">
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-ink-900 truncate">${esc(capLabel(cap))}</div>
-            <div class="text-[11px] text-black/40">${esc(cap)} · role default: <span class="font-semibold ${defOn ? "text-emerald-600" : "text-black/40"}">${defOn ? "ON" : "off"}</span></div>
-          </div>
-          <select class="${SELECT} shrink-0" style="width:9rem;" data-cap-select="${esc(cap)}">
-            ${sel("default", `Default (${defOn ? "on" : "off"})`)}
-            ${sel("allow", "Allow")}
-            ${sel("deny", "Deny")}
-          </select>
-        </div>`;
-    }).join("");
+    const now = new Set(snapshot.effective || []);
+    const isAdmin = snapshot.role === "admin";
+    document.getElementById("permsNote").textContent = isAdmin
+      ? "Administrators have every page and action. To limit someone, change their role first."
+      : `Everything follows the ${roleName(snapshot.role)} role unless you switch it on or off for this person.`;
+    document.getElementById("permsSaveBtn").disabled = isAdmin;
+    permsList.innerHTML = (snapshot.catalog || []).map((sec) => {
+      const items = sec.items.filter((i) => !i.admin_only || isAdmin);
+      if (!items.length) return "";
+      return `<section class="pmx-sec"><h4>${esc(sec.section)}</h4>${items.map((i) => {
+        const cur = over[i.cap] || "default", def = defaults.has(i.cap);
+        const opt = (v, t) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`;
+        return `<div class="pmx-row ${cur !== "default" ? "pmx-ex" : ""}">
+          <span class="pmx-dot ${now.has(i.cap) ? "on" : ""}" title="${now.has(i.cap) ? "On now" : "Off now"}"></span>
+          <div class="min-w-0"><div class="pmx-name">${esc(i.label)}</div><div class="pmx-about">${esc(i.about)}</div></div>
+          ${isAdmin ? `<span class="pmx-on">On</span>` : `<select class="${SELECT} shrink-0" style="width:11rem;" data-cap-select="${esc(i.cap)}" aria-label="${esc(i.label)}">
+            ${opt("default", `From role: ${def ? "on" : "off"}`)}${opt("allow", "On for this person")}${opt("deny", "Off for this person")}</select>`}</div>`;
+      }).join("")}</section>`;
+    }).join("") + (isAdmin ? "" : `<p class="pmx-foot">Users, Roles &amp; Permissions, the 2026 Recap and connecting QuickBooks are for administrators only.</p>`);
   }
 
   async function openPermsForUser(id) {
     const u = users.find(x => String(x.id) === String(id));
     permsUserId = id;
     permsMsg.textContent = "";
-    permsSubtitle.textContent = u ? `${u.email} — role: ${u.role}` : "";
+    permsSubtitle.textContent = u ? `${[u.first_name, u.last_name].filter(Boolean).join(" ") || u.email} · ${roleName(u.role)}` : "";
     permsList.innerHTML = `<div class="text-sm text-black/40 py-4">Loading…</div>`;
     openPerms();
     try { renderPermsRows(await api(`/users/${id}/permissions`)); }
@@ -446,7 +427,7 @@ export async function usersPage(routeFn) {
       if (sel.value === "allow" || sel.value === "deny") overrides.push({ capability: sel.getAttribute("data-cap-select"), effect: sel.value });
     });
     try { await api(`/users/${permsUserId}/permissions`, { method: "PUT", body: JSON.stringify({ overrides }) }); closePerms(); }
-    catch (e) { permsMsg.textContent = "Failed to save permissions."; }
+    catch (e) { permsMsg.textContent = `Couldn't save: ${e?.message || "error"}`; }
   });
 
   // Esc closes any open modal.
@@ -634,8 +615,8 @@ function permsModalHtml() {
           <button id="closePermsBtn" class="rounded-xl border border-black/15 px-3 py-1.5 text-sm font-semibold text-ink-800 hover:bg-black/5">Close</button>
         </div>
         <div class="text-sm text-black/60 mb-3" id="permsSubtitle"></div>
-        <div class="text-xs text-black/50 mb-2">Each capability follows the role's default unless you override it. <span class="font-semibold">Allow</span> grants it, <span class="font-semibold">Deny</span> removes it.</div>
-        <div id="permsList" class="divide-y divide-black/5 border-y border-black/10" style="flex:1 1 auto; min-height:0; overflow-y:auto;"></div>
+        <div class="text-[13px] text-black/60 mb-2" id="permsNote"></div>
+        <div id="permsList" class="border-y border-black/10" style="flex:1 1 auto; min-height:0; overflow-y:auto;"></div>
         <div class="flex justify-end gap-2 pt-3">
           <button class="rounded-xl border border-black/15 px-3 py-1.5 text-sm font-semibold text-ink-800 hover:bg-black/5" type="button" id="permsCancelBtn">Cancel</button>
           <button class="btn-primary" type="button" id="permsSaveBtn">Save permissions</button>

@@ -1,4 +1,3 @@
-import { openDocViewer, DOC_ICON } from "../utils/doc-viewer.js";
 import { openSetupOverlay } from "../utils/setup-overlay.js";
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
@@ -40,12 +39,8 @@ export async function cashflowPage(routeFn) {
             <span class="text-[11px] text-black/40">wks</span>
           </div>
         </div>
-        <label id="cfCountPlansWrap" class="cfx-chk hidden" title="Planned invoices / crew payments / expenses whose dates already passed without being invoiced, paid or spent. Off: listed for follow-up but not counted. On: counted in week 1.">
-          <input id="cfCountPlans" type="checkbox"> Count overdue plans in week 1
-        </label>
         <button id="cfGenerate" class="btn-primary py-2">Generate</button>
         <button id="cfOverhead" class="hidden px-3 py-2 rounded-xl text-sm font-semibold border border-black/15 hover:bg-black/5">Overhead</button>
-        <!-- Compare with B250 removed 2026-11-11: the B250 is no longer read -->
         <button id="cfInfo" type="button" title="How this page works" class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-black/15 text-black/55 hover:bg-black/5">
           <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5" stroke-linecap="round"/><circle cx="12" cy="8" r="0.6" fill="currentColor" stroke="none"/></svg>
         </button>
@@ -63,81 +58,87 @@ export async function cashflowPage(routeFn) {
           <button id="cfInfoClose" class="rounded-xl border border-black/15 px-3 py-1.5 text-sm font-semibold text-ink-800 hover:bg-black/5">Close</button>
         </div>
         <div class="text-sm text-black/70 space-y-4 overflow-y-auto pr-1" style="min-height:0;">
-          <p>This page shows cash two ways, switched at the top left: <span class="font-semibold text-ink-900">Forecast</span> (what's coming) and <span class="font-semibold text-ink-900">Actuals</span> (what already happened). <span class="font-semibold text-ink-900">Compare with B250</span> lines the forecast up against OPI's own 13-week cash sheet and explains every difference.</p>
-
           <div>
-            <div class="font-bold text-ink-900">How the Forecast builds each week</div>
-            <p class="text-black/60">It starts from the opening cash balance, then each week: <span class="font-semibold">opening + cash in − cash out = ending</span>, and the next week opens where the last one ended. Pick 13, 26 or 52 weeks, or type any number.</p>
+            <div class="font-bold text-ink-900 mb-1">The one rule</div>
+            <p class="text-black/65">Each job has three kinds of money: <b>invoices</b>, <b>contract labor</b> and <b>expenses</b> (each expense type on its own). For each one, the page takes the larger of the accepted estimate and the schedule, less what QuickBooks shows. What's left is always in one place:</p>
+            <table class="cfx-rules"><tbody>
+              <tr><th>A week</th><td>It has a date from this week on.</td></tr>
+              <tr><th>Past due</th><td>Its date passed.</td></tr>
+              <tr><th>Not scheduled</th><td>It has no date, or the schedule is short of the estimate.</td></tr>
+            </tbody></table>
+            <p class="text-black/65 mt-1.5">It stays there until it's in QuickBooks or the job is closed out. Closing a job out drops its plans; open QuickBooks invoices and bills stay.</p>
           </div>
 
           <div>
-            <div class="font-bold text-ink-900">Opening balance</div>
-            <p class="text-black/60">The bank balance someone types in <span class="font-semibold">Opening cash</span> at the top, with the date it's as of, then <span class="font-semibold">Save</span> (saved for everyone, and the earlier entries are kept). It isn't read from the QuickBooks bank accounts or the B250. Type a different figure without saving to try a what-if; only this view changes.</p>
+            <div class="font-bold text-ink-900 mb-1">What counts in the balance</div>
+            <p class="text-black/65">The balance starts at the opening cash, then each week adds cash in and takes off cash out. <b>Not scheduled</b> and <b>Past due</b> each have a switch in their column header. "In balance" counts the column before week 1; "Left out" only shows it. The switches change your view, nobody else's.</p>
+            <table class="cfx-rules"><thead><tr><th>Past due</th><th>Counted?</th><th>Why</th></tr></thead><tbody>
+              <tr><td>Open invoices</td><td><b>Yes</b></td><td>Billed, still to collect</td></tr>
+              <tr><td>Open bills</td><td><b>Yes</b></td><td>Owed</td></tr>
+              <tr><td>Crew pay not billed yet</td><td><b>Yes</b></td><td>Owed</td></tr>
+              <tr><td>Planned invoices never sent</td><td>Shown only</td><td>Nobody can pay an invoice they haven't got</td></tr>
+              <tr><td>Planned expenses</td><td>Shown only</td><td>Once the date passes, it's not expected</td></tr>
+            </tbody></table>
+            <p class="text-black/65 mt-1.5">Amounts in <span class="cfx-memo-amt">(brackets)</span> are shown, not counted. To expect one again, give it a new date in Project Setup.</p>
           </div>
 
           <div>
-            <div class="font-bold text-ink-900">What the lines mean, and where each number comes from</div>
-            <ul class="list-disc ml-5 mt-1 space-y-1.5 text-black/60">
-              <li><span class="font-semibold text-ink-900">Committed</span> (in QuickBooks): <em>in</em> = open customer invoices, on the expected-paid date if someone set one, otherwise the QuickBooks due date; <em>out</em> = open bills, on their due date.</li>
-              <li><span class="font-semibold text-ink-900">Scheduled</span> (planned in each project's <span class="font-semibold">Project Setup</span>, not yet in QuickBooks):
-                <ul class="ml-5 mt-1 space-y-1" style="list-style:circle">
-                  <li>Invoices to send: 35/35/30 for larger estimates, one invoice at completion for change orders and small jobs. Mobilization is dated on the job's start date and the Final on its end date, and both move when the dates change. Cash is expected after the measured days customers take to pay (about 30). See the Assumptions page.</li>
-                  <li>Crew pay: the job's crew pay lines in Project Setup. Paid on the every-other-Friday payroll calendar. The Payment Schedule sheets in Drive are read for reference only.</li>
-                  <li>Project expenses: each estimate cost category (rentals, lodging, materials…) spread the way those bills have actually landed on past jobs, and paid after the usual bill-to-payment time. The numbers behind this are on the <a href="#/assumptions" class="text-brand-700 font-semibold hover:underline">Assumptions</a> page.</li>
-                </ul>
-                Each project's plan burns down as QuickBooks invoices, bills and payments arrive, so only what's left shows here. Fix a project's schedule and the forecast follows.<br>
-                <b>Nothing estimated is left out</b> (12/17): for invoices, contract labor and each expense category, the forecast carries the larger of the accepted estimates and the plans, less what QuickBooks already shows. Plan rows with a date sit in their week; the rest (no schedule yet, a schedule short of the estimate, or rows with no date) is in <b>Not scheduled</b>. When QuickBooks passes the estimate, only plan rows still to pay count. Closing the job out drops what's left (real QuickBooks invoices and bills stay).</li>
-              <li><span class="font-semibold text-ink-900">Recurring</span> (estimated): overhead and payroll. Most lines are each account's trailing 12-month QuickBooks spend at the cadence it posts, refreshed on every sync. A few lines have no QuickBooks source and keep the value typed on OPI's B250 (W-2 wages, bonus/commission, Hotel Engine, Chase card); they're tagged <span class="text-[9px] font-bold uppercase tracking-wide text-rose-700 bg-rose-50 border border-rose-200 rounded px-1 py-px">B250 · no source</span> and listed on Data Review.</li>
+            <div class="font-bold text-ink-900 mb-1">Invoices</div>
+            <ul class="list-disc ml-5 space-y-1 text-black/65">
+              <li>A sent invoice sits on its expected-paid date, or its due date if there isn't one. When that date passes, it moves to Past due. A new expected date moves it to that week.</li>
+              <li>If an invoice goes out for a different amount than planned, the difference goes onto the next unsent invoice. Later invoices keep their dates. With none left, the difference is Not scheduled.</li>
+              <li>Held retainage is expected 30 days after the job ends.</li>
             </ul>
           </div>
 
           <div>
-            <div class="font-bold text-ink-900">Reading the grid</div>
-            <ul class="list-disc ml-5 mt-1 space-y-1.5 text-black/60">
-              <li><span class="font-semibold text-ink-900">Confidence dots</span>: committed (in QuickBooks), scheduled (planned), estimated (run-rate).</li>
-              <li><span class="font-semibold text-ink-900">Overdue — expected date passed</span>: open invoices and bills whose date passed are counted in <span class="font-semibold">week 1</span> on a flagged row. Crew payments whose date passed are checked against the crew's QuickBooks payments and dropped when paid. Planned invoices, crew payments and expenses whose date passed sit in the <span class="font-semibold">Past due</span> column on their project's row, <span class="font-semibold">not counted</span> until they get a new date (tick "Count overdue plans in week 1" to move them into week 1). The list above the grid groups them as Invoices, Contract labor and Expenses.</li>
-              <li><span class="font-semibold text-ink-900">After wk N / Not scheduled</span>: dated past the last week shown, and estimate amounts with no date yet. Both are on every project's row; the Ending row there shows cash once they land.</li>
-              <li><span class="font-semibold text-ink-900">Drill in</span>: expand any section; use <span class="font-semibold">⇄</span> to switch views (by vendor / project / type / item); click a project to open its Project Setup in a side panel. Sections you open stay open when the page refreshes in the background.</li>
-              <li><span class="font-semibold text-ink-900">What-if</span>: expand Recurring and type into a weekly cell to see the balance change. Nothing is saved; <span class="font-semibold">Reset to actual</span> undoes it.</li>
-              <li>For crew pay and project expenses across every project by week, see <a href="#/pay-dates" class="text-brand-700 font-semibold hover:underline">Invoice &amp; Pay Dates</a>.</li>
+            <div class="font-bold text-ink-900 mb-1">Contract labor</div>
+            <ul class="list-disc ml-5 space-y-1 text-black/65">
+              <li>Each crew's own bills on that job pay its own pay lines, earliest first. A payment to the crew for another job never covers a line.</li>
+              <li>A crew bill counts once it's entered in QuickBooks. Until it's paid, it shows under Open bills.</li>
+              <li>Within the estimate, money paid ahead comes off the next lines. Once a job is over its estimate, lines still ahead count in full and the job shows "over est."</li>
+              <li>Estimated labor with no pay line is Not scheduled.</li>
             </ul>
           </div>
 
           <div>
-            <div class="font-bold text-ink-900">The Overhead editor</div>
-            <p class="text-black/60">The <span class="font-semibold">Overhead</span> button lists every recurring line by category with a per-week figure and totals. Add, edit or delete lines; changes show in the forecast right away. Each line is tagged by where its number comes from:</p>
-            <ul class="list-disc ml-5 mt-1 space-y-1.5 text-black/60">
-              <li><span class="text-[10px] font-bold uppercase tracking-wide text-black/40 border border-black/15 rounded px-1 py-px">auto</span>: from QuickBooks (trailing 12 months), refreshed on every sync.</li>
-              <li><span class="text-[10px] font-bold uppercase tracking-wide text-amber-700 bg-amber-50 border border-amber-200 rounded px-1 py-px">edited</span>: a QuickBooks line someone adjusted; <span class="font-semibold">↺</span> goes back to the QuickBooks figure.</li>
-              
-              <li><span class="text-[10px] font-bold uppercase tracking-wide text-indigo-700 bg-indigo-100 border border-indigo-200 rounded px-1 py-px">manual</span>: entered in the app by hand.</li>
+            <div class="font-bold text-ink-900 mb-1">Expenses</div>
+            <ul class="list-disc ml-5 space-y-1 text-black/65">
+              <li>Spending uses up the schedule earliest first, for each expense type.</li>
+              <li>Card and check spend has already left the bank. A bill also shows under Open bills until it's paid.</li>
             </ul>
-            <p class="text-black/60 mt-1.5">Deleted lines stay deleted until restored, and <span class="font-semibold">history</span> shows every change.</p>
           </div>
 
           <div>
-            <div class="font-bold text-ink-900">Actuals</div>
-            <p class="text-black/60">Same layout for a past date range: customer payments received <em>in</em>; bill payments and card/check spend <em>out</em>, by the week the cash moved. Lines with no QuickBooks source (W-2 wages, bonus) have no actuals to show.</p>
+            <div class="font-bold text-ink-900 mb-1">Opening cash</div>
+            <p class="text-black/65">Someone types the bank balance and the date it's as of, then <b>Save</b>. It isn't read from QuickBooks. Update it every week: money that moved since that date isn't in the forecast. A figure you type without saving only changes your view.</p>
           </div>
 
           <div>
-            <div class="font-bold text-ink-900">Where the numbers come from</div>
-            <p class="text-black/60">QuickBooks data synced into the app every night (invoices, bills, payments, deposits, bank and card accounts), plus the dates and crews from Ashley's Job Schedule, read the same night. Everything else is entered in the app. Opening this page never calls QuickBooks. To pull the latest, run <span class="font-semibold">Sync transactions now</span> on the QuickBooks page.</p>
+            <div class="font-bold text-ink-900 mb-1">Overhead and payroll</div>
+            <ul class="list-disc ml-5 space-y-1 text-black/65">
+              <li><b>Overhead button</b>: changes a line for good (amount, how often, dates), or adds and removes lines. <b>auto</b> lines follow the last 12 months in QuickBooks, <b>edited</b> and <b>manual</b> ones keep what was typed.</li>
+              <li><b>Typing in the grid</b>: open Recurring overhead and type in a cell to change that line for that one week. The balance changes at once; <b>Save for everyone</b> keeps it.</li>
+              <li>Changed lines are marked and saved cells stay highlighted. <b>history</b> shows who changed what and when. Clear a cell to go back.</li>
+            </ul>
+          </div>
+
+          <div>
+            <div class="font-bold text-ink-900 mb-1">Making changes</div>
+            <p class="text-black/65">Click a project, on its name or any amount. Its Assignment &amp; Schedule opens on the side, with the job's cash and what's past due or not scheduled on top. Change dates and amounts there. <b>Open in Project Setup</b> takes you to the full page.</p>
+          </div>
+
+          <div>
+            <div class="font-bold text-ink-900 mb-1">Reading the page</div>
+            <ul class="list-disc ml-5 space-y-1 text-black/65">
+              <li><b>Dots</b>: black is in QuickBooks, green is scheduled, hollow is estimated.</li>
+              <li><b>⇄</b> switches a section's view: by vendor, project, crew, expense type or category.</li>
+              <li><b>After wk</b>: dated later than the last week shown.</li>
+              <li><b>Actuals</b>: what already happened, by the week the cash moved.</li>
+              <li>QuickBooks is read every night and whenever someone runs a sync. The timing behind planned dates is on the <a href="#/assumptions" class="text-brand-700 font-semibold hover:underline">Assumptions</a> page.</li>
+            </ul>
           </div>
         </div>
-      </div>
-    </div>
-
-    <div id="cfReconModal" class="fixed inset-0 hidden items-center justify-center bg-black/40 p-4" style="z-index:70;">
-      <div class="card p-6 flex flex-col" style="width:100%;max-width:64rem;max-height:90vh;overflow:hidden;">
-        <div class="flex items-start justify-between gap-3 mb-2">
-          <div>
-            <div class="text-lg font-extrabold">Why the app's cash flow differs from OPI's B250</div>
-            <div id="cfReconSub" class="text-xs text-black/50"></div>
-          </div>
-          <button id="cfReconClose" class="rounded-xl border border-black/15 px-3 py-1.5 text-sm font-semibold text-ink-800 hover:bg-black/5">Close</button>
-        </div>
-        <div id="cfReconBody" class="overflow-y-auto pr-1 text-sm" style="min-height:0;">Loading…</div>
       </div>
     </div>
 
@@ -158,8 +159,6 @@ export async function cashflowPage(routeFn) {
 
 
     <div id="cfKpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
-
-    <div id="cfAlerts" class="cfx-alerts"></div>
 
     <div class="card p-0" style="overflow:clip">
       <div id="cfHead" class="hidden" style="position:sticky;top:0;z-index:6;overflow:hidden;background:#fff;border-bottom:1px solid rgba(0,0,0,.1);box-shadow:0 2px 4px -2px rgba(0,0,0,.08)"></div>
@@ -219,7 +218,6 @@ export async function cashflowPage(routeFn) {
   const horizonWrap = document.getElementById("cfHorizon");
   const horizonWeeks = document.getElementById("cfHorizonWeeks");
 
-  let lastBacklog = null; // most recent Forecast backlog (Not scheduled yet)
   // Which grid sections are expanded / which view (⇄) each shows — kept across
   // re-renders so a background refresh doesn't collapse what you opened.
   const expanded = new Set(), viewOf = {};
@@ -279,30 +277,37 @@ export async function cashflowPage(routeFn) {
   //    unbounded weekly horizon, real bank anchor, option-a backlog) ──────────
   function renderForecastV2(d) {
     const isActuals = d.mode === "actuals";
-    // Past-due column: everything dated before the current week, in its own
-    // leading column so week 1 shows only its true Sat–Fri items. (Actuals are
-    // all historical — no past-due.)
-    // 12/17: Past due = each project's overdue plans NOT counted (grey; tick
-    // "Count overdue plans in week 1" and they move into week 1 on their row).
-    // After the weeks: "After wk N" (dated past the horizon) and "Not scheduled"
-    // (estimate amounts with no date yet), so every planned dollar is on the page.
-    const hasPD = !isActuals && (Math.abs(d.inflow.pastdue_total || 0) > 0.5 || Math.abs(d.outflow.pastdue_total || 0) > 0.5);
+    // Not scheduled | Past due | weeks | After wk N (12/22, owner; the rules are in
+    // docs/cashflow-rules.md and the info panel). A switch in each of the first two
+    // headers puts the column into the balance or leaves it out. Bracketed =
+    // shown, not counted (past-due plans that aren't expected any more: invoices
+    // never sent, expenses whose date passed).
+    const pre = (d.summary && d.summary.pre) || {};
+    const pdOn = !!(pre.pastdue && pre.pastdue.counted), usOn = !!(pre.unsched && pre.unsched.counted);
+    const hasPD = !isActuals;
     const hasTail = !isActuals;
     const PD_BG = "#fbf6ea", PD_SEP = "border-right:2px solid rgba(0,0,0,.18)";
     const TAIL_BG = "#f6f7fb", TAIL_SEP = "border-left:2px solid rgba(0,0,0,.18)";
     const memo = (v) => (v != null && Math.abs(v) > 0.5) ? `<span class="cfx-memo-amt">(${Math.round(v).toLocaleString("en-US")})</span>` : `<span class="text-black/20">–</span>`;
-    const pdCell = (v, extraCls = "") => hasPD
-      ? `<td class="px-2 py-1 text-right whitespace-nowrap ${extraCls}" style="font-variant-numeric:tabular-nums;${PD_SEP};background:${PD_BG}">${memo(v)}</td>` : "";
+    const US_BG = "#fdf8ee";
+    // a net amount left out of the balance: grey, signed, no brackets
+    const memoNet = (v) => (v != null && Math.abs(v) > 0.5) ? `<span class="cfx-memo-amt" title="Not counted">${v < 0 ? "−" : "+"}${Math.abs(Math.round(v)).toLocaleString("en-US")}</span>` : `<span class="text-black/20">–</span>`;
+    const preVal = (v, on) => v == null ? "" : (on ? cell(v) : memo(v));
+    // a row's Not scheduled and Past due cells (pdCounts: false = never counted)
+    const usCell = (v, extraCls = "") => hasPD
+      ? `<td class="px-2 py-1 text-right whitespace-nowrap ${extraCls}" style="font-variant-numeric:tabular-nums;background:${US_BG}">${preVal(v, usOn)}</td>` : "";
+    const pdCell = (v, extraCls = "", pdCounts = true, notCounted = 0) => hasPD
+      ? `<td class="px-2 py-1 text-right whitespace-nowrap ${extraCls}" style="font-variant-numeric:tabular-nums;${PD_SEP};background:${PD_BG}">${preVal(v, pdOn && pdCounts)}${notCounted > 0.5 ? `<div class="cfx-memo-sub" title="Past due and not counted: planned invoices never sent, or planned expenses whose date passed">${memo(notCounted)}</div>` : ""}</td>` : "";
     const tailCells = (bey, uns, extraCls = "") => hasTail
-      ? `<td class="px-2 py-1 text-right whitespace-nowrap ${extraCls}" style="font-variant-numeric:tabular-nums;${TAIL_SEP};background:${TAIL_BG}">${bey == null ? "" : cell(bey)}</td>`
-        + `<td class="px-2 py-1 text-right whitespace-nowrap ${extraCls}" style="font-variant-numeric:tabular-nums;background:${TAIL_BG}">${uns == null ? "" : cell(uns)}</td>` : "";
-    const extra = (hasPD ? 1 : 0) + (hasTail ? 2 : 0);
+      ? `<td class="px-2 py-1 text-right whitespace-nowrap ${extraCls}" style="font-variant-numeric:tabular-nums;${TAIL_SEP};background:${TAIL_BG}">${bey == null ? "" : cell(bey)}</td>` : "";
+    const extra = (hasPD ? 2 : 0) + (hasTail ? 1 : 0);
 
+    const sw = (key, on, what) => `<button type="button" class="cfx-sw ${on ? "on" : ""}" role="switch" aria-checked="${on}" data-cf-switch="${key}" title="${on ? `${what} is counted in the balance before week 1. Click to leave it out.` : `${what} is shown but not in the balance. Click to count it before week 1.`}"><i></i>${on ? "In balance" : "Left out"}</button>`;
     const pdHead = hasPD
-      ? `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;${PD_SEP};background:${PD_BG}" title="Planned invoices, crew payments and expenses whose dates passed. Not in the totals: tick Count overdue plans in week 1 to count them."><div>Past due</div><div class="text-[10px] font-normal text-black/40">not counted</div></th>` : "";
+      ? `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;background:${US_BG}" title="What the accepted estimates still expect that has no date yet. It stays here until it's dated in Project Setup or the job is closed out."><div>Not scheduled</div>${sw("us", usOn, "Not scheduled")}</th>`
+        + `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;${PD_SEP};background:${PD_BG}" title="Dates that passed. Counted: open invoices, open bills and crew pay still owed. Shown only: planned invoices never sent and planned expenses that didn't happen."><div>Past due</div>${sw("pd", pdOn, "Past due")}</th>` : "";
     const tailHead = hasTail
-      ? `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;${TAIL_SEP};background:${TAIL_BG}" title="Dated after the last week shown"><div>After wk ${d.weeks}</div><div class="text-[10px] font-normal text-black/40">later dates</div></th>`
-        + `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;background:${TAIL_BG}" title="Estimate amounts with no date yet: contract not on the invoice schedule, contract labor not on a crew pay schedule, expenses not on the expense schedule. Counted until the job is closed out."><div>Not scheduled</div><div class="text-[10px] font-normal text-black/40">no date yet</div></th>` : "";
+      ? `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;${TAIL_SEP};background:${TAIL_BG}" title="Dated after the last week shown"><div>After wk ${d.weeks}</div><div class="text-[10px] font-normal text-black/40">later dates</div></th>` : "";
     const weekCols = d.week_ends.map((w, i) => {
       const [, m, day] = w.split("-");
       return `<th class="px-2 py-2 text-right whitespace-nowrap font-semibold" style="position:sticky;top:0;z-index:4;background:#fff"><div>${m}/${day}</div><div class="text-[10px] font-normal text-black/40">Wk ${i + 1}</div></th>`;
@@ -311,13 +316,25 @@ export async function cashflowPage(routeFn) {
     // numeric cells tagged with week (+ row id) so the live what-if can update them
     const numCellsR = (arr, rowId, cls = "") => arr.map((v, w) =>
       `<td class="px-2 py-1 text-right whitespace-nowrap ${cls}" data-w="${w}"${rowId ? ` data-r="${rowId}"` : ""} style="font-variant-numeric:tabular-nums">${cell(v)}</td>`).join("");
-    // editable recurring cells — type a number to see the cash impact (what-if)
-    const editCellsR = (arr) => arr.map((v, w) =>
-      `<td class="px-2 py-1 text-right whitespace-nowrap cf-recedit" data-w="${w}" contenteditable="true" spellcheck="false" style="font-variant-numeric:tabular-nums;outline:none;cursor:text;background:#fffdf0;border:1px dashed rgba(0,0,0,.12)">${Math.round(v)}</td>`).join("");
+    // overhead cells: type an amount for one week. It changes the balance at once
+    // (not saved until Save); a saved one stays highlighted with who and when.
+    const editCellsR = (r) => r.weekly.map((v, w) => {
+      const e = (r.edits || {})[w];
+      const tip = e ? `${fmtMoney(e.amount)} this week, typed by ${e.by || "someone"}${e.at ? ` on ${mdY(e.at)}` : ""}. Usually ${fmtMoney(e.was)}. Clear the cell to go back.` : "Type an amount for this week";
+      return `<td class="px-2 py-1 text-right whitespace-nowrap cf-recedit ${e ? "cfx-typed" : ""}" data-w="${w}" data-oid="${r.id}" data-v="${v}" data-was="${e ? e.was : v}"${e ? ` data-typed="1"` : ""} title="${escapeHtml(tip)}" contenteditable="true" spellcheck="false">${Math.round(v)}</td>`;
+    }).join("");
 
-    const rowV2 = (label, pdv, weekly, { bold = false, bg = "#ffffff", rowId = "", tail = [null, null] } = {}) => `<tr>
+    // balance rows (Opening / Surplus / Ending) carry their own values in the two
+    // columns before week 1: bal = [not scheduled value, past due value, and whether each is left out]
+    const rowV2 = (label, pdv, weekly, { bold = false, bg = "#ffffff", rowId = "", tail = [null, null], bal = null, memoPd = 0 } = {}) => {
+      const b = bold ? "font-semibold" : "";
+      const preCells = bal
+        ? (hasPD ? `<td class="px-2 py-1 text-right whitespace-nowrap ${b}" style="font-variant-numeric:tabular-nums;background:${US_BG}">${bal[0] == null ? "" : (bal[2] ? memoNet(bal[0]) : cell(bal[0]))}</td><td class="px-2 py-1 text-right whitespace-nowrap ${b}" style="font-variant-numeric:tabular-nums;${PD_SEP};background:${PD_BG}">${bal[1] == null ? "" : (bal[3] ? memoNet(bal[1]) : cell(bal[1]))}</td>` : "")
+        : usCell(tail[1], b) + pdCell(pdv, b, true, memoPd);
+      return `<tr>
         <td class="py-1 pr-3 ${bold ? "font-bold" : ""} whitespace-nowrap" style="${STICKY}background:${bg};padding-left:0.75rem">${escapeHtml(label)}</td>
-        ${pdCell(pdv, bold ? "font-semibold" : "")}${numCellsR(weekly, rowId, bold ? "font-semibold" : "")}${tailCells(tail[0], tail[1], bold ? "font-semibold" : "")}</tr>`;
+        ${preCells}${numCellsR(weekly, rowId, b)}${tailCells(tail[0], null, b)}</tr>`;
+    };
 
     // confidence tiers: how firm a section's cash is (committed QBO > scheduled
     // app plans > estimated run-rate). Shades the section row + a dot.
@@ -326,74 +343,62 @@ export async function cashflowPage(routeFn) {
       scheduled: { dot: "bg-emerald-500", bg: "#f0f8f2", name: "Scheduled" },
       estimated: { dot: "border-[1.5px] border-black/40", bg: "#f7f7f8", name: "Estimated" },
     };
-    const flagRow = (r, view = "", group = "") => {
-      const isMemo = r.flag === "memo";
-      return `<tr class="cfx-flagrow ${isMemo ? "cfx-memo" : ""}"${view ? ` data-flagview="${view}" data-flaggroup="${group}"` : ""}${view === "b" ? ` style="display:none"` : ""}>
-        <td class="py-1 pr-3 whitespace-nowrap" style="${STICKY}padding-left:2.25rem"><button type="button" data-cf-overdue class="cfx-flaglink" title="${isMemo ? "Not counted in the totals — open the follow-up list" : "Counted in week 1 — open the follow-up list"}">${escapeHtml(r.label)}</button></td>
-        ${pdCell(null)}${r.weekly.map((v) => `<td class="px-2 py-1 text-right whitespace-nowrap" style="font-variant-numeric:tabular-nums">${v ? (isMemo ? `<span class="cfx-memo-amt">(${Math.round(v).toLocaleString("en-US")})</span>` : cell(v)) : `<span class="text-black/20">–</span>`}</td>`).join("")}${tailCells(null, null)}</tr>`;
-    };
-    const detailV2 = (rows, group, view = "", editable = false, tab = "") => rows.filter(r => !r.flag).map(r => {
-      const lbl = (r.link_id && r.is_project)
-        ? projA(r.link_id, r.label, tab, "text-blue-700 hover:underline")
-        : escapeHtml(r.label);
-      const cells = editable ? editCellsR(r.weekly) : numCells(r.weekly, "text-black/60");
-      return `<tr class="cf-detail" data-group="${group}"${view ? ` data-view="${view}"` : ""} style="display:none">
-        <td class="py-1 pr-3 text-black/60 whitespace-nowrap" style="${STICKY}background:#fbfbfb;padding-left:2.25rem">${lbl}</td>
-        ${pdCell(r.pastdue || 0, "text-black/60")}${cells}${tailCells(r.beyond || 0, r.unsched || 0, "text-black/60")}</tr>`;
+    const TAB = { ar: "invoice", scheduled: "invoice", crew: "crew", expenses: "expense" };
+    const detailV2 = (rows, group, view, s) => rows.map(r => {
+      const isRec = s.key === "recurring", tab = TAB[s.key] || "";
+      const isProj = !!(r.link_id && r.is_project);
+      const lbl = isProj ? projA(r.link_id, r.label, tab, "text-blue-700 hover:underline") : escapeHtml(r.label);
+      const typed = Object.keys(r.edits || {}).length;
+      const recBits = isRec && r.id ? `${typed || r.changed ? ` <span class="cfx-chg" title="${escapeHtml(r.changed && r.seed ? `Changed from the QuickBooks figure, ${fmtMoney(r.seed.amount)} ${r.seed.cadence}` : "Has weeks typed by hand")}">changed</span>` : ""} <button type="button" class="cfx-hist" data-cf-hist="${r.id}" title="Every change to this line">history</button>` : "";
+      // a vendor's past-due bills, on hover (bills with no project have nothing to open)
+      const late = !isProj && s.key === "ap" && r.pastdue > 0.5 ? ((d.overdue && d.overdue.items) || []).filter(i => i.kind === "ap" && i.label === r.label) : [];
+      const lateTip = late.length ? ` title="${escapeHtml(late.map(i => `Bill ${i.doc ? `#${i.doc} ` : ""}due ${mdY(i.due)}: ${fmtMoney(i.amount)}${i.project ? ` (${i.project})` : ""}`).join("\n"))}"` : "";
+      const over = r.over > 0.5 ? ` <span class="cfx-chg cfx-chg-red" title="QuickBooks plus what's still planned is ${fmtMoney(r.over)} more than the estimate">$${Math.round(r.over).toLocaleString("en-US")} over est.</span>` : "";
+      const cells = isRec && r.id ? editCellsR(r) : numCells(r.weekly, "text-black/60");
+      return `<tr class="cf-detail${isProj && !isActuals ? " cfx-open" : ""}" data-group="${group}"${view ? ` data-view="${view}"` : ""}${isProj && !isActuals ? ` data-cf-row="${escapeHtml(r.link_id)}" data-cf-rowname="${escapeHtml(r.label || "")}" data-cf-rowtab="${tab}"` : ""} style="display:none">
+        <td class="py-1 pr-3 text-black/60 whitespace-nowrap" style="${STICKY}background:#fbfbfb;padding-left:2.25rem"${lateTip}>${lbl}${over}${recBits}</td>
+        ${usCell(isRec ? null : (r.unsched || 0), "text-black/60")}${pdCell(isRec ? null : (r.pastdue || 0), "text-black/60", s.pd_counts !== false)}${cells}${tailCells(isRec ? null : (r.beyond || 0), null, "text-black/60")}</tr>`;
     }).join("");
     const secRow = (s, group) => {
       const t = TIER[s.tier] || TIER.scheduled;
+      const isRec = s.key === "recurring";
+      // overhead opens by line: that's where a week's amount is typed and saved
+      if (isRec && !isActuals && s.alt_rows) s = { ...s, rows: s.alt_rows, alt_rows: s.rows, view_a: "By line", view_b: "By category" };
       const hasRows = s.rows && s.rows.length;
       const hasAlt = s.alt_rows && s.alt_rows.length;
-      const isRec = s.key === "recurring";  // recurring category cells are editable (what-if)
       const chev = (hasRows || hasAlt) ? `<button data-toggle="${group}" class="mr-1 text-black/40 hover:text-black" style="font-size:11px">▸</button>` : "";
       const dot = `<span class="inline-block w-2 h-2 rounded-full align-middle mr-1.5 ${t.dot}"></span>`;
       const vt = hasAlt ? ` <button data-view-toggle="${group}" data-va="${escapeHtml(s.view_a || "A")}" data-vb="${escapeHtml(s.view_b || "B")}" class="ml-1 align-middle text-[10px] font-bold text-blue-600 border border-blue-200 rounded px-1.5 py-0.5 hover:bg-blue-50">${escapeHtml(s.view_a || "A")} ⇄</button>` : "";
-      const editHint = isRec ? ` <span class="text-[10px] font-semibold text-amber-700">✎ edit cells for what-if</span>` : "";
-      const label = `<td class="py-1 pr-3 whitespace-nowrap" style="${STICKY}background:${t.bg};padding-left:1.5rem">${chev}${dot}${escapeHtml(s.label)}${vt}${editHint}</td>`;
-      const tab = group.startsWith("inv") ? "invoice" : "crew";
-      const detA = hasRows ? detailV2(s.rows, group, hasAlt ? "a" : "", isRec, tab) : "";
-      const detB = hasAlt ? detailV2(s.alt_rows, group, "b", isRec, tab) : "";  // recurring: both views editable
+      const label = `<td class="py-1 pr-3 whitespace-nowrap" style="${STICKY}background:${t.bg};padding-left:1.5rem">${chev}${dot}${escapeHtml(s.label)}${vt}</td>`;
+      const detA = hasRows ? detailV2(s.rows, group, hasAlt ? "a" : "", s) : "";
+      const detB = hasAlt ? detailV2(s.alt_rows, group, "b", s) : "";
       const totalCells = isRec ? numCellsR(s.weekly_totals, "recTotal") : numCells(s.weekly_totals);
-      // flagged overdue rows stay visible (not hidden behind the chevron)
-      const flagsA = (s.rows || []).filter(r => r.flag).map(r => flagRow(r, hasAlt ? "a" : "", group)).join("");
-      const flagsB = hasAlt ? (s.alt_rows || []).filter(r => r.flag).map(r => flagRow(r, "b", group)).join("") : "";
-      return `<tr>${label}${pdCell(s.pastdue || 0)}${totalCells}${tailCells(isRec ? null : (s.beyond || 0), isRec ? null : (s.unsched || 0))}</tr>` + flagsA + flagsB + detA + detB;
+      return `<tr>${label}${usCell(isRec ? null : (s.unsched || 0))}${pdCell(isRec ? null : (s.pastdue || 0), "", s.pd_counts !== false)}${totalCells}${tailCells(isRec ? null : (s.beyond || 0), null)}</tr>` + detA + detB;
     };
     const inSecs = d.inflow.sections.map((s, i) => secRow(s, `inv2_${i}`)).join("");
     const outSecs = d.outflow.sections.map((s, i) => secRow(s, `outv2_${i}`)).join("");
     const legend = ["committed", "scheduled", "estimated"].map(k =>
       `<span class="inline-flex items-center gap-1.5 text-[11px] text-black/55"><span class="inline-block w-2 h-2 rounded-full ${TIER[k].dot}"></span>${TIER[k].name}</span>`).join("");
 
-    // freshness + backlog strip
+    // freshness
     const c = d.cache || {};
     const stamp = c.computed_at ? new Date(c.computed_at + "Z").toLocaleString() : "never";
     const fresh = c.computing
       ? `<span class="inline-flex items-center gap-1.5 text-amber-700"><span class="cf-spin animate-spin inline-block h-3 w-3 rounded-full border-2 border-amber-500 border-t-transparent"></span>Updating scheduled cash…</span>`
       : `<span class="text-black/50">Scheduled cash as of <b class="text-black/70">${stamp}</b>${c.stale ? ` <span class="text-amber-700 font-semibold">· stale</span>` : ""}</span>`;
-    const bk = d.backlog || { in: 0, out: 0 };
-    lastBacklog = bk;
-    const hasBk = (bk.count || 0) > 0 || (bk.in || 0) > 0.5 || (bk.out || 0) > 0.5;
-    const backlogChip = hasBk
-      ? `<button data-cf-backlog class="text-left text-[12px] text-black/70 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 hover:bg-amber-100">
-           <b class="text-amber-800">Not scheduled yet</b> · ${bk.count || 0} project${bk.count === 1 ? "" : "s"}
-           <span class="text-black/55"> — to bill ${fmtMoney(bk.in || 0)} · to pay ${fmtMoney(bk.out || 0)}</span>
-           <span class="text-brand-700 font-semibold ml-1">view →</span>
-         </button>`
-      : "";
 
     const strip = isActuals
       ? `<div class="px-1 pb-3 text-[12px] text-black/50">Realized cash — actual customer payments in, bill payments &amp; card/check spend out, by the week they cleared. Click a project to open it.</div>`
       : `<div class="flex flex-wrap items-center justify-between gap-3 px-1 pb-3">
         <div class="text-[12px]">${fresh} <button data-cf-refresh class="ml-2 font-semibold text-brand-700 hover:underline">↻ Refresh schedules</button></div>
         <div class="flex items-center gap-3">${legend}</div>
-        ${backlogChip}
       </div>`;
     grid.innerHTML = `
       ${strip}
       <div data-cf-whatif class="hidden items-center gap-2 mb-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-[12px] text-amber-900">
-        <b>What-if mode</b> — showing a hypothetical balance from your recurring edits (not saved).
-        <button data-cf-whatif-reset class="ml-auto font-bold text-brand-700 hover:underline">Reset to actual</button>
+        <span data-cf-whatif-n></span>
+        <button data-cf-whatif-save class="ml-auto btn-primary py-1 px-3 text-[12px]">Save for everyone</button>
+        <button data-cf-whatif-reset class="font-bold text-brand-700 hover:underline">Undo</button>
       </div>
       <table class="text-sm" style="border-collapse:separate;border-spacing:0;min-width:${300 + (d.weeks + extra) * 68}px">
         <thead>
@@ -403,27 +408,30 @@ export async function cashflowPage(routeFn) {
           </tr>
         </thead>
         <tbody>
-          ${rowV2("Opening Cash Balance", null, d.summary.opening, { bold: true, bg: "#f8fafc", rowId: "opening" })}
+          ${rowV2("Opening Cash Balance", null, d.summary.opening, { bold: true, bg: "#f8fafc", rowId: "opening",
+               bal: [pre.start ?? null, pre.unsched ? pre.unsched.ending : null, false, false] })}
 
           ${sectionHeader("CASH INFLOW", d.weeks + extra)}
-          ${rowV2(d.inflow.label, d.inflow.pastdue_total, d.inflow.weekly_totals, { bold: true, bg: "#f4f7f5", tail: [d.inflow.beyond_total || 0, d.inflow.unsched_total || 0] })}
+          ${rowV2(d.inflow.label, d.inflow.pastdue_total, d.inflow.weekly_totals, { bold: true, bg: "#f4f7f5", memoPd: d.inflow.pastdue_memo || 0, tail: [d.inflow.beyond_total || 0, d.inflow.unsched_total || 0] })}
           ${inSecs}
 
           ${sectionHeader("CASH OUTFLOW", d.weeks + extra)}
-          ${rowV2(d.outflow.label, d.outflow.pastdue_total, d.outflow.weekly_totals, { bold: true, bg: "#fff7f7", rowId: "outTotal", tail: [d.outflow.beyond_total || 0, d.outflow.unsched_total || 0] })}
+          ${rowV2(d.outflow.label, d.outflow.pastdue_total, d.outflow.weekly_totals, { bold: true, bg: "#fff7f7", rowId: "outTotal", memoPd: d.outflow.pastdue_memo || 0, tail: [d.outflow.beyond_total || 0, d.outflow.unsched_total || 0] })}
           ${outSecs}
 
           <tr><td colspan="${1 + extra + d.weeks}" class="pt-2"></td></tr>
           ${rowV2("Total Surplus / (Deficit)", null, d.summary.surplus, { bold: true, bg: "#f8fafc", rowId: "surplus",
-               tail: [(d.inflow.beyond_total || 0) - (d.outflow.beyond_total || 0), (d.inflow.unsched_total || 0) - (d.outflow.unsched_total || 0)] })}
+               tail: [(d.inflow.beyond_total || 0) - (d.outflow.beyond_total || 0), null],
+               bal: [pre.unsched ? pre.unsched.net : null, pre.pastdue ? pre.pastdue.net : null, !usOn, !pdOn] })}
           ${rowV2("Ending Cash Balance", null, d.summary.ending, { bold: true, bg: "#eef2ff", rowId: "ending",
-               tail: [d.summary.after_beyond ?? null, d.summary.all_in ?? null] })}
+               tail: [d.summary.after_beyond ?? null, null],
+               bal: [pre.unsched ? pre.unsched.ending : null, pre.pastdue ? pre.pastdue.ending : null, false, false] })}
         </tbody>
       </table>
       ${!isActuals ? `<div class="text-[11px] text-black/45 mt-2 px-1 space-y-1">
-        <div>Week 1 opens at your bank balance — nothing is settled into it. <span class="cfx-legend-od"></span> rows are open QuickBooks invoices and bills past their date, counted in week 1.</div>
-        <div><b>Past due</b> <span class="cfx-memo-amt">(amounts)</span>: each project's planned invoices, crew payments and expenses whose dates passed, shown but <b>not counted</b>. Tick <b>Count overdue plans in week 1</b> and they move into week 1 on the same project's row.</div>
-        <div><b>After wk ${d.weeks}</b>: dated later than the last week shown. <b>Not scheduled</b>: what each job's accepted estimates still expect with no date yet (contract not on the invoice schedule, contract labor not on a crew pay schedule, expenses not on the expense schedule, or plans without a date). It stays until the job gets dates or is closed out. The Ending row there shows cash once those land (overhead isn't carried past the last week).</div>
+        <div>The balance starts at the bank balance, takes in Not scheduled and Past due when their switch says "In balance", then runs week by week. <span class="cfx-memo-amt">(Bracketed)</span> amounts are shown, not counted.</div>
+        <div>Click a project to open its Assignment &amp; Schedule, with why it's past due or not scheduled on top. The ⓘ button above has all the rules.</div>
+        <div><b>After wk ${d.weeks}</b>: dated later than the last week shown; the Ending row there is cash once those land too (overhead isn't carried past the last week).</div>
       </div>` : ""}`;
     // expand/collapse + view-toggle (by vendor/project or project/type). Detail
     // rows carry data-view; only the current view shows when a group is expanded.
@@ -448,25 +456,19 @@ export async function cashflowPage(routeFn) {
       btn.textContent = (viewOf[g] === "b" ? btn.dataset.vb : btn.dataset.va) + " ⇄";
       applyDetail(g);
       resyncHead();
-      grid.querySelectorAll(`[data-flaggroup="${g}"]`).forEach(r => { r.style.display = r.dataset.flagview === (viewOf[g] || "a") ? "table-row" : "none"; });
-      if (g === recGroup) recomputeWhatIf();  // what-if follows the visible recurring view
     }));
     const rb = grid.querySelector("[data-cf-refresh]");
     if (rb) rb.addEventListener("click", refreshSchedules);
-    const bb = grid.querySelector("[data-cf-backlog]");
-    if (bb) bb.addEventListener("click", () => {
-      const ub = document.getElementById("cfUnschedBox");
-      if (ub) { ub.open = true; ub.scrollIntoView({ behavior: "smooth", block: "start" }); }
-    });
-    grid.querySelectorAll("[data-cf-overdue]").forEach(b => b.addEventListener("click", () => {
-      const od = document.getElementById("cfOverdueBox");
-      if (od) { od.open = true; od.scrollIntoView({ behavior: "smooth", block: "start" }); }
-    }));
     // clicking a project → its Project Setup (assignment & schedule) in the
     // right-side overlay (ctrl/cmd-click opens Project Setup itself)
-    grid.querySelectorAll("a[data-cf-proj]").forEach(a => a.addEventListener("click", (e) => openInSetup(e, a)));
+    grid.querySelectorAll("a[data-cf-proj]").forEach(a => a.addEventListener("click", (e) => { e.stopPropagation(); openInSetup(e, a); }));
+    // …and so does any amount on its row
+    grid.querySelectorAll("tr[data-cf-row]").forEach(tr => tr.addEventListener("click", (e) => {
+      if (e.target.closest("a, button") || String(window.getSelection() || "")) return;
+      openJob(tr.dataset.cfRow, tr.dataset.cfRowname, tr.dataset.cfRowtab);
+    }));
 
-    // ── live what-if: edit a recurring cell → re-roll the balance (not saved) ──
+    // ── overhead typed in the grid: the balance re-rolls at once; Save keeps it ──
     const wWeeks = d.weeks;
     const inflowTotal = d.inflow.weekly_totals;
     const recIdx = d.outflow.sections.findIndex(s => s.key === "recurring");
@@ -479,13 +481,20 @@ export async function cashflowPage(routeFn) {
     const setRow = (rowId, arr) => grid.querySelectorAll(`td[data-r="${rowId}"]`).forEach(td => {
       td.innerHTML = cell(arr[+td.getAttribute("data-w")]);
     });
+    let pendingOverhead = [];
     function recomputeWhatIf() {
-      // sum only the CURRENTLY SHOWN recurring view's cells (both views are
-      // editable but each reconciles to the same total — never sum both).
-      const view = recGroup ? (viewOf[recGroup] || "a") : "a";
-      const newRec = new Array(wWeeks).fill(0);
-      grid.querySelectorAll(`.cf-detail[data-group="${recGroup}"][data-view="${view}"] td.cf-recedit`).forEach(td => {
-        newRec[+td.getAttribute("data-w")] += parseFloat((td.textContent || "").replace(/[^0-9.\-]/g, "")) || 0;
+      const newRec = [...baseRecurring];
+      const dirty = [];
+      grid.querySelectorAll(`.cf-detail[data-group="${recGroup}"] td.cf-recedit`).forEach(td => {
+        const raw = (td.textContent || "").trim(), base = parseFloat(td.dataset.v) || 0;
+        const typed = parseFloat(raw.replace(/[^0-9.\-]/g, ""));
+        // an emptied cell goes back to the line's regular amount
+        const v = Number.isNaN(typed) ? parseFloat(td.dataset.was) || 0 : typed;
+        const ch = Number.isNaN(typed) ? !!td.dataset.typed : Math.abs(v - Math.round(base)) > 0.5;
+        td.classList.toggle("cfx-dirty", ch);
+        if (!ch) return;
+        newRec[+td.dataset.w] += v - base;
+        dirty.push({ id: +td.dataset.oid, week_end: d.week_ends[+td.dataset.w], amount: Number.isNaN(typed) ? null : v, was: parseFloat(td.dataset.was) || 0 });
       });
       const outTotal = [], surplus = [], opening = [], ending = [];
       let bal = opening0;
@@ -497,12 +506,28 @@ export async function cashflowPage(routeFn) {
       }
       setRow("recTotal", newRec); setRow("outTotal", outTotal);
       setRow("surplus", surplus); setRow("opening", opening); setRow("ending", ending);
-      const changed = newRec.some((v, w) => Math.abs(v - (baseRecurring[w] || 0)) > 0.5);
-      if (whatifBar) { whatifBar.classList.toggle("hidden", !changed); whatifBar.classList.toggle("flex", changed); }
+      pendingOverhead = dirty;
+      if (whatifBar) {
+        whatifBar.classList.toggle("hidden", !dirty.length); whatifBar.classList.toggle("flex", !!dirty.length);
+        whatifBar.querySelector("[data-cf-whatif-n]").innerHTML = `<b>${dirty.length} overhead change${dirty.length === 1 ? "" : "s"}, not saved.</b> The balance below already includes ${dirty.length === 1 ? "it" : "them"}.`;
+      }
     }
     grid.querySelectorAll("td.cf-recedit").forEach(td => td.addEventListener("input", recomputeWhatIf));
     const wreset = grid.querySelector("[data-cf-whatif-reset]");
-    if (wreset) wreset.addEventListener("click", () => renderForecastV2(d));
+    if (wreset) wreset.addEventListener("click", () => { overheadBusy = false; renderForecastV2(d); });
+    const wsave = grid.querySelector("[data-cf-whatif-save]");
+    if (wsave) wsave.addEventListener("click", async () => {
+      if (!pendingOverhead.length) return;
+      wsave.disabled = true; wsave.textContent = "Saving…";
+      try { await api("/cashflow/overhead/weeks", { method: "POST", body: JSON.stringify({ items: pendingOverhead }) }); overheadBusy = false; lastSig = null; await load(true); }
+      catch (err) { wsave.disabled = false; wsave.textContent = "Save for everyone"; alert("Couldn't save: " + (err?.message || "error")); }
+    });
+    grid.querySelectorAll("td.cf-recedit").forEach(td => {
+      td.addEventListener("focus", () => { overheadBusy = true; });
+      td.addEventListener("blur", () => { overheadBusy = pendingOverhead.length > 0; });
+      td.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); td.blur(); } });
+    });
+    grid.querySelectorAll("[data-cf-hist]").forEach(b => b.addEventListener("click", () => openOverheadHistory(b, d)));
     // re-open what was expanded before this render (background refreshes re-render)
     [...expanded].forEach((g) => {
       const btn = grid.querySelector(`[data-toggle="${g}"]`);
@@ -511,7 +536,6 @@ export async function cashflowPage(routeFn) {
       if (viewOf[g] === "b") {
         const vt = grid.querySelector(`[data-view-toggle="${g}"]`);
         if (vt) vt.textContent = vt.dataset.vb + " ⇄";
-        grid.querySelectorAll(`[data-flaggroup="${g}"]`).forEach(r => { r.style.display = r.dataset.flagview === "b" ? "table-row" : "none"; });
       }
       applyDetail(g);
     });
@@ -521,126 +545,55 @@ export async function cashflowPage(routeFn) {
   // (old Forecast/Actuals renderers removed — both views now use renderForecastV2)
 
   // ── Opening cash: the balance a person types (2026-11-15) ──
-  const countPlansEl = document.getElementById("cfCountPlans");
-  countPlansEl.addEventListener("change", () => load());
+  // Not scheduled and Past due: a switch in each column's header puts it into the
+  // balance or leaves it out (remembered on this computer; nobody else's view changes)
+  const count = { pd: localStorage.getItem("cf.countPD") !== "0", us: localStorage.getItem("cf.countUS") === "1" };
+  const onSwitch = (e) => {
+    const b = e.target.closest("[data-cf-switch]");
+    if (!b) return;
+    const k = b.dataset.cfSwitch;
+    count[k] = !count[k];
+    localStorage.setItem(k === "pd" ? "cf.countPD" : "cf.countUS", count[k] ? "1" : "0");
+    load(true);
+  };
+  grid.addEventListener("click", onSwitch);
+  headEl.addEventListener("click", onSwitch);      // the pinned copy of the header
+  let overheadBusy = false;                        // someone is typing overhead: don't redraw under them
   const mdY = (iso) => { if (!iso) return "—"; const [y, m, dd] = String(iso).slice(0, 10).split("-"); return `${+m}/${+dd}/${y.slice(2)}`; };
 
-  // ── Alerts above the grid: Not scheduled yet + Overdue follow-up ──
-  const alertsEl = document.getElementById("cfAlerts");
-  let odOpen = false, unOpen = false;
-  function renderAlerts(d) {
-    const bk = d.backlog || {};
-    const projs = bk.projects || [];
-    const od = d.overdue || { items: [] };
-    const projLink = (id, name, tab = "") => id ? projA(id, name, tab) : escapeHtml(name || "—");
-    const money = (v, cls = "") => (v || 0) > 0.5 ? `<span class="${cls}">${fmtMoney(v)}</span>` : `<span class="text-black/25">–</span>`;
-    let html = "";
-    if (projs.length) {
-      // 12/17: every accepted-estimate amount with no date yet, by project and kind
-      // one line per reason; expense categories listed inside it (Lodging $57K, Rentals $37K)
-      const kShort = (v) => v >= 1000 ? `$${Math.round(v / 1000).toLocaleString("en-US")}K` : `$${Math.round(v).toLocaleString("en-US")}`;
-      const why = (p) => {
-        const by = new Map();
-        (p.items || []).forEach(i => {
-          const g = by.get(i.why) || { amt: 0, cats: new Map() };
-          g.amt += i.amt || 0;
-          if (i.cat) g.cats.set(i.cat, (g.cats.get(i.cat) || 0) + (i.amt || 0));
-          by.set(i.why, g);
-        });
-        return [...by.entries()].sort((x, y) => y[1].amt - x[1].amt).map(([k, g]) =>
-          `<div>${escapeHtml(k)}: <b>${kShort(g.amt)}</b>${g.cats.size > 1 ? ` <span class="text-black/40">(${[...g.cats.entries()].sort((x, y) => y[1] - x[1]).map(([c, v]) => `${escapeHtml(c)} ${kShort(v)}`).join(", ")})</span>` : (g.cats.size === 1 ? ` <span class="text-black/40">(${escapeHtml([...g.cats.keys()][0])})</span>` : "")}</div>`).join("");
-      };
-      const sumOf = (k) => projs.reduce((t, p) => t + (p[k] || 0), 0);
-      const rows = projs.map(p => `<tr>
-          <td>${projLink(p.entity_id, p.name, (p.to_bill || 0) > 0.5 ? "invoice" : ((p.crew_out || 0) > 0.5 ? "crew" : "expense"))}<div class="text-[10px] text-black/40">${escapeHtml(p.status || "")}${p.has_dates === false ? (p.start_date ? ` · start ${mdY(p.start_date)}, no end` : " · no dates") : ""}</div></td>
-          <td class="text-right tabular-nums font-semibold">${money(p.to_bill, "text-emerald-700")}</td>
-          <td class="text-right tabular-nums">${money(p.crew_out, "text-red-600")}</td>
-          <td class="text-right tabular-nums">${money(p.exp_out, "text-red-600")}</td>
-          <td class="text-[10.5px] text-black/50" style="white-space:normal;min-width:16rem">${why(p)}</td>
-        </tr>`).join("");
-      html += `<details class="cfx-alert cfx-alert-amber" id="cfUnschedBox" ${unOpen ? "open" : ""}>
-        <summary><svg class="cfx-chev" viewBox="0 0 20 20" fill="currentColor"><path d="M7 5l6 5-6 5z"/></svg>
-          <span class="cfx-alert-ico">!</span>
-          <span><b>Not scheduled yet</b> · ${projs.length} project${projs.length === 1 ? "" : "s"} · <b>${fmtMoney(bk.in || 0)}</b> to bill · <b>${fmtMoney(bk.out || 0)}</b> to pay <span class="cfx-alert-sub">— in the grid's Not scheduled column, not in the weekly balance until dated</span></span>
-        </summary>
-        <div class="cfx-alert-body"><div class="overflow-x-auto"><table class="cfx-tbl">
-          <thead><tr><th>Project</th><th class="text-right">Invoices (to bill)</th><th class="text-right">Contract labor</th><th class="text-right">Expenses</th><th>Why it has no date</th></tr></thead>
-          <tbody>
-            <tr class="font-bold"><td>All ${projs.length}</td><td class="text-right tabular-nums">${money(sumOf("to_bill"), "text-emerald-700")}</td><td class="text-right tabular-nums">${money(sumOf("crew_out"), "text-red-600")}</td><td class="text-right tabular-nums">${money(sumOf("exp_out"), "text-red-600")}</td><td></td></tr>
-            ${rows}</tbody></table></div>
-          <div class="text-[11px] text-black/45 mt-2">The forecast carries each job's accepted estimates in full: what QuickBooks already shows (paid, sent, billed) is taken off, the plans' unpaid rows sit on their dates, and the rest is here until it gets a date in Project Setup or the job is closed out. Open a project to schedule it.</div>
-        </div></details>`;
-    }
-    const items = od.items || [];
-    const cm = od.crew_matched_paid || { count: 0, amount: 0, items: [] };
-    if (items.length || cm.count) {
-      const counted = items.filter(i => i.counted), notCounted = items.filter(i => !i.counted);
-      const sum = (a) => a.reduce((t, i) => t + (i.amount || 0), 0);
-      const tabOf = (i) => i.group === "invoices" ? "invoice" : (i.group === "labor" ? "crew" : "expense");
-      const row = (i) => `<tr class="${i.counted ? "" : "cfx-memo-row"}">
-          <td><div class="font-semibold">${escapeHtml(i.type)}</div>${i.detail ? `<div class="text-[10.5px] text-black/45">${escapeHtml(i.detail)}</div>` : ""}</td>
-          <td>${i.is_project && i.link_id ? projLink(i.link_id, i.label, tabOf(i)) : escapeHtml(i.label || "—")}${i.project && i.kind === "ap" ? `<div class="text-[10.5px] text-black/45">${i.link_id ? projLink(i.link_id, i.project, tabOf(i)) : escapeHtml(i.project)}</div>` : ""}</td>
-          <td class="tabular-nums">${escapeHtml(i.doc || "")}</td>
-          <td class="tabular-nums">${mdY(i.sent)}</td>
-          <td class="tabular-nums">${mdY(i.due)}</td>
-          <td class="tabular-nums">${i.kind === "ar" && i.qbo_id
-            ? `<input type="date" class="cfx-date" data-qinv="${escapeHtml(i.qbo_id)}" value="${escapeHtml(i.expected || "")}" title="Expected paid date — saved on the invoice (app only, never written to QuickBooks)">`
-            : mdY(i.expected || (i.kind !== "ar" && i.kind !== "ap" ? i.date : null))}</td>
-          <td class="text-right tabular-nums">${i.days_late != null ? i.days_late : ""}</td>
-          <td class="text-right tabular-nums font-semibold">${fmtMoney(i.amount)}</td>
-          <td class="text-right"><span class="cfx-pill ${i.counted ? "cfx-pill-on" : "cfx-pill-off"}" title="${i.counted ? "Counted as cash in/out in week 1 of the forecast" : "Shown for follow-up only; not in the totals until it gets a new date"}">${i.counted ? "counted in week 1" : "not counted"}</span></td>
-        </tr>`;
-      // 12/17 (owner): grouped like Project Setup's money steps
-      const GROUPS = [
-        ["invoices", "Invoices", "Sent and not paid (QuickBooks), and planned invoices whose date passed without an invoice."],
-        ["labor", "Contract labor", "Crew payments whose pay date passed with no matching QuickBooks payment, and crew bills past due."],
-        ["expenses", "Expenses", "Bills past due, and planned expenses whose date passed without a bill or card charge."],
-      ];
-      const groupHtml = GROUPS.map(([key, title, note]) => {
-        const g = items.filter(i => (i.group || "expenses") === key);
-        if (!g.length) return "";
-        const c = g.filter(i => i.counted), n = g.filter(i => !i.counted);
-        return `<div class="cfx-odgroup">
-          <div class="cfx-odgroup-head"><b>${title}</b> · ${g.length} item${g.length === 1 ? "" : "s"}
-            ${c.length ? ` · <b>${fmtMoney(sum(c))}</b> counted in week 1` : ""}${n.length ? ` · <span class="text-black/50">${fmtMoney(sum(n))} not counted</span>` : ""}
-            <div class="text-[10.5px] font-normal text-black/45">${note}</div></div>
-          <div class="overflow-x-auto cfx-scroll"><table class="cfx-tbl">
-            <thead><tr><th>What</th><th>Project / customer</th><th>Ref</th><th title="Invoices and bills: the QuickBooks document date. Planned items: the date the project's schedule planned">Sent / bill date</th><th title="Invoices and bills: the QuickBooks due date. Planned invoices: planned send date + payment terms">Due</th><th title="When the cash is expected: a date someone set (on the invoice or its milestone), else the due date">Expected</th><th class="text-right">Days late</th><th class="text-right">Amount</th><th class="text-right">In forecast</th></tr></thead>
-            <tbody>${g.map(row).join("")}</tbody>
-          </table></div></div>`;
-      }).join("");
-      const crewRows = (cm.items || []).slice(0, 400).map(c => `<tr>
-          <td>${projLink(c.link_id, c.project, "crew")}</td><td>${escapeHtml(c.crew || "—")}</td>
-          <td class="tabular-nums">${mdY(c.send_invoice_date)}</td><td class="tabular-nums">${mdY(c.pay_date)}</td>
-          <td class="text-right tabular-nums">${fmtMoney(c.amount)}</td>
-          <td class="tabular-nums text-black/55">${(c.matched || []).map(m => `${mdY(m.date)} ${fmtMoney(m.amount)}`).join(", ")}</td></tr>`).join("");
-      html += `<details class="cfx-alert cfx-alert-red" id="cfOverdueBox" ${odOpen ? "open" : ""}>
-        <summary><svg class="cfx-chev" viewBox="0 0 20 20" fill="currentColor"><path d="M7 5l6 5-6 5z"/></svg>
-          <span class="cfx-alert-ico">!</span>
-          <span><b>Overdue — expected date passed</b> · follow up ·
-            <b>${fmtMoney(sum(counted))}</b> counted in week 1 (${counted.length})
-            ${notCounted.length ? ` · <b>${fmtMoney(sum(notCounted))}</b> plans not counted (${notCounted.length})` : ""}
-            ${cm.count ? ` <span class="cfx-alert-sub">· ${cm.count} crew payments (${fmtMoney(cm.amount)}) matched to QuickBooks as paid</span>` : ""}</span>
-        </summary>
-        <div class="cfx-alert-body">
-          <div class="text-[11.5px] text-black/55 mb-2">Nothing here is settled into the opening balance. Open QuickBooks invoices and bills are counted in week 1; set an invoice's <b>expected paid</b> date to move it. Planned items whose dates passed show in the grid's <b>Past due</b> column on their project's row${od.count_plans ? " and are currently <b>counted in week 1</b> (toggle at the top)" : " and are <b>not counted</b> until re-dated (tick Count overdue plans in week 1 to count them)"}. Open a project to fix its dates in Project Setup.</div>
-          ${groupHtml || `<div class="text-black/40 text-sm">Nothing overdue.</div>`}
-          ${cm.count ? `<details class="mt-3"><summary class="cursor-pointer text-[12px] font-semibold text-black/60">Crew installments treated as paid — ${cm.count} matched to the crew's QuickBooks payments (${fmtMoney(cm.amount)})</summary>
-            <div class="text-[11px] text-black/45 my-1">Date passed, not tagged to the project in QuickBooks, but the crew vendor was paid on/after the pay date (bi-weekly run) for at least the amount (within $250 / 5%).</div>
-            <div class="overflow-x-auto cfx-scroll"><table class="cfx-tbl"><thead><tr><th>Project</th><th>Crew</th><th>Send invoice</th><th>Pay date</th><th class="text-right">Amount</th><th>Matched QBO payment(s)</th></tr></thead><tbody>${crewRows}</tbody></table></div></details>` : ""}
-        </div></details>`;
-    }
-    alertsEl.innerHTML = html;
-    const ub = document.getElementById("cfUnschedBox"); if (ub) ub.addEventListener("toggle", () => { unOpen = ub.open; });
-    const ob = document.getElementById("cfOverdueBox"); if (ob) ob.addEventListener("toggle", () => { odOpen = ob.open; });
-    alertsEl.querySelectorAll("a[data-cf-proj]").forEach(a => a.addEventListener("click", (e) => openInSetup(e, a)));
-    alertsEl.querySelectorAll("[data-qinv]").forEach(inp => inp.addEventListener("change", async () => {
-      inp.disabled = true;
-      try {
-        await api(`/invoices/qbo-invoice/${encodeURIComponent(inp.getAttribute("data-qinv"))}/expected`, { method: "PATCH", body: JSON.stringify({ expected_paid_date: inp.value || null, via: "cashflow" }) });
-        load(true);
-      } catch (err) { alert("Save failed: " + (err?.message || "error")); }
-      inp.disabled = false;
+  // every change to one overhead line, by the line
+  let histEl = null;
+  const closeHist = () => { if (histEl) { histEl.remove(); histEl = null; } };
+  document.addEventListener("click", (e) => { if (histEl && !histEl.contains(e.target) && !e.target.closest("[data-cf-hist]")) closeHist(); });
+  async function openOverheadHistory(btn, d) {
+    closeHist();
+    const rec = (d.outflow.sections.find(s => s.key === "recurring") || {}).alt_rows || [];
+    const line = rec.find(r => String(r.id) === btn.dataset.cfHist) || {};
+    const box = histEl = document.createElement("div");
+    box.className = "card cfx-histbox";
+    box.innerHTML = `<div class="text-sm font-extrabold">${escapeHtml(line.label || "")}</div><div class="text-[12px] text-black/50">Loading…</div>`;
+    document.body.appendChild(box);
+    const r0 = btn.getBoundingClientRect();
+    box.style.left = `${Math.max(8, Math.min(r0.left, window.innerWidth - 440)) + window.scrollX}px`;
+    box.style.top = `${r0.bottom + 6 + window.scrollY}px`;
+    let h = [];
+    try { h = (await api(`/cashflow/overhead/${btn.dataset.cfHist}/history`)).history || []; } catch (_) { /* shown as none */ }
+    if (histEl !== box) return;
+    const weeks = Object.values(line.edits || {}).sort((a, b) => a.week_end < b.week_end ? -1 : 1);
+    const what = (x) => String(x.action).startsWith("week")
+      ? `Week of ${mdY(x.week_end)}: ${x.old_amount != null ? `${fmtMoney(x.old_amount)} → ` : ""}${x.new_amount != null ? fmtMoney(x.new_amount) : "back to the regular amount"}`
+      : `${x.action}: ${[x.old_amount != null || x.new_amount != null ? `${x.old_amount != null ? fmtMoney(x.old_amount) : "—"} → ${x.new_amount != null ? fmtMoney(x.new_amount) : "—"}` : "", x.old_cadence !== x.new_cadence ? `${x.old_cadence || "—"} → ${x.new_cadence || "—"}` : ""].filter(Boolean).join(" · ")}`;
+    box.innerHTML = `<div class="flex items-start justify-between gap-3"><div><div class="text-sm font-extrabold">${escapeHtml(line.label || "")}</div>
+        <div class="text-[12px] text-black/50">Regularly ${fmtMoney(line.amount || 0)} ${escapeHtml(line.cadence || "")}. Change that with the Overhead button.</div></div>
+        <button type="button" data-x class="rounded-lg border border-black/15 px-2 py-0.5 text-sm hover:bg-black/5" aria-label="Close">✕</button></div>
+      ${weeks.length ? `<div class="cfx-histh">Typed for one week</div>${weeks.map(w => `<div class="cfx-histr"><span>${mdY(w.week_end)}: <b>${fmtMoney(w.amount)}</b> instead of ${fmtMoney(w.was)}</span><button type="button" data-undo="${w.week_end}" class="font-semibold text-blue-600 hover:underline">Undo</button></div>`).join("")}` : ""}
+      <div class="cfx-histh">History</div>
+      ${h.length ? h.slice(0, 30).map(x => `<div class="cfx-histr"><span>${escapeHtml(what(x))}</span><span class="text-black/45">${escapeHtml((x.actor || "").split("@")[0] || "—")}, ${x.created_at ? new Date(x.created_at + "Z").toLocaleDateString() : ""}</span></div>`).join("") : `<div class="text-[12px] text-black/45">No changes yet: it follows QuickBooks.</div>`}`;
+    box.querySelector("[data-x]").addEventListener("click", closeHist);
+    box.querySelectorAll("[data-undo]").forEach(b => b.addEventListener("click", async () => {
+      b.disabled = true;
+      try { await api("/cashflow/overhead/weeks", { method: "POST", body: JSON.stringify({ items: [{ id: line.id, week_end: b.dataset.undo, amount: null }] }) }); closeHist(); lastSig = null; load(true); }
+      catch (err) { b.disabled = false; alert("Couldn't undo: " + (err?.message || "error")); }
     }));
   }
 
@@ -669,9 +622,8 @@ export async function cashflowPage(routeFn) {
     weeksWrap.classList.toggle("hidden", mode !== "actuals");
     horizonWrap.classList.toggle("hidden", mode !== "forecast_v2");
     document.getElementById("cfOverhead").classList.toggle("hidden", mode !== "forecast_v2");
-    document.getElementById("cfCountPlansWrap").classList.toggle("hidden", mode !== "forecast_v2");
     modeDesc.textContent = mode === "forecast_v2"
-      ? "Forward cash from the opening balance: committed (open invoices and bills) + recurring overhead + the scheduled crew, invoice and expense plans on every project. ⓘ explains how it's built."
+      ? "Cash ahead from the bank balance: open invoices and bills, every job's invoices to send, contract labor and expenses, and overhead. ⓘ has the rules."
       : "Historical realized cash for the chosen range — actual payments in, bill payments + card/check spend out. Tap ⓘ for details.";
   }
 
@@ -682,15 +634,18 @@ export async function cashflowPage(routeFn) {
   // there refreshes the forecast. (It used to open the old workspace's Billing
   // & Schedule panel.)
   let refreshTimer = null;
+  function openJob(id, name, tab) {
+    openSetupOverlay({
+      qboId: id, name, moneyTab: tab || undefined, cash: true,
+      onClose: (changed) => { if (changed) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => load(true), 600); } },
+    });
+  }
   function openInSetup(e, a) {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1) return false;
     const pid = a.getAttribute("data-cf-proj");
     if (!pid) return false;
     e.preventDefault();
-    openSetupOverlay({
-      qboId: pid, name: a.textContent.trim(), moneyTab: a.getAttribute("data-cf-tab") || undefined,
-      onClose: (changed) => { if (changed) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => load(true), 600); } },
-    });
+    openJob(pid, a.textContent.trim(), a.getAttribute("data-cf-tab"));
     return true;
   }
 
@@ -719,12 +674,16 @@ export async function cashflowPage(routeFn) {
     if (startEl.value) params.set("start_date", startEl.value);
     if (mode === "actuals") params.set("weeks", String(parseInt(weeksEl.value, 10) || 13));
     if (mode === "forecast_v2") params.set("weeks", String(Math.max(4, Math.min(520, parseInt(horizonWeeks.value, 10) || 26))));
-    if (mode === "forecast_v2" && countPlansEl.checked) params.set("count_overdue_plans", "true");
+    if (mode === "forecast_v2") {
+      params.set("count_pastdue", count.pd ? "true" : "false");
+      params.set("count_unsched", count.us ? "true" : "false");
+    }
     const endpoint = mode === "actuals" ? "actuals" : "forecast-v2";
     try {
       const d = await api(`/cashflow/${endpoint}?${params.toString()}`);
+      if (silent && overheadBusy) { if (mode === "forecast_v2") schedulePoll(d.cache); return; }
       const sig = JSON.stringify([d.summary, d.inflow.weekly_totals, d.outflow.weekly_totals,
-                                  d.inflow.grand_total, d.outflow.grand_total, d.backlog, d.past_due, d.overdue, d.bank]);
+                                  d.inflow.grand_total, d.outflow.grand_total, d.backlog, d.overdue, d.bank, d.outflow.sections.map((x) => [x.rows, x.alt_rows])]);
       if (silent && sig === lastSig) {            // nothing changed — no flash
         if (mode === "forecast_v2") schedulePoll(d.cache);
         return;
@@ -733,8 +692,7 @@ export async function cashflowPage(routeFn) {
       const keepY = window.scrollY;
       renderKpis(d);
       render(d);
-      if (mode === "forecast_v2") { schedulePoll(d.cache); renderAlerts(d); }
-      else { alertsEl.innerHTML = ""; }
+      if (mode === "forecast_v2") schedulePoll(d.cache);
       if (silent) window.scrollTo(0, keepY);
     } catch (e) {
       kpis.innerHTML = "";
@@ -992,120 +950,6 @@ export async function cashflowPage(routeFn) {
   document.getElementById("cfInfoClose").addEventListener("click", closeInfo);
   infoModal.addEventListener("click", (e) => { if (e.target === infoModal) closeInfo(); });
 
-  // ---- Compare with B250: OPI's 13-week cash sheet vs this forecast ----
-  // Same weeks on both sides, split into the same groups. The bridge explains
-  // the ending-balance gap group by group; each line carries why and the fix.
-  const reconModal = document.getElementById("cfReconModal");
-  const reconBody = document.getElementById("cfReconBody");
-  const reconSub = document.getElementById("cfReconSub");
-  const closeRecon = () => { reconModal.classList.add("hidden"); reconModal.classList.remove("flex"); };
-  document.getElementById("cfReconClose").addEventListener("click", closeRecon);
-  reconModal.addEventListener("click", (e) => { if (e.target === reconModal) closeRecon(); });
-  // whole dollars in this panel: it's read in meetings, cents only add noise
-  const usd = (v) => `$${Math.round(Math.abs(v || 0)).toLocaleString("en-US")}`;
-  const signed = (v) => `${v > 0.5 ? "+" : v < -0.5 ? "−" : ""}${usd(v)}`;
-
-  function balanceChart(r) {
-    const W = 860, H = 220, L = 70, R = 16, T = 14, B = 30;
-    const a = r.ending.app, b = r.ending.b250.map((v) => v ?? null);
-    const vals = [...a, ...b.filter((v) => v != null)];
-    let lo = Math.min(0, ...vals), hi = Math.max(...vals);
-    const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
-    const x = (i) => L + (i * (W - L - R)) / Math.max(1, a.length - 1);
-    const y = (v) => T + ((hi - v) * (H - T - B)) / (hi - lo);
-    const path = (arr) => arr.map((v, i) => v == null ? "" : `${i === 0 || arr[i - 1] == null ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
-    const ticks = 4, grid = [];
-    for (let t = 0; t <= ticks; t++) {
-      const v = lo + ((hi - lo) * t) / ticks;
-      grid.push(`<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(0,0,0,.07)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="rgba(0,0,0,.45)">${(v / 1e6).toFixed(1)}M</text>`);
-    }
-    const labels = r.week_ends.map((w, i) => i % 2 === 0 ? `<text x="${x(i)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="rgba(0,0,0,.45)">${+w.slice(5, 7)}/${+w.slice(8)}</text>` : "").join("");
-    const end = (arr, color, name) => { const i = arr.length - 1; return arr[i] == null ? "" : `<circle cx="${x(i)}" cy="${y(arr[i])}" r="4" fill="${color}"/><text x="${x(i) - 8}" y="${y(arr[i]) - 9}" text-anchor="end" font-size="12" font-weight="700" fill="${color}">${name} ${usd(arr[i])}</text>`; };
-    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Ending cash by week, app vs B250">
-      ${grid.join("")}${lo < 0 ? `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="rgba(0,0,0,.35)"/>` : ""}${labels}
-      <path d="${path(b)}" fill="none" stroke="#b45309" stroke-width="2.5" stroke-dasharray="6 4"/>
-      <path d="${path(a)}" fill="none" stroke="#1d4ed8" stroke-width="2.5"/>
-      ${end(a, "#1d4ed8", "App")}${end(b, "#b45309", "B250")}
-    </svg>`;
-  }
-
-  function renderRecon(r) {
-    if (!r.available) {
-      reconBody.innerHTML = `<div class="text-black/55">No copy of the B250 yet. It's read from Google Drive every night, or upload a copy on Data Review → Cash flow sources.</div>`;
-      return;
-    }
-    const wk = r.week_ends;
-    reconSub.textContent = `Weeks ending ${mdY(wk[0])} to ${mdY(wk[wk.length - 1])} (${wk.length} weeks) · B250 tab "${r.b250.tab}", ${r.b250.source === "upload" ? "uploaded copy" : "read from Drive"} ${fmtWhen(r.b250.loaded_at)}${r.b250.weeks_skipped ? ` · the B250's first ${r.b250.weeks_skipped === 1 ? "week has" : r.b250.weeks_skipped + " weeks have"} already passed, so the comparison starts at the app's week 1` : ""}`;
-    if (r.b250.file_id) {   // the B250 tab these numbers were read from, in the viewer
-      reconSub.insertAdjacentHTML("beforeend", ` <button type="button" class="src-doc-btn" data-b250view title="View the B250 tab the comparison was read from">${DOC_ICON} View the B250</button>`);
-      reconSub.querySelector("[data-b250view]").addEventListener("click", () =>
-        openDocViewer({ drive: r.b250.file_id, sheet: r.b250.tab, filename: r.b250.file_name || "B250" }));
-    }
-    const t = r.totals;
-    const head = (label, bv, av, sub = "") => `<div class="rounded-xl border border-black/10 p-3">
-      <div class="text-[11px] font-semibold uppercase tracking-wide text-black/45">${label}</div>
-      <div class="grid grid-cols-2 gap-2 mt-1 tabular-nums"><div><div class="text-[10px] text-black/40">B250</div><div class="font-bold">${bv == null ? "—" : usd(bv)}</div></div>
-        <div><div class="text-[10px] text-black/40">App</div><div class="font-bold">${usd(av)}</div></div></div>
-      <div class="text-[11px] mt-1 ${Math.abs(av - (bv || 0)) > 0.5 ? "text-black/60" : "text-emerald-700"}">Difference ${signed(av - (bv || 0))}${sub}</div></div>`;
-    const bridge = [
-      { label: "Opening cash", b250: r.opening.b250, app: r.opening.app, effect: r.opening.difference, why: r.opening.why, fix: r.opening.fix, key: "opening" },
-      ...r.groups.map((g) => ({ ...g, effect: g.cash_effect })),
-    ].sort((p, q) => Math.abs(q.effect) - Math.abs(p.effect));
-    const row = (g, i) => `<tr class="border-t border-black/[0.06] align-top">
-        <td class="py-2 pr-3"><details><summary class="cursor-pointer font-semibold text-ink-900">${escapeHtml(g.label)}${g.direction ? ` <span class="text-[10px] font-normal text-black/40">${g.direction === "in" ? "cash in" : "cash out"}</span>` : ""}</summary>
-          <div class="mt-1.5 text-[12.5px] text-black/65"><b class="text-black/75">Why:</b> ${escapeHtml(g.why)}</div>
-          <div class="mt-1 text-[12.5px] text-black/65"><b class="text-black/75">Fix:</b> ${escapeHtml(g.fix)}</div></details></td>
-        <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap">${g.b250 == null ? "—" : usd(g.b250)}</td>
-        <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap">${usd(g.app)}</td>
-        <td class="py-2 pl-2 text-right tabular-nums whitespace-nowrap font-bold ${g.effect > 0.5 ? "text-emerald-700" : g.effect < -0.5 ? "text-red-600" : "text-black/40"}">${signed(g.effect)}</td></tr>`;
-    const fixes = bridge.filter((g) => Math.abs(g.effect) > 1000 || g.key === "cards");
-    reconBody.innerHTML = `
-      <p class="text-black/70" style="max-width:52rem">By week ${wk.length} the app ends <b>${signed(r.gap)}</b> ${r.gap >= 0 ? "above" : "below"} the B250. The opening balance accounts for <b>${signed(r.opening.difference)}</b> of that; the rest comes from the lines below. ${Math.abs(r.b250_formula_gap) > 0.5 ? `The last <b>${usd(Math.abs(r.b250_formula_gap))}</b> is a formula error inside the B250: its totals don't add up to its own lines.` : ""}</p>
-      <div class="grid gap-2 mt-3" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
-        ${head("Opening cash", r.opening.b250, r.opening.app)}
-        ${head(`Cash in, ${wk.length} weeks`, t.b250_in, t.app_in)}
-        ${head(`Cash out, ${wk.length} weeks`, t.b250_out, t.app_out)}
-        ${head(`Ending cash, week ${wk.length}`, t.b250_end, t.app_end)}
-      </div>
-      <div class="mt-4">
-        <div class="flex flex-wrap items-center gap-4 text-[11px] text-black/55"><b class="text-black/70 text-xs">Ending cash by week</b>
-          <span class="inline-flex items-center gap-1.5"><span class="inline-block" style="width:18px;height:3px;background:#1d4ed8"></span>App</span>
-          <span class="inline-flex items-center gap-1.5"><span class="inline-block" style="width:18px;height:0;border-top:3px dashed #b45309"></span>B250</span></div>
-        ${balanceChart(r)}
-      </div>
-      <h3 class="text-sm font-bold mt-4">What makes up the ${usd(Math.abs(r.gap))} difference</h3>
-      <div class="text-[11.5px] text-black/50">Largest first. "Effect" is how each line moves the app's ending cash compared with the B250: more cash in or less cash out shows as +. Click a line for why it differs and what fixes it.</div>
-      <div class="overflow-x-auto mt-1"><table class="w-full text-sm">
-        <thead><tr class="text-[10px] font-bold uppercase tracking-wide text-black/40 border-b border-black/10">
-          <th class="py-2 pr-3 text-left">Line</th><th class="py-2 px-2 text-right">B250</th><th class="py-2 px-2 text-right">App</th><th class="py-2 pl-2 text-right">Effect on ending cash</th></tr></thead>
-        <tbody>${bridge.map(row).join("")}
-          ${Math.abs(r.b250_formula_gap) > 0.5 ? `<tr class="border-t border-black/[0.06]"><td class="py-2 pr-3"><details><summary class="cursor-pointer font-semibold text-ink-900">B250 formula error</summary><div class="mt-1.5 text-[12.5px] text-black/65">The B250's weekly "Cash Inflow" total (row 10) starts at row 13 and skips the AARS row 12, so its ending balance is lower than its own lines add up to. Fix: start the SUM at row 12 (S1).</div></details></td>
-            <td></td><td></td><td class="py-2 pl-2 text-right tabular-nums font-bold ${r.b250_formula_gap > 0 ? "text-emerald-700" : "text-red-600"}">${signed(r.b250_formula_gap)}</td></tr>` : ""}
-          <tr class="border-t-2 border-black/15 font-bold"><td class="py-2 pr-3">Total difference in week-${wk.length} ending cash</td><td></td><td></td>
-            <td class="py-2 pl-2 text-right tabular-nums">${signed(r.gap)}</td></tr>
-        </tbody></table></div>
-      <h3 class="text-sm font-bold mt-5">What needs to be addressed</h3>
-      <ol class="ml-5 mt-1 space-y-1.5 text-[13px] text-black/70" style="list-style:decimal">
-        ${fixes.map((g) => `<li><b class="text-ink-900">${escapeHtml(g.label)}</b> (${signed(g.effect)}): ${escapeHtml(g.fix)}</li>`).join("")}
-        <li><b class="text-ink-900">B250 formula</b>: start the inflow SUM on row 10 at row 12 (S1).</li>
-      </ol>
-      <div class="text-[12px] text-black/55 mt-2">${r.data_review_open != null ? `<b>${r.data_review_open}</b> open items on <a href="#/review" class="text-brand-700 font-semibold hover:underline">Data Review → Cash flow sources</a> list each difference line by line (invoice, crew, payday). ` : ""}The codes in brackets (B1, I4, C2…) match the "OPI Records Review" questions doc.</div>
-      <h3 class="text-sm font-bold mt-5">About the B151</h3>
-      <p class="text-[13px] text-black/70 mt-1" style="max-width:52rem">${escapeHtml(r.b151.summary)}</p>
-      <ul class="ml-5 mt-1 space-y-1 text-[13px] text-black/65" style="list-style:disc">${r.b151.differences.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`;
-  }
-
-  document.getElementById("cfRecon")?.addEventListener("click", async () => {
-    reconModal.classList.remove("hidden"); reconModal.classList.add("flex");
-    reconSub.textContent = "";
-    reconBody.innerHTML = `<div class="text-black/50">Comparing the B250 with the forecast…</div>`;
-    try { renderRecon(await api("/cashflow/reconcile")); }
-    catch (e) { reconBody.innerHTML = `<div class="text-red-700">Couldn't build the comparison: ${escapeHtml(e?.message || String(e))}</div>`; }
-  });
-
-  // (The old "Categories" exclusion modal was removed — the Overhead editor and
-  //  the editable Recurring cash-outflow rows cover that need now.)
-
   // Opening cash = the balance someone typed and saved (not QuickBooks, not
   // the B250). An unsaved figure is a what-if for this view only.
   const balSource = document.getElementById("cfBalSource");
@@ -1121,6 +965,8 @@ export async function cashflowPage(routeFn) {
       balSource.innerHTML = `<span style="color:#b91c1c;font-weight:600">No opening cash saved yet: type today's bank balance and press Save.</span>${Number.isNaN(v) ? " Until then the forecast starts from $0." : ""}`;
     } else if (dirty) {
       balSource.innerHTML = `<span style="color:#b45309;font-weight:600">Not saved: this view uses ${fmtMoney(v)}.</span> The saved opening is ${fmtMoney(savedOpen.balance)} as of ${mdY(savedOpen.as_of)}. Save to use it for everyone.`;
+    } else if (savedOpen.stale) {
+      balSource.innerHTML = `<span class="cfx-stale">The bank balance is ${savedOpen.days_old} days old (${fmtMoney(savedOpen.balance)} as of ${mdY(savedOpen.as_of)}). Money in and out since then isn't in it, so every week below is off. Type today's balance and press Save.</span>`;
     } else {
       balSource.textContent = `Opening cash ${fmtMoney(savedOpen.balance)} as of ${mdY(savedOpen.as_of)}, typed by ${savedOpen.by || "someone"}${savedOpen.at ? ` on ${new Date(/Z|[+-]\d\d:?\d\d$/.test(savedOpen.at) ? savedOpen.at : savedOpen.at + "Z").toLocaleDateString([], { month: "numeric", day: "numeric", year: "2-digit" })}` : ""} (saved for everyone).`;
     }

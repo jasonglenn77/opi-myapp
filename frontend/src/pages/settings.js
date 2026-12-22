@@ -5,29 +5,6 @@
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 
-const CAP_LABELS = {
-  "page.dashboard": "Projects (dashboard)",
-  "page.financials": "Financials",
-  "page.estimate": "Estimate",
-  "page.schedule": "Schedule",
-  "page.assignment": "Assignment",
-  "page.teams": "Teams",
-  "page.users": "Users",
-  "page.quickbooks": "QuickBooks",
-  "page.cashflow": "Cash Flow",
-  "page.crew_portal": "Crew Portal",
-  "page.customers": "Customers & Jobs",
-  "page.settings": "Settings (roles)",
-  "financial.signoff": "Approve or hold crew payments, sign off progress checks",
-  "project.view_all": "See all projects (not just assigned)",
-  "assignment.edit_any": "Edit any project's schedule",
-  "assignment.edit_own": "Edit own assigned schedule items",
-  "users.manage": "Manage users & permissions",
-  "teams.manage": "Manage PMs & work crews",
-  "qbo.sync": "Run QuickBooks syncs",
-  "projects.admin_tools": "Project admin tools (refresh/reset)",
-};
-const capLabel = (c) => CAP_LABELS[c] || c;
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const errDetail = (e) => { let d = e?.message || "Error"; try { const o = JSON.parse(d); if (o && o.detail) d = o.detail; } catch (_) {} return d; };
 const prettyCat = (c) => String(c || "").replace(/_/g, " ").replace(/\b\w/g, m => m.toUpperCase());
@@ -91,26 +68,12 @@ async function showRoles(routeFn) {
   try { data = await api("/roles"); }
   catch (e) { body.innerHTML = `<div class="card p-5 text-sm text-red-700">Failed to load roles: ${esc(errDetail(e))}</div>`; return; }
   const roles = data.roles || [];
-  const allCaps = data.all_capabilities || [];
-  const pageCaps = allCaps.filter(c => c.startsWith("page."));
-  const actionCaps = allCaps.filter(c => !c.startsWith("page."));
-
-  const capGrid = (role) => {
-    const have = new Set(role.capabilities || []);
-    const group = (title, caps) => `
-      <div class="mb-2">
-        <div class="text-[11px] font-bold uppercase tracking-wide text-black/40 mb-1">${title}</div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-          ${caps.map(c => `
-            <label class="flex items-center gap-2 text-sm ${role.is_admin ? "opacity-60" : ""}">
-              <input type="checkbox" value="${esc(c)}" ${have.has(c) ? "checked" : ""} ${role.is_admin ? "disabled" : ""}
-                class="h-4 w-4 rounded border-black/25" data-rolecap="${role.id}" />
-              <span class="truncate">${esc(capLabel(c))}</span>
-            </label>`).join("")}
-        </div>
-      </div>`;
-    return group("Pages", pageCaps) + group("Actions", actionCaps);
-  };
+  // grouped like the menu (backend/app/permissions.py CATALOG)
+  const sections = (data.catalog || []).map((x) => ({ ...x, items: x.items.filter((i) => !i.admin_only) })).filter((x) => x.items.length);
+  const capChecks = (attr, have, off) => `<div class="rcx-grid">${sections.map((x) => `<section><h4>${esc(x.section)}</h4>${x.items.map((i) => `
+    <label class="${off ? "opacity-60" : ""}"><input type="checkbox" value="${esc(i.cap)}" ${have.has(i.cap) ? "checked" : ""} ${off ? "disabled" : ""} ${attr} />
+      <span><b>${esc(i.label)}</b><small>${esc(i.about)}</small></span></label>`).join("")}</section>`).join("")}</div>`;
+  const capGrid = (role) => capChecks(`data-rolecap="${role.id}"`, new Set(role.capabilities || []), role.is_admin);
 
   const roleCard = (role) => `
     <details class="card p-0 overflow-hidden mb-3" data-role="${role.id}">
@@ -122,12 +85,12 @@ async function showRoles(routeFn) {
             ${role.is_admin ? `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-700">locked</span>`
               : role.is_system ? `<span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold bg-black/10 text-black/50">built-in</span>` : ""}
           </div>
-          <div class="text-[11px] text-black/40">${role.user_count} user${role.user_count === 1 ? "" : "s"} · ${(role.capabilities || []).length} capabilities${role.description ? " · " + esc(role.description) : ""}</div>
+          <div class="text-[11px] text-black/40">${role.user_count} user${role.user_count === 1 ? "" : "s"} · ${(role.capabilities || []).length} permissions${role.description ? " · " + esc(role.description) : ""}</div>
         </div>
         <span class="text-black/30 text-xs shrink-0">▸</span>
       </summary>
       <div class="px-4 pb-4 border-t border-black/5 pt-3">
-        ${role.is_admin ? `<div class="text-xs text-amber-700 mb-3">The admin role always has every capability and can't be changed — this prevents anyone from locking themselves out.</div>` : ""}
+        ${role.is_admin ? `<div class="text-xs text-amber-700 mb-3">Administrators have everything, and this role can't be changed, so nobody can lock themselves out.</div>` : ""}
         ${role.is_admin ? "" : `
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
             <div><div class="label mb-1">Display name</div><input class="input" data-rolelabel="${role.id}" value="${esc(role.label || "")}" /></div>
@@ -147,11 +110,11 @@ async function showRoles(routeFn) {
     </details>`;
 
   body.innerHTML = `
-    <div class="mx-auto max-w-4xl">
+    <div class="mx-auto max-w-5xl">
     <div class="card p-4 flex items-start justify-between gap-3 mb-3">
       <div>
         <div class="text-base font-extrabold">Roles &amp; Permissions</div>
-        <div class="text-xs text-black/50">Create roles and choose which capabilities each role grants by default. Per-user exceptions are still set on the Users page.</div>
+        <div class="text-xs text-black/50">What each role can open and do, grouped like the menu. Exceptions for one person are on the Users page. Users, this page, the 2026 Recap and connecting QuickBooks are for administrators only.</div>
       </div>
       <button id="newRoleBtn" class="btn-primary shrink-0">New role</button>
     </div>
@@ -171,17 +134,8 @@ async function showRoles(routeFn) {
           </div>
           <div><div class="label mb-1">Description</div><input id="nrDesc" class="input" /></div>
           <div>
-            <div class="label mb-1">Capabilities</div>
-            <div class="border border-black/10 rounded-xl p-3">
-              <div class="text-[11px] font-bold uppercase tracking-wide text-black/40 mb-1">Pages</div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 mb-2">
-                ${pageCaps.map(c => `<label class="flex items-center gap-2 text-sm"><input type="checkbox" value="${esc(c)}" class="h-4 w-4 rounded border-black/25" data-newcap /> <span class="truncate">${esc(capLabel(c))}</span></label>`).join("")}
-              </div>
-              <div class="text-[11px] font-bold uppercase tracking-wide text-black/40 mb-1">Actions</div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-                ${actionCaps.map(c => `<label class="flex items-center gap-2 text-sm"><input type="checkbox" value="${esc(c)}" class="h-4 w-4 rounded border-black/25" data-newcap /> <span class="truncate">${esc(capLabel(c))}</span></label>`).join("")}
-              </div>
-            </div>
+            <div class="label mb-1">What this role can open and do</div>
+            <div class="border border-black/10 rounded-xl p-3">${capChecks("data-newcap", new Set(), false)}</div>
           </div>
           <div class="text-sm text-red-700 min-h-[1.25rem]" id="nrMsg"></div>
           <div class="flex justify-end gap-2">

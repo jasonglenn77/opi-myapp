@@ -1,11 +1,11 @@
 """Cash Flow Forecast API routes."""
 from datetime import date, datetime
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from app.auth import require_capability
+from app.auth import require_any_capability, require_capability
 from . import service
 from . import schedule_forecast as _sf
 
@@ -103,7 +103,7 @@ def revenue_forecast(
     start_month: Optional[str] = Query(None, description="First month YYYY-MM (defaults to this month)"),
     months: int = Query(12, ge=1, le=60),
     min_prob: int = Query(40, ge=20, le=80, description="Open quotes at this win chance or more count"),
-    _user=Depends(require_capability("page.cashflow")),
+    _user=Depends(require_any_capability("page.cash_plan", "page.cashflow")),
 ):
     """B151 Rolling Summary rebuilt from app data: monthly earned revenue
     (won projects + probability-weighted pipeline), GP, overhead, owner comp."""
@@ -149,7 +149,9 @@ def forecast_v2(
     start_date: Optional[str] = Query(None, description="Week-1 ending date YYYY-MM-DD (defaults to the coming Friday)"),
     weeks: int = Query(26, ge=1, le=520, description="Horizon in weeks (unbounded — user extends as far as they want)"),
     opening_balance: Optional[float] = Query(None, description="What-if opening balance (defaults to the typed opening cash)"),
-    count_overdue_plans: bool = Query(False, description="Count overdue schedule items (dates passed, never invoiced/paid/spent) in week 1"),
+    columns: bool = Query(True, description="Not scheduled and Past due as columns before week 1 (the Cash Flow page)"),
+    count_pastdue: bool = Query(True, description="Count the Past due column in the balance"),
+    count_unsched: bool = Query(False, description="Count the Not scheduled column in the balance"),
     _user=Depends(require_capability("page.cashflow")),
 ):
     """Phase-3b forecast: real bank anchor + committed QBO layers + recurring +
@@ -163,19 +165,25 @@ def forecast_v2(
         except ValueError:
             raise HTTPException(status_code=400, detail="start_date must be YYYY-MM-DD")
     result = service.generate_forecast_v2(start_date=sd, weeks=weeks, opening_balance=opening_balance,
-                                          count_overdue_plans=count_overdue_plans)
+                                          columns=columns, count_pastdue=count_pastdue, count_unsched=count_unsched)
     c = result.get("cache") or {}
     if c.get("stale") and not c.get("computing"):
         background.add_task(_safe_recompute)
     return result
 
 
-@router.get("/reconcile")
-def reconcile(fresh: bool = False, _user=Depends(require_capability("page.cashflow"))):
-    """OPI's B250 13-week cash flow vs this forecast, group by group, with why
-    each differs and what fixes it (the "Why our numbers differ" panel)."""
-    from . import reconcile as RC
-    return RC.build(force=fresh)
+@router.get("/project/{entity_id}")
+def project_money(entity_id: str, background: BackgroundTasks, _user=Depends(require_capability("page.cashflow"))):
+    """12/22: one job's money the way the forecast sees it, for the strip on top of
+    the Assignment & Schedule panel: per invoices / contract labor / expenses the
+    estimate, QuickBooks, what's in the weeks, past due and not scheduled, whether
+    it adds up, and the items behind Past due and Not scheduled. Read from the
+    same saved build as the page."""
+    out = service.project_money(entity_id)
+    if out.pop("stale") and not out["updating"]:
+        background.add_task(_safe_recompute)
+        out["updating"] = True
+    return out
 
 
 @router.post("/forecast-v2/refresh")
@@ -235,6 +243,32 @@ def overhead_revert(oid: int, user=Depends(require_capability("page.cashflow")))
     if not ok:
         raise HTTPException(status_code=400, detail="No auto-generated baseline to revert to")
     return {"ok": True}
+
+
+class OverheadWeek(BaseModel):
+    id: int
+    week_end: date
+    amount: Optional[float] = None      # None = back to the line's regular amount
+    was: Optional[float] = None
+
+
+class OverheadWeeks(BaseModel):
+    items: List[OverheadWeek]
+
+
+@router.post("/overhead/weeks")
+def overhead_weeks(body: OverheadWeeks, user=Depends(require_capability("page.cashflow"))):
+    """12/22: save the amounts typed in the grid's overhead cells (one line, one week)."""
+    from . import overhead as OV
+    from app.audit import record_audit
+    items = [i.model_dump() for i in body.items][:500]
+    try:
+        n = OV.set_weeks(items, actor=user.get("email"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    record_audit(user, "cashflow.overhead_weeks", "cashflow_overhead", None, "Overhead by week",
+                 {"changes": [{**i, "week_end": i["week_end"].isoformat()} for i in items]})
+    return {"ok": True, "saved": n}
 
 
 @router.get("/overhead/{oid}/history")

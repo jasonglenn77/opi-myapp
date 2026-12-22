@@ -6,7 +6,7 @@ from app.qbo import service
 
 # TEMP for now: use your existing admin dependency from main.py
 # (Once routes work, we can refactor auth to avoid circular imports if needed.)
-from app.auth import require_admin
+from app.auth import require_admin, require_any_capability, require_capability
 
 router = APIRouter(prefix="/api/qbo", tags=["qbo"])
 
@@ -30,7 +30,7 @@ def qbo_callback(code: str, realmId: str, state: str = ""):
 
 
 @router.post("/sync/customers")
-def sync_customers(_admin=Depends(require_admin)):
+def sync_customers(_user=Depends(require_capability("qbo.sync"))):
     try:
         return service.run_customers_sync(triggered_by="manual")
     except Exception as e:
@@ -38,7 +38,7 @@ def sync_customers(_admin=Depends(require_admin)):
 
 
 @router.post("/sync/transactions")
-def sync_transactions(background: BackgroundTasks, _admin=Depends(require_admin)):
+def sync_transactions(background: BackgroundTasks, _user=Depends(require_capability("qbo.sync"))):
     """Returns once QuickBooks data is in; the 30-45s of summary refreshes that
     follow run in the background (serialized, see service.run_post_sync_steps).
     The nightly cron calls the service directly and still runs them inline."""
@@ -51,7 +51,7 @@ def sync_transactions(background: BackgroundTasks, _admin=Depends(require_admin)
 
 
 @router.post("/sync/accounts")
-def sync_accounts(_admin=Depends(require_admin)):
+def sync_accounts(_user=Depends(require_capability("qbo.sync"))):
     try:
         return service.run_accounts_sync(triggered_by="manual")
     except Exception as e:
@@ -59,7 +59,7 @@ def sync_accounts(_admin=Depends(require_admin)):
 
 
 @router.post("/reconcile-deletions")
-def reconcile_deletions(_admin=Depends(require_admin)):
+def reconcile_deletions(_user=Depends(require_capability("qbo.sync"))):
     """Audit Bills & Invoices against QBO's current Id set and remove any that
     were deleted in QBO but still linger locally (stale open A/P / A/R that
     inflates the cash-flow forecast). Then refresh the financial summary."""
@@ -76,7 +76,7 @@ def reconcile_deletions(_admin=Depends(require_admin)):
 
 
 @router.get("/status")
-def qbo_status(_admin=Depends(require_admin)):
+def qbo_status(_user=Depends(require_any_capability("page.quickbooks", "qbo.sync"))):
     service.qbo_init_tables()
 
     conn_row = service.get_connection()

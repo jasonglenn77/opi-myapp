@@ -20,6 +20,7 @@ def rules(conn):
     from app.expenses.routes import _CATEGORY_KEYWORDS, NON_EXPENSE_PREFIXES, CATEGORIES
     from app.gsync.payment_import import PAYROLL_ANCHOR
     from app.cashflow import service as CF, overhead as OV
+    from app.crewlines import service as CL
     from app.cashflow.revenue_forecast import BUCKETS as PIPE_BUCKETS
     from app.assumptions import calibrate as CAL
     from app.jobcost import service as JC
@@ -74,11 +75,11 @@ def rules(conn):
          "value": f"Every other Friday, anchored on {PAYROLL_ANCHOR:%b %d, %Y}",
          "drives": "Flags Payment Schedule dates that fall off the pay cycle (Data Review).",
          "where": "gsync/payment_import.py PAYROLL_ANCHOR"},
-        {"area": "Crew pay", "name": "Matching a QuickBooks crew bill to an installment",
-         "value": f"Bill dated {CF.CREW_MATCH_EARLY_DAYS} days before to {CF.CREW_MATCH_WINDOW_DAYS} days after "
-                  f"the pay date, within ${CF.CREW_MATCH_TOL_ABS:,.0f} or {CF.CREW_MATCH_TOL_PCT:.0%}",
-         "drives": "Whether a scheduled crew payment counts as paid.",
-         "where": "cashflow/service.py CREW_MATCH_*"},
+        {"area": "Crew pay", "name": "What pays a crew pay line",
+         "value": "The crew's own bills on that job, earliest line first, from the day the bill is entered. Over the labor estimate, "
+                  f"a line still ahead only counts as covered by a bill dated within {CL.AHEAD_DAYS} days of it",
+         "drives": "Which crew pay is still owed in Project Setup and Cash Flow. A payment to the crew for another job never counts.",
+         "where": "crewlines/service.py burn_down"},
         # --- expenses -------------------------------------------------------
         {"area": "Expenses", "name": "Expense categories",
          "value": "; ".join(f"{c}: {', '.join(kw.get(c, []))}" for c in CATEGORIES if kw.get(c))
@@ -103,7 +104,7 @@ def rules(conn):
                    "Hotel Engine overhead line was retired 10/28 (it double-counted).",
          "where": "assumptions/calibrate.py lodging_split, migration 0086"},
         {"area": "Expenses", "name": "How actual bills burn down the plan",
-         "value": "QuickBooks bills fill the earliest planned weeks first; what is left stays on the schedule",
+         "value": "QuickBooks bills fill the earliest planned weeks first; what is left stays on the schedule. Once a type is over its estimate, rows still ahead count in full",
          "drives": "Paid / Partial / Scheduled status on each expense row; only the unspent part is forecast.",
          "where": "billing/routes.py _compose_expenses"},
         # --- job cost -------------------------------------------------------
@@ -128,6 +129,10 @@ def rules(conn):
         {"area": "Cash flow", "name": "Forecast weeks",
          "value": f"{CF.WEEKS} weeks, each ending Friday",
          "drives": "The Cash Flow grid.", "where": "cashflow/service.py WEEKS, WEEK_END_WEEKDAY"},
+        {"area": "Cash flow", "name": "What counts",
+         "value": "Each job's invoices, contract labor and expenses: the larger of estimate and schedule, less QuickBooks. Past-due invoices, "
+                  "bills and crew pay count; planned invoices never sent and planned expenses past their date are shown only",
+         "drives": "Every number on Cash Flow. The rules are behind its info button.", "where": "docs/cashflow-rules.md, cashflow/schedule_forecast.py"},
         {"area": "Cash flow", "name": "Overhead run-rate window",
          "value": "Trailing 12 months of QuickBooks spend per account, at the cadence it posts (weekly, monthly...)",
          "drives": "Auto overhead lines on the Cash Flow page (refreshed on every QuickBooks sync).",
@@ -137,8 +142,7 @@ def rules(conn):
                   "(the card payment line covers it)",
          "drives": "Avoids counting card spend twice.", "where": "cashflow/overhead.py CARD_PAID_SHARE"},
         {"area": "Cash flow", "name": "Starting bank balance",
-         "value": "QuickBooks book balance of the bank accounts (the bank-feed balance is not available "
-                  "through the QuickBooks API; see Data Review, Cash flow sources)",
+         "value": f"Typed by hand with the date it's as of. The page asks for a new one after {CF.OPENING_STALE_DAYS} days",
          "drives": "The opening cash on the Cash Flow page.", "where": "cashflow/service.py"},
         {"area": "Cash flow", "name": "Pipeline revenue weighting",
          "value": ", ".join(lbl for _, lbl in PIPE_BUCKETS) + " (the percent in the stage name is the weight)",

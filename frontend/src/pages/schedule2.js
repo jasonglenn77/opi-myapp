@@ -6,11 +6,14 @@
 // Placing saves through Project Setup's own paths (POST /api/schedule2/place,
 // backend/app/schedule2/routes.py), so Setup shows the dates, crew and PM steps
 // done. Jobs that already have dates are changed in Project Setup.
+// 12/18: "Open in Setup" opens the job's Project Setup in the side overlay
+// (utils/setup-overlay.js, Setup's own page and editors); ctrl/cmd-click still
+// goes to Project Setup itself. A change there reloads the schedule.
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { toast } from "../utils/help.js";
-import { projectLink } from "../utils/ui.js";
+import { openSetupOverlay } from "../utils/setup-overlay.js";
 
 const DAY = 86400000;
 const pd = (s) => { const [y, m, d] = String(s).slice(0, 10).split("-").map(Number); return new Date(y, m - 1, d); };
@@ -313,7 +316,7 @@ function mount(D) {
       return `<div class="tj${can ? "" : " nodrag"}" draggable="${can ? "true" : "false"}" data-tkey="${esc(j.key)}"><b>${esc(j.name)}</b>
         <div class="meta"><span>${money(j.value)}</span><span>${j.labor ? `${j.labor} labor days` : "labor days not set"}</span>${j.won ? `<span>won ${md(pd(j.won))}</span>` : ""}${j.pms[0] ? `<span>${esc(j.pms[0])}</span>` : ""}</div>
         ${!j.pq ? `<div class="why">No QuickBooks project yet: create it in Project Setup first.</div>` : !D.can_place ? `<div class="why">You can see this job but not place it.</div>` : ""}
-        <div class="acts">${can ? `<button class="pd" type="button" data-plan="${esc(j.key)}">Set crew and dates</button><button class="pd" type="button" data-sugg="${esc(j.key)}">Suggest a slot</button>` : ""}<a class="pd" href="#/setup?job=${encodeURIComponent(j.key)}">Open in Setup</a></div>
+        <div class="acts">${can ? `<button class="pd" type="button" data-plan="${esc(j.key)}">Set crew and dates</button><button class="pd" type="button" data-sugg="${esc(j.key)}">Suggest a slot</button>` : ""}<a class="pd" href="#/setup?job=${encodeURIComponent(j.key)}" data-so-job="${esc(j.key)}" data-so-name="${esc(j.name)}">Open in Setup</a></div>
         ${sg ? `<div class="sugg"><div class="sgn"><span>Crews</span>${[1, 2, 3].map((n) => `<button type="button" data-sgn="${esc(j.key)}|${n}" aria-pressed="${crewsFor(j) === n}">${n}</button>`).join("")}<small>${esc(crewRule(j).why)}${state.suggN[j.key] && state.suggN[j.key] !== crewRule(j).n ? ` · you picked ${state.suggN[j.key]}` : ""}</small></div>${sg.length ? sg.map((x, k) => `<div class="sg" data-pv="${esc(j.key)}|${k}" title="Point here to preview it on the schedule"><span><b>${esc(x.co.name)}</b> · ${x.n} crew${x.n > 1 ? "s" : ""}${x.short ? ` (has only ${x.co.cap})` : ""}<br>${md(x.s)} – ${md(x.e)} (${x.dur} work days)</span><button class="sbtn" type="button" data-take="${esc(j.key)}|${k}">Review &amp; place</button></div>`).join("") : `<div class="sg">No crew company has ${crewsFor(j)} free crew${crewsFor(j) > 1 ? "s" : ""} in the next 8 months. Try fewer crews.</div>`}</div>` : ""}
       </div>`;
     }).join("") : `<div class="sempty">Every won job has dates.</div>`;
@@ -390,7 +393,7 @@ function mount(D) {
       state.flash = j.pq;
       render(); tray();
       toast(`Placed ${j.name.split(" - ")[0]} with ${co.name}, ${md(P.s)} – ${md(P.e)}${r.estimates?.length ? ` (estimate ${r.estimates.join(", ")})` : ""}. Project Setup has the dates and crew.`,
-        [{ label: "Open in Setup", fn: () => { location.hash = `#/setup?job=${encodeURIComponent(P.key)}`; } }], 8000);
+        [{ label: "Open in Setup", fn: () => openInSetup(P.key, j.name) }], 8000);
       requestAnimationFrame(() => {
         bringIntoView(j.pq, false);
         root.querySelectorAll(".jb.flash").forEach((b) => b.closest(".trow")?.classList.add("flashrow"));
@@ -401,6 +404,22 @@ function mount(D) {
       toast(`Couldn't place it: ${err?.message || err}`, null, 8000);
     }
   }
+  // Project Setup for one job in the side overlay; a change there reloads the
+  // schedule (and the open drawer) so the bars show what Setup saved.
+  function openInSetup(key, name) {
+    openSetupOverlay({ qboId: key, name, onClose: async (changed) => {
+      if (!changed || !document.getElementById("s2")) return;
+      try { load(await api("/schedule2")); } catch (err) { toast(`Couldn't reload the schedule: ${err?.message || err}`); return; }
+      render(); tray();
+      if (state.sel) openDrawer(state.sel);
+    } });
+  }
+  on(root, "click", (e) => {
+    const a = e.target.closest("a[data-so-job]");
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1) return;
+    e.preventDefault();
+    openInSetup(a.dataset.soJob, a.dataset.soName || a.textContent.trim());
+  });
   function openDrawer(pq) {
     const j = jobByPq[pq] || ranges.find((r) => r.pq === pq)?.j; if (!j) return;
     state.sel = pq;
@@ -412,7 +431,7 @@ function mount(D) {
     $("#db").innerHTML = `<dl class="skv"><dt>Customer</dt><dd>${esc(j.customer || "—")}</dd><dt>Value</dt><dd>${j.value ? money(j.value) : "—"}</dd><dt>Labor</dt><dd>${j.labor ? j.labor + " days" : "—"}</dd><dt>PM</dt><dd>${esc(pms.join(", ") || "not picked yet")}</dd><dt>Crew</dt><dd>${esc(leads.join("; ") || j.crews.join(", ") || "not picked yet")}</dd><dt>Dates</dt><dd>${rs.length ? rs.map((r) => `${md(r.s)} – ${md(r.e)}${r.ests ? ` <span style="color:var(--faint)">(est. ${esc(r.ests)})</span>` : ""}`).join("<br>") : "none yet"}</dd><dt>Won</dt><dd>${j.won ? md(pd(j.won)) : "—"}</dd></dl>
       ${j.total ? (j.open.length ? `<div><b style="font-size:13.5px">Setup steps still open</b><ul class="ssteps" style="margin-top:6px">${j.open.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : `<div class="snote">Setup is finished for this job.</div>`) : ""}
       <div class="snote">Dates, crew and PM for a job that's already scheduled are changed in Project Setup, range by range.</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="sbtn" href="#/setup?job=${encodeURIComponent(j.key || pq)}">Open in Project Setup</a><a class="pd" href="${projectLink(pq)}">Project page</a></div>`;
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="sbtn" href="#/setup?job=${encodeURIComponent(j.key || pq)}" data-so-job="${esc(j.key || pq)}" data-so-name="${esc(j.name)}">Open in Project Setup</a></div>`;
     $("#drawer").classList.add("open"); $("#drawer").setAttribute("aria-hidden", "false");
     root.querySelectorAll(".jb.sel").forEach((b) => b.classList.remove("sel"));
     root.querySelectorAll(`.jb[data-pq="${CSS.escape(pq)}"]`).forEach((b) => b.classList.add("sel"));
