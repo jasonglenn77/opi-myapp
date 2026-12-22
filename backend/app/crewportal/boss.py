@@ -44,7 +44,7 @@ from app.audit import record_audit
 from app.auth import JWT_ALG, JWT_SECRET, require_capability
 from app.crewauth.routes import PREVIEW_HOURS, get_crew_session, is_preview
 from app.db import engine
-from app.permissions import PAGE_CASHFLOW
+from app.permissions import PAGE_CREW_PAY
 
 from .routes import router, my_projects
 
@@ -432,7 +432,7 @@ def boss_leads(sess=Depends(get_crew_session)):
 
 
 # ── staff: the switch + previews ────────────────────────────────────────────
-STAFF = require_capability(PAGE_CASHFLOW)
+STAFF = require_capability(PAGE_CREW_PAY)
 
 
 def _setting_out():

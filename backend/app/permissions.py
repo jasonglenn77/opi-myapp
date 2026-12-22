@@ -16,6 +16,7 @@ This module must NOT import from auth.py (auth imports from here). Helpers that
 need the request user take the plain user dict produced by auth.get_current_user.
 """
 
+import os
 from typing import Optional, Set, List, Dict
 
 from sqlalchemy import text, bindparam
@@ -37,8 +38,26 @@ PAGE_QUICKBOOKS = "page.quickbooks"
 PAGE_CASHFLOW   = "page.cashflow"
 PAGE_CREW_PORTAL = "page.crew_portal"   # crew hierarchy drill-down (parents → children → projects → foreman)
 PAGE_CUSTOMERS  = "page.customers"      # customers → legacy jobs drill-down (revenue not tied to QBO Projects)
-PAGE_SETTINGS   = "page.settings"       # manage roles & their default permissions (admin)
-PAGE_PM_PORTAL  = "page.pm_portal"      # PM portal: my projects + kickoff/daily/documents (mobile-first)
+PAGE_SETTINGS   = "page.settings"       # Lookup Values + Rate Tables
+PAGE_PM_PORTAL  = "page.pm_portal"      # Projects Dashboard + the job's working page
+# 2026-12-22 (owner): one permission per page in the menu. Until now most pages
+# hung off page.customers / page.cashflow, so a page couldn't be given or taken
+# away on its own. Migration 0170 gave everyone the pages they already had.
+PAGE_CONTACTS   = "page.contacts"
+PAGE_CUSTOMER_PORTAL = "page.customer_portal"
+PAGE_MARKETING  = "page.marketing"
+PAGE_RUNNING    = "page.running"
+PAGE_TRACKER    = "page.tracker"
+PAGE_ISSUES     = "page.issues"
+PAGE_CLOSEOUT   = "page.closeout"
+PAGE_CHANGE_ORDERS = "page.change_orders"
+PAGE_CREW_PAY   = "page.crew_pay"
+PAGE_INVOICES   = "page.invoices"
+PAGE_PAY_DATES  = "page.pay_dates"
+PAGE_COST_TAGS  = "page.cost_tags"
+PAGE_CASH_PLAN  = "page.cash_plan"
+PAGE_ASSUMPTIONS = "page.assumptions"
+PAGE_DATA_REVIEW = "page.data_review"
 
 # Action capabilities
 PROJECT_VIEW_ALL    = "project.view_all"      # see every project (vs. only assigned)
@@ -49,14 +68,88 @@ TEAMS_MANAGE        = "teams.manage"          # create/edit PMs & work crews
 QBO_SYNC            = "qbo.sync"              # run QuickBooks syncs
 PROJECTS_ADMIN      = "projects.admin_tools"  # refresh financials, reset statuses, etc.
 FINANCIAL_SIGNOFF   = "financial.signoff"     # approve/hold crew payments, sign off progress checks
+JOBS_MONEY          = "jobs.money"            # contract, cost and profit figures on the project pages
 
-ALL_CAPABILITIES: List[str] = [
-    PAGE_DASHBOARD, PAGE_FINANCIALS, PAGE_ESTIMATE, PAGE_SCHEDULE,
-    PAGE_ASSIGNMENT, PAGE_TEAMS, PAGE_USERS, PAGE_QUICKBOOKS, PAGE_CASHFLOW,
-    PAGE_CREW_PORTAL, PAGE_CUSTOMERS, PAGE_SETTINGS, PAGE_PM_PORTAL,
-    PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY, ASSIGNMENT_EDIT_OWN,
-    USERS_MANAGE, TEAMS_MANAGE, QBO_SYNC, PROJECTS_ADMIN, FINANCIAL_SIGNOFF,
+# ---------------------------------------------------------------------------
+# The catalog the Users and Roles screens show (2026-12-22): every permission,
+# grouped like the menu, with the page or action it really opens. (key, label,
+# what it does.) ADMIN_ONLY ones can't be given to a role or a person: the pages
+# behind them only answer administrators, so granting them did nothing.
+# ---------------------------------------------------------------------------
+CATALOG = [
+    ("Sales", [
+        (PAGE_ESTIMATE, "Pipeline and Estimating", "The pipeline, the estimating tool and quotes."),
+        (PAGE_CONTACTS, "Contacts", "Customers and their contacts."),
+        (PAGE_CUSTOMER_PORTAL, "Customer Portal", "Who has portal access, and what customers see."),
+    ]),
+    ("Marketing", [
+        (PAGE_MARKETING, "Marketing", "Marketing items and files."),
+    ]),
+    ("Start projects", [
+        (PAGE_ASSIGNMENT, "Project Setup", "The setup steps, assignment and schedules for every job."),
+        (PAGE_SCHEDULE, "Schedules", "The crew calendar and Schedule2."),
+    ]),
+    ("Run projects", [
+        (PAGE_RUNNING, "Running Jobs", "Jobs underway: cost, progress and what needs attention."),
+        (PAGE_DASHBOARD, "All Projects", "Every project and its record."),
+        (PAGE_PM_PORTAL, "Projects Dashboard", "The dashboard and each job's working page."),
+        (PAGE_TRACKER, "Ashley's Tracker", "The tracker and progress sheet."),
+        (PAGE_ISSUES, "Issues", "What needs fixing across jobs."),
+        (PAGE_CLOSEOUT, "Project Closeout", "Finished jobs and closing their books."),
+        (PAGE_CHANGE_ORDERS, "Change Orders", "The change order register."),
+    ]),
+    ("Bill & pay", [
+        (PAGE_CREW_PAY, "Crews", "Crew payments, pay runs and crew contacts."),
+        (PAGE_INVOICES, "Invoices", "Invoices to send and open invoices."),
+        (PAGE_PAY_DATES, "Invoice & Pay Dates", "Money in and out by date."),
+        (PAGE_COST_TAGS, "Job costs to tag", "Bills not tagged to a job."),
+    ]),
+    ("Finance", [
+        (PAGE_FINANCIALS, "Financials", "Company results, margins and bookings."),
+        (PAGE_CASHFLOW, "Cash Flow", "The forecast, actuals, opening cash and overhead."),
+        (PAGE_CASH_PLAN, "Cash Plan", "The owners' cash view and monthly P&L."),
+        (PAGE_ASSUMPTIONS, "Assumptions", "The timing rules behind the forecast."),
+    ]),
+    ("Data", [
+        (PAGE_DATA_REVIEW, "Data Review", "Differences between the app, QuickBooks and Drive."),
+        (PAGE_QUICKBOOKS, "QuickBooks", "Connection status and the last syncs."),
+        (PAGE_SETTINGS, "Lookup Values and Rate Tables", "The lists and rates behind the estimating tool."),
+    ]),
+    ("People & access", [
+        (PAGE_USERS, "Users", "Logins and each person's permissions."),
+        (USERS_MANAGE, "Feedback & Notes", "Read and answer feedback, post What's New notes."),
+        (PAGE_TEAMS, "Team Management", "PMs, crews and crew codes."),
+    ]),
+    ("What they can do", [
+        (PAGE_CUSTOMERS, "Work on project records", "Open and edit a job's estimates, schedules, crew pay, expenses, change orders and documents. Most project pages need this."),
+        (PROJECT_VIEW_ALL, "See every project", "Off: only the projects they're assigned to."),
+        (ASSIGNMENT_EDIT_ANY, "Edit any project's assignment", "Dates, PM and crews on every job."),
+        (ASSIGNMENT_EDIT_OWN, "Edit their own projects' assignment", "Dates, PM and crews on jobs they're assigned to."),
+        (JOBS_MONEY, "See money on project pages", "Contract, cost and profit on the dashboard and job pages."),
+        (FINANCIAL_SIGNOFF, "Approve and sign off", "Approve or hold crew payments, sign off progress checks, close a job's books."),
+        (TEAMS_MANAGE, "Edit PMs and crews", "Add and change people on Team Management."),
+        (QBO_SYNC, "Run QuickBooks syncs", "Also opens the QuickBooks page. Connecting QuickBooks stays with administrators."),
+        (PROJECTS_ADMIN, "Project repair tools", "Recalculate project financials and reset statuses."),
+    ]),
+    ("Crews", [
+        (PAGE_CREW_PORTAL, "Crew Portal (staff login)", "The crew view for a login linked to a crew."),
+    ]),
 ]
+ADMIN_ONLY = {PAGE_USERS}      # Users, Roles & Permissions, 2026 Recap: administrators only
+
+ALL_CAPABILITIES: List[str] = [c for _s, items in CATALOG for c, _l, _d in items]
+
+# Having the first opens the second too, unless it's denied for that person:
+# running a sync happens on the QuickBooks page (Shanna, 12/22).
+IMPLIED = {QBO_SYNC: PAGE_QUICKBOOKS, TEAMS_MANAGE: PAGE_TEAMS}
+
+# On the staff sandbox PMs can also try the approval steps (nothing there is real).
+SANDBOX_EXTRA = {"pm": {FINANCIAL_SIGNOFF}}
+
+
+def catalog() -> list:
+    return [{"section": s, "items": [{"cap": c, "label": l, "about": d, "admin_only": c in ADMIN_ONLY}
+                                     for c, l, d in items]} for s, items in CATALOG]
 
 # ---------------------------------------------------------------------------
 # Role defaults.
@@ -76,12 +169,18 @@ FALLBACK_ROLE_DEFAULTS: Dict[str, Set[str]] = {
     "user": {  # office staff
         PAGE_DASHBOARD, PAGE_FINANCIALS, PAGE_ESTIMATE, PAGE_SCHEDULE,
         PAGE_ASSIGNMENT, PAGE_TEAMS, PAGE_CASHFLOW, PAGE_CUSTOMERS,
+        PAGE_CONTACTS, PAGE_CUSTOMER_PORTAL, PAGE_MARKETING, PAGE_RUNNING, PAGE_TRACKER, PAGE_ISSUES,
+        PAGE_CLOSEOUT, PAGE_CHANGE_ORDERS, PAGE_CREW_PAY, PAGE_INVOICES, PAGE_PAY_DATES, PAGE_COST_TAGS,
+        PAGE_CASH_PLAN, PAGE_ASSUMPTIONS, PAGE_DATA_REVIEW, JOBS_MONEY,
         PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY, TEAMS_MANAGE, PROJECTS_ADMIN,
     },
 
-    "pm": {  # project manager. 12/8 owner: open access for now, every project, edit schedules/offers/expenses
-        PAGE_DASHBOARD, PAGE_FINANCIALS, PAGE_ESTIMATE, PAGE_PM_PORTAL,
-        PAGE_SCHEDULE, PAGE_ASSIGNMENT, PAGE_CUSTOMERS, PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY,
+    "pm": {  # project manager. 12/22 owner: everything in Sales, Marketing, Start and Run projects,
+             # nothing in Bill & pay, Finance, Data or People & access; sees and edits every project
+        PAGE_ESTIMATE, PAGE_CONTACTS, PAGE_CUSTOMER_PORTAL, PAGE_MARKETING,
+        PAGE_ASSIGNMENT, PAGE_SCHEDULE,
+        PAGE_RUNNING, PAGE_DASHBOARD, PAGE_PM_PORTAL, PAGE_TRACKER, PAGE_ISSUES, PAGE_CLOSEOUT, PAGE_CHANGE_ORDERS,
+        PAGE_CUSTOMERS, PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY, JOBS_MONEY,
     },
 
     "crew_lead": {  # parent crew (boss): enters the portal at their subtree (children → projects → foreman)
@@ -98,7 +197,7 @@ FALLBACK_ROLE_DEFAULTS: Dict[str, Set[str]] = {
 BUILTIN_ROLE_META = {
     "admin":        ("Administrator", "Full access to everything (locked).", True),
     "user":         ("Office staff", "Office team: projects, financials, estimates, scheduling, cash flow.", True),
-    "pm":           ("Project manager", "Sees and edits every project (open access, 12/8).", True),
+    "pm":           ("Project manager", "Sales, Marketing, Start and Run projects: sees and edits every project.", True),
     "crew_lead":    ("Crew lead", "Parent-crew boss: their crew subtree in the Crew Portal.", True),
     "crew_foreman": ("Crew foreman", "Child-crew foreman: their assigned project's foreman view.", True),
 }
@@ -183,11 +282,20 @@ def load_capabilities(user_id: int, role: str) -> Set[str]:
             """), {"uid": user_id}).mappings().all()
     except Exception:
         return caps  # table not migrated yet
+    denied = set()
     for r in rows:
         if r["effect"] == "allow":
             caps.add(r["capability"])
         elif r["effect"] == "deny":
             caps.discard(r["capability"])
+            denied.add(r["capability"])
+    for have, also in IMPLIED.items():
+        if have in caps and also not in denied:
+            caps.add(also)
+    if os.getenv("APP_MODE", "").lower() == "sandbox":
+        caps |= SANDBOX_EXTRA.get((role or "").lower(), set()) - denied
+    if (role or "").lower() != ADMIN_ROLE:
+        caps -= ADMIN_ONLY
     return caps
 
 
@@ -214,6 +322,7 @@ def permission_snapshot(user_id: int, role: str) -> dict:
     return {
         "role": role,
         "all_capabilities": ALL_CAPABILITIES,
+        "catalog": catalog(),
         "defaults": defaults,
         "overrides": overrides,
         "effective": sorted(load_capabilities(user_id, role)),

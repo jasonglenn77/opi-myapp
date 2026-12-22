@@ -13,6 +13,7 @@
 //   openSetupOverlay({ qboId, name, moneyTab: "crew", onClose: (changed) => { if (changed) reload(); } });
 //
 // moneyTab ("invoice" | "crew" | "expense") opens that schedule step.
+// cash: true pins the job's Cash Flow money above the editors (utils/cash-strip.js).
 import "./project-drawer.js";            // the right-side panel styles (.pd-backdrop, .pd-panel, …)
 import { escapeHtml as esc } from "./html.js";
 
@@ -44,7 +45,7 @@ export function wireSetupLinks(root, onClose) {
   });
 }
 
-export function openSetupOverlay({ qboId, name, moneyTab, onClose } = {}) {
+export function openSetupOverlay({ qboId, name, moneyTab, onClose, cash = false } = {}) {
   const setupHref = `#/setup?job=${encodeURIComponent(qboId)}`;
   const wrap = document.createElement("div");
   wrap.className = "pd-backdrop";
@@ -55,6 +56,7 @@ export function openSetupOverlay({ qboId, name, moneyTab, onClose } = {}) {
         <a class="pd-btn" href="${setupHref}" data-so-setup>Open in Project Setup →</a>
         <button type="button" class="pd-x" data-so-close aria-label="Close">×</button>
       </div>
+      ${cash ? `<div class="so-cash" data-so-cash></div>` : ""}
       <div class="pd-body" data-scroll-host><div data-so-host></div></div>
     </div>`;
   document.body.appendChild(wrap);
@@ -62,8 +64,9 @@ export function openSetupOverlay({ qboId, name, moneyTab, onClose } = {}) {
   const host = $("[data-so-host]");
 
   // Anything pressed, typed or saved inside means the page behind may be stale.
-  let touched = false;
-  const touch = () => { touched = true; };
+  let touched = false, strip = null;
+  const touch = () => { touched = true; if (strip) strip.refresh(); };
+  if (cash) import("./cash-strip.js").then(({ mountCashStrip }) => mountCashStrip($("[data-so-cash]"), qboId)).then((s) => { strip = s; });
   host.addEventListener("change", touch);
   host.addEventListener("submit", touch);
   host.addEventListener("click", (e) => { if (e.target.closest("button")) touch(); });
@@ -75,6 +78,7 @@ export function openSetupOverlay({ qboId, name, moneyTab, onClose } = {}) {
     .catch((e) => { host.innerHTML = `<div class="card p-4 text-sm text-red-600">Couldn't open Project Setup for this job: ${esc(e?.message || e)}. <a class="underline" href="${setupHref}">Open it in Project Setup</a>.</div>`; });
 
   const close = () => {
+    if (strip) strip.stop();
     window.removeEventListener("opi:billing-changed", onBilling);
     document.removeEventListener("keydown", onKey);
     wrap.remove();

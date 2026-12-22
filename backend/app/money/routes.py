@@ -20,7 +20,7 @@ from sqlalchemy import text, bindparam
 
 from app.auth import get_current_user
 from app.db import engine
-from app.permissions import has_capability, PAGE_CASHFLOW, PAGE_CUSTOMERS
+from app.permissions import has_capability, PAGE_CASHFLOW, PAGE_FINANCIALS
 
 router = APIRouter(prefix="/api/money", tags=["money"])
 
@@ -28,7 +28,7 @@ WEEK_END_WEEKDAY = 4  # Friday, like the Cash Flow grid
 
 
 def _require(user):
-    if not any(has_capability(user, c) for c in (PAGE_CASHFLOW, PAGE_CUSTOMERS)):
+    if not any(has_capability(user, c) for c in (PAGE_CASHFLOW, PAGE_FINANCIALS)):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 
@@ -124,17 +124,11 @@ def schedule(background: BackgroundTasks, weeks_back: int = Query(4, ge=0, le=26
     events = [e for e in (payload or {}).get("events", [])
               if e.get("dir") == "out" and e.get("src") in ("crew", "expense")
               and e.get("date") and e["date"] <= str(last_we)]
-    # Same owner rule as the Cash Flow page: an overdue crew installment counts as
-    # paid when QBO shows that crew vendor paid within its pay window.
-    from app.cashflow.service import _match_overdue_crew
-    late_crew = [e for e in events if e["src"] == "crew" and e["date"] < cur_start]
-    _, still_owed = _match_overdue_crew(late_crew) if late_crew else ([], [])
-    owed_ids = {id(e) for e in late_crew if any(e.get("iid") == u.get("iid") and e["date"] == u["date"] for u in still_owed)}
+    # Same rule as the Cash Flow page (12/22): crew pay whose date passed is still
+    # owed until the crew's bill on this job is in QuickBooks.
     planned = []
     for e in events:
         late = e["date"] < cur_start
-        if e["src"] == "crew" and late and id(e) not in owed_ids:
-            continue  # matched to a QBO crew payment: paid, shows under actuals
         planned.append({"entity_id": str(e.get("entity_id")), "kind": e["src"], "date": e["date"],
                         "amount": round(float(e.get("amt") or 0), 2),
                         "full": e.get("full"), "crew": e.get("crew"), "send": e.get("send"),

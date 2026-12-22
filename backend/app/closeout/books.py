@@ -87,10 +87,16 @@ def crews(conn, e):
                 c["lines"].append({"estimate": s.get("estimate"), "date": r.get("date"), "amount": round(_f(r.get("amount")), 2)})
     for b in jd.get("bills") or []:
         c = by.setdefault(b.get("crew") or "Unknown payee", {"crew": b.get("crew") or "Unknown payee", "scheduled": 0.0, "paid": 0.0, "owed": 0.0, "lines": []})
-        c["paid"] += _f(b.get("amount"))
+        # 12/18 (Ashley): paid = what QuickBooks paid; billed = entered, not paid yet
+        c["paid"] += _f(b.get("amount")) - _f(b.get("open"))
+        c["billed"] = c.get("billed", 0.0) + _f(b.get("open"))
+        if _f(b.get("open")) > EPS:
+            c.setdefault("open_bills", []).append({"doc": b.get("doc"), "date": b.get("date"), "due": b.get("due"), "open": round(_f(b.get("open")), 2)})
     rows = sorted(by.values(), key=lambda c: (-c["owed"], c["crew"]))
     for c in rows:
-        for k in ("scheduled", "paid", "owed"):
+        c.setdefault("billed", 0.0)
+        c.setdefault("open_bills", [])
+        for k in ("scheduled", "paid", "owed", "billed"):
             c[k] = round(c[k], 2)
     return {"crews": rows, "owed": round(sum(c["owed"] for c in rows), 2), "bills": jd.get("bills") or [],
             "pending": [{"number": p.get("doc_number") or p.get("number") or p.get("co_number"), "amount": p.get("amount") or p.get("total")}

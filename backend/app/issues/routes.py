@@ -32,7 +32,7 @@ from app.auth import require_capability
 from app.db import engine
 
 router = APIRouter(prefix="/api/issues", tags=["issues"])
-CAP = "page.customers"
+CAP = "page.issues"
 CACHE_SECONDS = 90
 _cache = {"at": 0, "data": None}
 

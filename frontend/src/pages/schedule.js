@@ -1,11 +1,11 @@
 // Schedule page: month view by crew, with PM badges and tooltips.
-// 2026-12-02 (page review step 3): clicking a project opens Project Setup's own
-// dates/PM/crew editor (assignment-panel.js, package-aware) in a pop-up, with
-// "Open in Project Setup". The old copy of the retired Assignment page's editor
-// (any status, cancel without a reason, new lines in the first package) is gone.
+// 2026-12-18: clicking a project opens the job's Project Setup in the right-side
+// overlay (utils/setup-overlay.js: Setup's own page, Assignment & schedule step
+// and editors), so dates, PMs and crews change in one place. It used to show the
+// older assignment panel (assignment-panel.js) read-only in a pop-up.
 // Each bar's tooltip names the estimates its package holds.
 import { api, fetchMe, hasCapability } from "../api.js";
-import { mountAssignmentPanel } from "./assignment-panel.js";
+import { openSetupOverlay } from "../utils/setup-overlay.js";
 import { setShell } from "../shell.js";
 // 0078: project holds — held lines render as a slate hatched bar.
 import { loadHolds, holdTitle } from "../utils/hold.js";
@@ -101,41 +101,13 @@ export async function schedulePage(routeFn) {
     needsCrew: needsCrewOn,
   };
 
-  // ── Project pop-up: Project Setup's editor, read only ─────────────────
-  // 2026-12-04 (#36): dates, PMs and crews change in one place, Project Setup;
-  // here the same panel is shown inside a disabled fieldset with a link there.
-  function openAssignModal(qboCustomerId, projectName, setupKey, estimates) {
-    document.getElementById("schedAssignModal")?.remove();
-    let changed = false;
-    const overlay = document.createElement("div");
-    overlay.id = "schedAssignModal";
-    overlay.className = "schm-overlay";
-    overlay.innerHTML = `
-      <div class="schm-card">
-        <div class="schm-head">
-          <div>
-            <div class="schm-title">${escapeHtml(projectName || "Project")}</div>
-            <div class="schm-sub">${estimates ? `Estimates #${escapeHtml(estimates)} · ` : ""}Dates, PMs and crews (read only here: they're changed on Project Setup).
-              ${setupKey ? `<a class="underline font-semibold" href="#/setup?job=${encodeURIComponent(setupKey)}">Change them in Project Setup →</a>` : ""}</div>
-          </div>
-          <button type="button" class="schm-x" data-m-close="1" aria-label="Close">✕</button>
-        </div>
-        <fieldset disabled class="schm-body ap-ro" data-m-panel></fieldset>
-      </div>`;
-    document.body.appendChild(overlay);
-    const close = () => {
-      overlay.remove();
-      document.removeEventListener("keydown", onKey);
-      if (changed) loadAndRender();
-    };
-    const onKey = (e) => { if (e.key === "Escape") close(); };
-    document.addEventListener("keydown", onKey);
-    overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
-    overlay.addEventListener("click", (e) => {
-      if (e.target.closest("[data-m-close]")) close();
-      if (e.target.closest("a[href^='#/setup']")) close();
-    });
-    mountAssignmentPanel(overlay.querySelector("[data-m-panel]"), qboCustomerId, () => { changed = true; });
+  // ── Project pop-up: Project Setup itself ──────────────────────────────
+  // 2026-12-04 (#36): dates, PMs and crews change in one place, Project Setup.
+  // 12/18: a bar opens that job's Project Setup in the side overlay (the same
+  // page and Assignment & schedule editors); a change there redraws the month.
+  function openAssignModal(qboCustomerId, projectName, setupKey) {
+    if (!setupKey) return;
+    openSetupOverlay({ qboId: setupKey, name: projectName, onClose: (changed) => { if (changed) loadAndRender(); } });
   }
 
   // ── 0070: "Crew time off" modal (toolbar) ────────────────────────────────
@@ -562,7 +534,7 @@ export async function schedulePage(routeFn) {
     // The "Crew time off" toolbar button is for admin/teams-capable users only
     // (same holders as the Teams page's Work Crews editing); hidden otherwise.
     let canTimeOff = false;
-    try { await fetchMe(); canTimeOff = hasCapability("page.teams"); } catch { /* hidden */ }
+    try { await fetchMe(); canTimeOff = hasCapability("page.teams") || hasCapability("page.pm_portal"); } catch { /* hidden */ }
 
     // --- PM initials -> color map
     function pmInitialsFromRecord(pm) {

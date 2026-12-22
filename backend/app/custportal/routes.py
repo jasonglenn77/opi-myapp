@@ -44,7 +44,7 @@ from app.db import engine
 from app.s3 import signed_file_url
 
 router = APIRouter(prefix="/api/customer-portal", tags=["customer-portal"])
-STAFF = "page.customers"
+STAFF = "page.customer_portal"
 SESSION_DAYS = 30
 DOC_FOLDERS = {"5_purchase_orders": "Purchase orders", "4_quotes": "Quotes & estimates",
                # 2026-11-25: the PM's emails link here for photos instead of Drive

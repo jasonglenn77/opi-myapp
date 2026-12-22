@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from app.audit import record_audit
 from app.auth import get_current_user
-from app.permissions import has_capability, PAGE_CUSTOMERS, PAGE_ESTIMATE, PAGE_ASSIGNMENT
+from app.permissions import has_capability, PAGE_CUSTOMERS, PAGE_DATA_REVIEW, PAGE_ESTIMATE, PAGE_ASSIGNMENT
 from . import b250_cash, review, run
 
 router = APIRouter(prefix="/api/review", tags=["review"])
@@ -21,6 +21,13 @@ def _require(user):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 
+def _require_page(user):
+    """The Data Review page itself. (Project Setup and Pipeline only start a Drive
+    re-read and look at its last run: _require.)"""
+    if not has_capability(user, PAGE_DATA_REVIEW):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+
+
 def _invalidate():
     from app import snapshots
     snapshots.refresh_async(review.SNAP_KEY, review.build_raw, review.data_sig)
@@ -28,7 +35,7 @@ def _invalidate():
 
 @router.get("")
 def get_review(fresh: bool = False, user=Depends(get_current_user)):
-    _require(user)
+    _require_page(user)
     d = review.cached(force=fresh)
     snap = d.get("snapshot") or {}
     return {**d, "runs": run.last_runs(), "built_at": time.time() - (snap.get("age") or 0),

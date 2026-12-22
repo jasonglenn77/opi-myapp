@@ -2047,14 +2047,30 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
     """), {"e": entity_id}).mappings().all():
         inst_by_cat.setdefault(r["category"], []).append(r)
 
+    # 12/22 (owner): once a type's spend passes its estimate, rows still ahead count
+    # in full (crewlines.service._burn_dated); rows whose date passed are covered as before.
+    try:
+        from app.expenses.routes import _estimate_costs_by_category as _ecc0
+        _est_by_cat = _ecc0(conn, entity_id) or {}
+    except Exception:  # noqa: BLE001
+        _est_by_cat = {}
+
+    def _covered_dated(cat):
+        from app.crewlines.service import _burn_dated
+        ls = [{"id": r["id"], "pay_date": str(r["week_of"]) if r["week_of"] else None,
+               "amt": float(r["amount"] or 0), "paid": 0.0} for r in inst_by_cat.get(cat, [])]
+        _burn_dated(sorted(ls, key=lambda x: x["pay_date"] or "9999"), cat_acts.get(cat, []), "amt", "paid")
+        return {x["id"]: x["paid"] for x in ls}
+
     def _cat_weekly(cat, actual):
         # Burn each category's weekly plan down against ACTUAL spend — earliest
         # weeks fill first, splitting the boundary week (partial). On a closed
         # project, weeks the money never reached show "Not spent", not "Paid".
         out, cum = [], 0.0
+        dated = _covered_dated(cat) if actual > float(_est_by_cat.get(cat) or 0) + 1.0 else None
         for r in inst_by_cat.get(cat, []):
             amt = float(r["amount"] or 0)
-            covered = min(amt, max(0.0, actual - cum))
+            covered = dated[r["id"]] if dated is not None else min(amt, max(0.0, actual - cum))
             cum += amt
             if covered >= amt - EPS:
                 tier, label = "realized", "Paid"
@@ -2123,6 +2139,30 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
          "actuals": cat_acts.get(c, [])}
         for c in sorted(set(cat_est) | set(cat_act))
     ]
+    # 12/18 (owner, 6304): what Cash Flow shows as Not scheduled for each type, the
+    # same sum: the accepted estimates' cost for it, less QuickBooks, less what's
+    # still planned on a date. Display only (the forecast computes its own).
+    try:
+        from app.expenses.routes import _estimate_costs_by_category as _ecc
+        est_cost = _ecc(conn, entity_id) or {}
+    except Exception:  # noqa: BLE001
+        est_cost = {}
+    for x in by_category:
+        owed = 0.0
+        for w in x.get("weekly") or []:
+            if w.get("tier") == "scheduled":
+                owed += float(w.get("amount") or 0)
+            elif w.get("tier") == "partial":
+                owed += max(0.0, float(w.get("amount") or 0) - float(w.get("paid") or 0))
+        base = float(est_cost.get(x["category"]) or 0)
+        x["estimate_cost"] = round(base, 2)
+        x["not_scheduled"] = round(max(0.0, base - float(x["actual"] or 0) - owed), 2)
+    have = {x["category"] for x in by_category}
+    for c, base in sorted(est_cost.items()):
+        if c not in have and float(base or 0) > EPS:
+            by_category.append({"category": c, "estimated": 0.0, "timing_note": None, "actual": 0.0, "variance": 0.0,
+                                "remaining": 0.0, "weekly": [], "by_estimate": [], "actuals": [],
+                                "estimate_cost": round(float(base), 2), "not_scheduled": round(float(base), 2)})
     # 12/11 (owner + Ashley): housing paid to crews comes out of the one Lodging
     # budget. The planned rows above stay the hotel plan (budget less the crew
     # housing, so Cash Flow counts each dollar once); this says how the whole
@@ -2734,7 +2774,7 @@ def run_month_end_replan(eids=None):
 # invoices in one place (billing/hub.py); edits happen in Project Setup.
 @router.get("/hub")
 def invoices_hub(fresh: bool = False, user=Depends(get_current_user)):
-    if not has_capability(user, "page.cashflow"):
+    if not has_capability(user, "page.invoices"):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     from app.billing import hub as HUB
     return HUB.build(fresh=fresh)

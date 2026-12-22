@@ -304,12 +304,13 @@ export const TOURS = {
   "#/cashflow": {
     title: "Cash Flow",
     steps: [
-      { title: "Cash Flow forecast", body: "The weeks ahead, built from QuickBooks (open invoices and bills) and the job schedules (invoices to send, crew pay, expenses), starting from the QuickBooks bank balance." },
+      { title: "Cash Flow forecast", body: "The weeks ahead: open invoices and bills from QuickBooks, every job's invoices, contract labor and expenses, and overhead, starting from the bank balance." },
       { el: "#cfModeV2", title: "Forecast or actuals", body: "Forecast looks ahead; Actuals shows what really happened, week by week." },
-      { el: "#cfOpening", title: "Opening cash", body: "Type today's bank balance and the date it's as of, then Save: it's the starting point for everyone (earlier entries are kept). It isn't read from QuickBooks or the B250. Type a figure without saving to try a what-if; only your view changes." },
-      { el: "#cfKpis", title: "Summary", body: "Opening balance, money in, money out and the ending balance." },
-      { el: "#cfAlerts", title: "Needs a date", body: "Won jobs not scheduled, and overdue items whose date has passed. They're listed, not guessed." },
-      { el: "#cfGrid", title: "By week", body: "Click any number to see the invoices, bills and schedule rows behind it." },
+      { el: "#cfOpening", title: "Opening cash", body: "Type the bank balance and the date it's as of, then Save. Do it every week: money that moved since that date isn't in the forecast." },
+      { el: "#cfOverhead", title: "Overhead", body: "Change a line for good here. To change one week only, type in the grid under Recurring overhead and save." },
+      { el: "#cfInfo", title: "The rules", body: "How every dollar is placed, what counts in the balance and what's only shown." },
+      { el: "#cfKpis", title: "Summary", body: "The ending balance, the lowest point, and money in and out." },
+      { el: "#cfGrid", title: "By week", body: "Not scheduled and Past due come first, each with a switch to count it or leave it out. Click a project to open its schedules and change a date or amount." },
     ],
   },
   "#/cashflow-plan": {

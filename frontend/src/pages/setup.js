@@ -29,7 +29,7 @@ import { stepCardHtml, bindStepCards, STATE_ICON } from "../utils/stepcards.js";
 import { projectLink } from "../utils/ui.js";
 import { toast } from "../utils/help.js";
 import { openDocsOverlay } from "../utils/docs-overlay.js";
-import { getMe } from "../api.js";
+import { hasCapability } from "../api.js";
 
 const day = (s) => s ? new Date(`${String(s).slice(0, 10)}T00:00:00`).toLocaleDateString([], { month: "short", day: "numeric", year: "2-digit" }) : "—";
 const money0 = (n) => `${n < 0 ? "-" : ""}$${Math.round(Math.abs(n || 0)).toLocaleString()}`;
@@ -636,6 +636,7 @@ export async function setupPage(routeFn, embed = null) {
 #suDetail .su3-mtr{display:inline-flex;width:160px;height:8px;border-radius:999px;overflow:hidden;background:#eef2f6;flex:none}
 #suDetail .su3-mtr i{display:block;height:100%}
 #suDetail .su3-mtr .g{background:#059669}
+#suDetail .su3-mtr .y{background:#f59e0b}
 #suDetail .su3-mtr .b{background:#3b82f6}
 #suDetail .su3-mtr .lb{background:#bfdbfe}
 #suDetail .su3-mtr .l{background:#cbd5e1}
@@ -966,8 +967,10 @@ export async function setupPage(routeFn, embed = null) {
     const overAll = Math.max(0, paid - sched, cs ? crewOver : 0);   // the module's `over` is the job's paid-over total
     // the over segment keeps a visible width (a few % of a big job is a sliver)
     const overSeg = overAll > 0.5 ? Math.max(overAll, Math.max(sched, paid) * 0.04) : 0;
-    D.extra.crew_schedule = sched > 0.5 || paid > 0.5 ? row(bar([[Math.min(paid, sched) - (overSeg - overAll), "g", "paid in QuickBooks"], [a2, "b", "accepted, not paid"], [s2, "lb", "offered, no answer"], [n2, "n", "not offered yet"], [overSeg, "r", `paid over the schedule by ${money0(overAll)}`]], Math.max(sched, paid)),
-      `${money0(lab)} labor${hz ? ` + ${money0(hz)} housing` : ""} · paid ${money0(paid)}${overAll > 0.5 ? ` · <b style="color:#be123c">paid over by ${money0(overAll)}</b>` : (crewOver > 0.5 ? ` · <b style="color:#b45309">${money0(crewOver)} paid past a crew's own payments</b>` : "")}${a2 > 0.5 ? ` · accepted ${money0(a2)}` : ""}${s2 > 0.5 ? ` · waiting ${money0(s2)}` : ""}${n2 > 0.5 ? ` · not offered ${money0(n2)}` : ""}${cs && cs.offersWaiting ? ` · <b style="color:#92400e">${cs.offersWaiting} offer${cs.offersWaiting === 1 ? "" : "s"} waiting for an answer</b>` : ""}${cs && cs.crewAccepted ? ` · <b style="color:#be123c">${cs.crewAccepted} to approve</b>` : ""}`) : "";
+    // 12/18 (Ashley): bills entered in QuickBooks but not paid yet, apart from paid
+    const billedNP = Math.min(Number(cs && cs.billed) || 0, Math.min(paid, sched));
+    D.extra.crew_schedule = sched > 0.5 || paid > 0.5 ? row(bar([[Math.min(paid, sched) - billedNP - (overSeg - overAll), "g", "paid in QuickBooks"], [billedNP, "y", "bill entered in QuickBooks, not paid yet"], [a2, "b", "accepted, not paid"], [s2, "lb", "offered, no answer"], [n2, "n", "not offered yet"], [overSeg, "r", `paid over the schedule by ${money0(overAll)}`]], Math.max(sched, paid)),
+      `${money0(lab)} labor${hz ? ` + ${money0(hz)} housing` : ""} · paid ${money0(paid - (Number(cs && cs.billed) || 0))}${Number(cs && cs.billed) > 0.5 ? ` · <b style="color:#b45309">${money0(cs.billed)} billed, not paid yet</b>` : ""}${overAll > 0.5 ? ` · <b style="color:#be123c">paid over by ${money0(overAll)}</b>` : (crewOver > 0.5 ? ` · <b style="color:#b45309">${money0(crewOver)} paid past a crew's own payments</b>` : "")}${a2 > 0.5 ? ` · accepted ${money0(a2)}` : ""}${s2 > 0.5 ? ` · waiting ${money0(s2)}` : ""}${n2 > 0.5 ? ` · not offered ${money0(n2)}` : ""}${cs && cs.offersWaiting ? ` · <b style="color:#92400e">${cs.offersWaiting} offer${cs.offersWaiting === 1 ? "" : "s"} waiting for an answer</b>` : ""}${cs && cs.crewAccepted ? ` · <b style="color:#be123c">${cs.crewAccepted} to approve</b>` : ""}`) : "";
     const cats = (b.expenses && b.expenses.by_category) || [];
     const planned = cats.reduce((s, c) => s + (c.weekly || []).reduce((x, w) => x + (Number(w.amount) || 0), 0), 0);
     const actual = cats.reduce((s, c) => s + (Number(c.actual) || 0), 0);
@@ -1987,9 +1990,9 @@ export async function setupPage(routeFn, embed = null) {
       }
     }
     const d = await getDraft(j);
-    const isAdmin = (getMe()?.user?.role || getMe()?.role) === "admin";
+    const canSync = hasCapability("qbo.sync");
     body.innerHTML = `<div class="flex flex-wrap items-center gap-2"><div class="text-xs text-black/55 flex-1">Not in QuickBooks yet. The app drafted it from the estimator's estimate and the PO: copy it in, then this step ticks itself after the next sync (or press Sync now).</div>
-        ${isAdmin && j.project_qbo_id ? `<button class="pd-btn" data-qbosync title="Pull the latest estimates and invoices from QuickBooks now">Sync now</button>` : ""}</div>
+        ${canSync && j.project_qbo_id ? `<button class="pd-btn" data-qbosync title="Pull the latest estimates and invoices from QuickBooks now">Sync now</button>` : ""}</div>
       <div data-draft class="mt-2"></div>
       ${noteForm(j, "qbo_estimate", "Estimate not done yet?")}`;
     draftHtml(j, d, body.querySelector("[data-draft]"));
@@ -2074,10 +2077,10 @@ export async function setupPage(routeFn, embed = null) {
     // 2026-12-03 (feedback #8): QuickBooks is read nightly; say when, and pull
     // an invoice sent since then on demand
     const qs = fi.qbo_synced || {};
-    const isAdmin = (getMe()?.user?.role || getMe()?.role) === "admin";
+    const canSync = hasCapability("qbo.sync");
     const syncLine = `<div class="flex flex-wrap items-center gap-2 mb-2 text-[11px] text-black/55">
         <span>QuickBooks last read ${qs.at ? `<b class="text-ink-900">${escapeHtml(ago(qs.at))}</b>` : "<b>never</b>"}${qs.last_failed ? ` <span class="text-rose-700">(the last try failed)</span>` : ""}. An invoice sent since then shows after the next read.</span>
-        ${isAdmin ? `<button type="button" class="pd-btn" data-fisync title="Read the latest estimates and invoices from QuickBooks now">Sync now</button>` : `<span>The nightly read runs at 3 AM.</span>`}</div>`;
+        ${canSync ? `<button type="button" class="pd-btn" data-fisync title="Read the latest estimates and invoices from QuickBooks now">Sync now</button>` : `<span>The nightly read runs at 3 AM.</span>`}</div>`;
     body.innerHTML = syncLine + (ests.length ? `
       <div class="overflow-x-auto"><table class="w-full text-xs su-table">
         <thead><tr><th class="text-left">Estimate</th><th class="text-left">Invoice</th><th class="text-right">Amount</th><th class="text-left">Sent</th><th class="text-left">Due</th><th class="text-left">Expected paid</th><th class="text-left">Terms</th><th class="text-left">Status</th></tr></thead>

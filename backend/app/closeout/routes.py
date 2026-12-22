@@ -42,14 +42,14 @@ from pydantic import BaseModel
 from sqlalchemy import bindparam, text
 
 from app.audit import record_audit
-from app.auth import require_capability
+from app.auth import require_any_capability, require_capability
 from app.permissions import FINANCIAL_SIGNOFF, has_capability
 from app.billing import retainage as RET
 from app.db import engine
 from app import snapshots
 
 router = APIRouter(prefix="/api/closeout", tags=["closeout"])
-CAP = "page.assignment"
+CAP = "page.closeout"
 from app.projects import books as BK
 from app.jobcost.service import NOT_COUNTED_SQL   # 12/11: pending/rejected estimates' crew schedules don't count
 CUTOVER = BK.CUTOVER          # jobs ending from here on are the current closeout work (books open until closed out)
@@ -135,7 +135,7 @@ def _gather(conn, ids=None, finished_only=None):
     E = sorted(P)
     d = {"p": P, "est": {}, "pend_est": defaultdict(int), "inv": defaultdict(lambda: [0.0, 0.0]), "ret": defaultdict(float),
          "crew_sched": defaultdict(float), "crew_paid": defaultdict(float), "crew_left": defaultdict(float),
-         "exp_open": defaultdict(lambda: [0, 0.0]), "cos": defaultdict(int), "signoff": {}, "forms": {},
+         "exp_open": defaultdict(lambda: [0, 0.0]), "crew_open": defaultdict(float), "cos": defaultdict(int), "signoff": {}, "forms": {},
          "pms": defaultdict(list), "marks": defaultdict(dict), "cost": {}, "dealer": {}, "included": {}}
     if not E:
         return d
@@ -222,8 +222,24 @@ def _gather(conn, ids=None, finished_only=None):
         SELECT l.line_customer_qbo_id, COUNT(DISTINCT latest.qbo_id), SUM(l.amount)
         FROM latest JOIN qbo_transaction_lines l ON l.transaction_id = latest.id
         WHERE latest.rn = 1 AND latest.balance_amt > 0.01 AND l.line_customer_qbo_id IN :ids
+          AND COALESCE(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
+                       SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1)), '') NOT LIKE 'Contract Labor%'
         GROUP BY l.line_customer_qbo_id""", "ids"), p).all():
         d["exp_open"][str(r[0])] = [int(r[1]), _f(r[2])]
+    # 12/18 (Ashley): crew bills entered in QuickBooks but not paid yet (their open share)
+    for r in conn.execute(_q("""
+        WITH latest AS (
+          SELECT t.id, t.qbo_id, t.balance_amt, t.total_amt,
+                 ROW_NUMBER() OVER (PARTITION BY t.qbo_id ORDER BY t.id DESC) AS rn
+          FROM qbo_transactions t WHERE t.entity_type = 'Bill'
+            AND t.id IN (SELECT l.transaction_id FROM qbo_transaction_lines l WHERE l.line_customer_qbo_id IN :ids))
+        SELECT l.line_customer_qbo_id, SUM(l.amount * LEAST(1, latest.balance_amt / NULLIF(latest.total_amt, 0)))
+        FROM latest JOIN qbo_transaction_lines l ON l.transaction_id = latest.id
+        WHERE latest.rn = 1 AND latest.balance_amt > 0.01 AND l.line_customer_qbo_id IN :ids
+          AND COALESCE(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
+                       SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1)), '') LIKE 'Contract Labor%'
+        GROUP BY l.line_customer_qbo_id""", "ids"), p).all():
+        d["crew_open"][str(r[0])] = round(_f(r[1]), 2)
 
     # App change orders not settled.
     for r in conn.execute(_q("""SELECT project_qbo_id, COUNT(*) FROM project_change_orders
@@ -309,6 +325,7 @@ def _steps(e, d):
     tol_lab = max(TOL, lab_bud * 0.005)
     tol_bill = max(50.0, contract * 0.005)   # OPI rounds invoices; a few dollars off is not a final invoice
     n_exp, exp_amt = d["exp_open"][e]
+    crew_billed = d["crew_open"][e]
     co_n = d["cos"][e] + d["pend_est"][e]
     so = d["signoff"].get(e)
     form = d["forms"].get(e)
@@ -341,7 +358,7 @@ def _steps(e, d):
                           (f"Invoiced ${invoiced:,.0f} of ${contract:,.0f}" if unbilled <= tol_bill else f"${unbilled:,.0f} not invoiced yet (invoiced ${invoiced:,.0f} of ${contract:,.0f})")),
         "paid": (invoiced > 0 and open_ar <= TOL, "Nothing invoiced yet" if invoiced <= 0 else ("All invoices paid" if open_ar <= TOL else f"${open_ar:,.0f} sent, waiting on payment")),
         "retainage": (ret <= TOL, "No retainage held" if ret <= TOL else f"${ret:,.0f} retainage held"),
-        "crew_paid": _crew_check(lab_bud, lab_paid, sched, owed),
+        "crew_paid": _crew_check(lab_bud, lab_paid, sched, owed, crew_billed),
         "expenses": _plan_check(plan_left, exp_spent, n_exp, exp_amt),
         "receipts": (n_rc == 0, "No receipts waiting on QuickBooks" if n_rc == 0 else f"{n_rc} receipt{'s' if n_rc != 1 else ''} not matched to QuickBooks yet"),
         "signoff": (bool(so and so["decision"] == "approved"),
@@ -377,16 +394,21 @@ def _steps(e, d):
              "open_ar": round(open_ar, 2), "retainage": round(ret, 2),
              "labor_budget": round(lab_bud, 2), "labor_paid": round(lab_paid, 2), "labor_left": lab_left,
              "exp_budget": round(exp_bud, 2), "exp_spent": round(exp_spent, 2), "exp_left": round(exp_left, 2),
-             "crew_deal": round(sched, 2), "crew_deal_owed": round(owed, 2), "bills_open": round(exp_amt, 2),
+             "crew_deal": round(sched, 2), "crew_deal_owed": round(owed, 2), "crew_billed": round(crew_billed, 2), "bills_open": round(exp_amt, 2),
              "exp_planned_left": round(plan_left, 2), "receipts_open": n_rc,
              "photos": mc.get("photos", 0), "videos": mc.get("videos", 0), "marketing": mc.get("marketing", 0)}
     return out, money
 
 
-def _crew_check(lab_bud, lab_paid, deal, owed):
+def _crew_check(lab_bud, lab_paid, deal, owed, billed=0.0):
     """12/14: the crews' pay lines (Contractor Payments) against their QuickBooks
-    bills; the estimate's labor line is shown for reference only."""
+    bills; the estimate's labor line is shown for reference only. 12/18 (Ashley):
+    a crew bill entered in QuickBooks but not paid yet keeps the step open."""
     ref = f" Estimate's labor ${lab_bud:,.0f}." if lab_bud > TOL else ""
+    if billed > TOL:
+        return False, (f"${billed:,.0f} of crew bills entered in QuickBooks, not paid yet"
+                       + (f"; ${owed:,.0f} more still owed on the crew pay lines" if deal > TOL and owed > max(TOL, deal * 0.005) else "")
+                       + "." + ref)
     if deal > TOL:
         if owed <= max(TOL, deal * 0.005):
             return True, f"All crews paid: ${deal - owed:,.0f} of ${deal:,.0f} scheduled." + ref
@@ -523,7 +545,7 @@ def _visible(r, today):
 # or Drive data changed. Jobs changed in the app since the snapshot (closeout
 # steps, forecast choice, dates, crew pay, expense or invoice schedules) are
 # recomputed live, so an edit shows straight away.
-SNAP_KEY = "closeout_queue_v2"     # 12/14 rebuild: new steps and scopes
+SNAP_KEY = "closeout_queue_v3"     # 12/14 rebuild: new steps and scopes; v3 12/18 crew bills entered, not paid
 
 
 def _build_all():
@@ -630,7 +652,7 @@ def queue(closed: int = 0, user=Depends(require_capability(CAP))):
 
 
 @router.get("/job/{entity_id}")
-def job(entity_id: str, user=Depends(require_capability(CAP))):
+def job(entity_id: str, user=Depends(require_any_capability(CAP, "page.assignment"))):
     with engine.connect() as conn:
         d = _gather(conn, [entity_id])
     if entity_id not in d["p"]:
@@ -695,7 +717,7 @@ def _close_out(conn, entity_id, row, note, user):
 
 
 @router.post("/job/{entity_id}/step/{step}")
-def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_capability(CAP))):
+def mark_step(entity_id: str, step: str, req: StepMark, user=Depends(require_any_capability(CAP, "page.assignment"))):
     if step not in STEP_KEYS:
         raise HTTPException(400, "Unknown step")
     if req.status is not None and req.status not in MARKS:
@@ -844,7 +866,7 @@ def reopen_job(conn, entity_id, user):
 
 
 @router.post("/job/{entity_id}/reopen")
-def reopen(entity_id: str, req: Reopen, user=Depends(require_capability(CAP))):
+def reopen(entity_id: str, req: Reopen, user=Depends(require_any_capability(CAP, "page.assignment"))):
     """12/11 (owner): bring back a job closed out too early. Its plans return to
     Cash Flow, Invoice & Pay Dates and Contractor Payments, and Setup is editable."""
     note = (req.note or "").strip()
@@ -864,7 +886,7 @@ def reopen(entity_id: str, req: Reopen, user=Depends(require_capability(CAP))):
 
 # ── Cash forecast: older jobs come in only by choice (projects/books.py) ────────
 @router.get("/job/{entity_id}/forecast")
-def job_forecast(entity_id: str, user=Depends(require_capability(CAP))):
+def job_forecast(entity_id: str, user=Depends(require_any_capability(CAP, "page.assignment"))):
     """Whether the job's plans count in the cash forecast, and what they add
     (or would add, for an older job not included)."""
     from app.cashflow.schedule_forecast import preview_books_open
@@ -875,7 +897,7 @@ def job_forecast(entity_id: str, user=Depends(require_capability(CAP))):
 
 
 @router.get("/job/{entity_id}/planned")
-def job_planned(entity_id: str, user=Depends(require_capability(CAP))):
+def job_planned(entity_id: str, user=Depends(require_any_capability(CAP, "page.assignment"))):
     """2026-11-22 "Still planned": what the job's invoice, crew and expense
     schedules still plan to bill or pay (the forecast's own per-job events,
     computed as if the books were open, read-only), so staff can fix or clear
@@ -917,7 +939,7 @@ class ForecastChoice(BaseModel):
 
 
 @router.post("/job/{entity_id}/forecast")
-def set_job_forecast(entity_id: str, req: ForecastChoice, user=Depends(require_capability(CAP))):
+def set_job_forecast(entity_id: str, req: ForecastChoice, user=Depends(require_any_capability(CAP, "page.assignment"))):
     """Include an older finished job (ended before CUTOVER) in the cash
     forecast until it's closed out, or take it back out."""
     note = (req.note or "").strip()
@@ -1108,6 +1130,8 @@ def _det_bills(conn, e):
                SUM(l.amount) AS job_amount
         FROM latest JOIN qbo_transaction_lines l ON l.transaction_id = latest.id AND l.line_customer_qbo_id = :e
         WHERE latest.rn = 1 AND latest.balance_amt > 0.01
+          AND COALESCE(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
+                       SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1)), '') NOT LIKE 'Contract Labor%'
         GROUP BY latest.qbo_id, latest.doc_number, latest.txn_date, latest.total_amt, latest.balance_amt, vendor, due
         ORDER BY due IS NULL, due, latest.txn_date"""), {"e": e}).mappings().all()
     today = str(date.today())
@@ -1166,7 +1190,7 @@ def _det_margin(conn, e, d, money):
 
 
 @router.get("/job/{entity_id}/detail")
-def job_detail(entity_id: str, user=Depends(require_capability(CAP))):
+def job_detail(entity_id: str, user=Depends(require_any_capability(CAP, "page.assignment"))):
     from app.closeout import books as CB
     e = entity_id
     with engine.connect() as conn:

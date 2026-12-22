@@ -660,11 +660,6 @@ option {
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow);
 }
 
-.cfx-bank-off td .\!card {
-  color:rgba(0,0,0,.45);
-  text-decoration:line-through;
-}
-
 .card {
   border-radius: 1rem;
   border-width: 1px;
@@ -676,11 +671,6 @@ option {
   --tw-shadow: 0 10px 30px rgba(0,0,0,.12);
   --tw-shadow-colored: 0 10px 30px var(--tw-shadow-color);
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow);
-}
-
-.cfx-bank-off td .card {
-  color:rgba(0,0,0,.45);
-  text-decoration:line-through;
 }
 
 .\!btn {
@@ -768,11 +758,6 @@ option {
   color: rgb(11 15 20 / var(--tw-text-opacity, 1));
 }
 
-.cfx-bank-off td .input {
-  color:rgba(0,0,0,.45);
-  text-decoration:line-through;
-}
-
 .input::-moz-placeholder {
   color: rgb(0 0 0 / 0.4);
 }
@@ -842,6 +827,16 @@ option {
 
 #sidebar .nav-group:first-child .nav-grouplabel {
   padding-top: 4px;
+}
+
+/* a page the person can't open is out of the menu (the flex below outranked .hidden, so every link always showed: 12/22) */
+
+#sidebar .nav-item.hidden, #sidebar .nav-group.hidden {
+  display: none !important;
+}
+
+#sidebar .nav-item.\!hidden, #sidebar .nav-group.\!hidden {
+  display: none !important;
 }
 
 #sidebar .nav-item {
@@ -1159,11 +1154,6 @@ option {
 .mx-auto {
   margin-left: auto;
   margin-right: auto;
-}
-
-.my-1 {
-  margin-top: 0.25rem;
-  margin-bottom: 0.25rem;
 }
 
 .my-2 {
@@ -10410,179 +10400,9 @@ input[type="date"]::-webkit-date-and-time-value {
 
 /* ── Cash Flow owner decisions 2026-10-26 (cfx-*): bank source, overdue rows, alerts ── */
 
-.cfx-chk {
-  display:inline-flex;
-  align-items:center;
-  gap:0.4rem;
-  font-size:12px;
-  font-weight:600;
-  color:rgba(0,0,0,.65);
-  padding:0.45rem 0.6rem;
-  border:1px solid rgba(0,0,0,.15);
-  border-radius:0.75rem;
-  cursor:pointer;
-  white-space:nowrap;
-}
-
-.cfx-chk.hidden {
-  display:none;
-}
-
-.cfx-chev {
-  width:12px;
-  height:12px;
-  flex:none;
-  color:rgba(0,0,0,.3);
-  transition:transform .15s;
-}
-
-details[open] > summary > .cfx-chev {
-  transform:rotate(90deg);
-}
-
-.cfx-bank-sum {
-  display:flex;
-  flex-wrap:wrap;
-  align-items:center;
-  gap:0.35rem 0.6rem;
-  padding:0.7rem 1rem;
-  cursor:pointer;
-  list-style:none;
-  -webkit-user-select:none;
-     -moz-user-select:none;
-          user-select:none;
-}
-
-.cfx-bank-sum::-webkit-details-marker {
-  display:none;
-}
-
-.cfx-bank-sync {
-  margin-left:auto;
-  font-size:11px;
-  color:rgba(0,0,0,.45);
-  white-space:nowrap;
-}
-
-.cfx-bank-body {
-  padding:0 1rem 0.9rem;
-  border-top:1px solid rgba(0,0,0,.06);
-}
-
-.cfx-bank-tbl {
-  width:100%;
-  font-size:12.5px;
-  border-collapse:collapse;
-  margin-top:0.4rem;
-}
-
-.cfx-bank-tbl th {
-  font-size:10px;
-  font-weight:700;
-  text-transform:uppercase;
-  letter-spacing:.03em;
-  color:rgba(0,0,0,.4);
-  text-align:left;
-  padding:0.35rem 0.5rem;
-  border-bottom:1px solid rgba(0,0,0,.1);
-}
-
-.cfx-bank-tbl td {
-  padding:0.45rem 0.5rem;
-  border-bottom:1px solid rgba(0,0,0,.05);
-  vertical-align:top;
-}
-
-.cfx-bank-tbl .text-right, .cfx-tbl .text-right {
-  text-align:right;
-}
-
-.cfx-bank-chk {
-  width:28px;
-}
-
-.cfx-bank-chk input {
-  width:16px;
-  height:16px;
-  margin-top:2px;
-  cursor:pointer;
-}
-
-.cfx-bank-off td {
-  color:rgba(0,0,0,.4);
-}
-
-.cfx-bank-off td .text-ink-900 {
-  color:rgba(0,0,0,.45);
-  text-decoration:line-through;
-}
-
-.cfx-dup {
-  display:inline-flex;
-  align-items:center;
-  gap:0.2rem;
-  font-size:11px;
-  font-weight:700;
-  color:#9a3412;
-  background:#fff7ed;
-  border:1px solid #fdba74;
-  border-radius:999px;
-  padding:0.1rem 0.5rem;
-  white-space:nowrap;
-}
-
-.cfx-dup-sm {
-  font-size:10px;
-  padding:0 0.4rem;
-  vertical-align:middle;
-}
-
-.cfx-flagrow td {
-  background:#fff7ed;
-}
-
-.cfx-flagrow td:first-child {
-  background:#fff7ed !important;
-}
-
-.cfx-memo td, .cfx-memo td:first-child {
-  background:#fffbeb !important;
-  font-style:italic;
-}
-
-.cfx-flaglink {
-  font-size:12.5px;
-  font-weight:700;
-  color:#9a3412;
-  text-align:left;
-  background:none;
-  border:0;
-  padding:0;
-  cursor:pointer;
-}
-
-.cfx-flaglink:hover {
-  text-decoration:underline;
-}
-
-.cfx-memo .cfx-flaglink {
-  color:#92400e;
-  font-weight:600;
-}
-
 .cfx-memo-amt {
   color:#b45309;
   font-style:italic;
-}
-
-.cfx-legend-od {
-  display:inline-block;
-  width:12px;
-  height:9px;
-  border-radius:2px;
-  background:#fed7aa;
-  border:1px solid #fdba74;
-  vertical-align:middle;
 }
 
 .cfx-alerts {
@@ -10596,178 +10416,341 @@ details[open] > summary > .cfx-chev {
   display:none;
 }
 
-.cfx-alert {
-  border-radius:0.9rem;
-  border:1px solid;
-  overflow:hidden;
+/* 12/22: Cash Flow grid: column switches, clickable project rows, overhead typed by week */
+
+.cfx-memo-sub {
+  font-size:11px;
+  font-weight:400;
+  line-height:1.2;
 }
 
-.cfx-alert > summary {
-  display:flex;
-  align-items:flex-start;
-  gap:0.5rem;
-  padding:0.65rem 0.9rem;
-  cursor:pointer;
-  list-style:none;
-  font-size:13px;
-  line-height:1.4;
-  -webkit-user-select:none;
-     -moz-user-select:none;
-          user-select:none;
-}
-
-.cfx-alert > summary::-webkit-details-marker {
-  display:none;
-}
-
-.cfx-alert > summary .cfx-chev {
-  margin-top:4px;
-}
-
-.cfx-alert-amber {
-  border-color:#fcd34d;
-  background:#fffbeb;
-  color:#78350f;
-}
-
-.cfx-alert-red {
-  border-color:#fdba74;
-  background:#fff7ed;
-  color:#7c2d12;
-}
-
-.cfx-alert-ico {
-  width:20px;
-  height:20px;
-  flex:none;
-  border-radius:6px;
+.cfx-sw {
   display:inline-flex;
   align-items:center;
-  justify-content:center;
-  font-weight:800;
-  font-size:12px;
-  color:#fff;
-  background:#d97706;
-}
-
-.cfx-alert-red .cfx-alert-ico {
-  background:#ea580c;
-}
-
-.cfx-alert-sub {
+  gap:0.3rem;
+  margin-top:2px;
+  font-size:10px;
+  font-weight:600;
   color:rgba(0,0,0,.5);
-  font-weight:400;
+  background:none;
+  border:0;
+  padding:0;
+  cursor:pointer;
+  white-space:nowrap;
 }
 
-.cfx-alert-body {
+.cfx-sw i {
+  width:22px;
+  height:12px;
+  border-radius:999px;
+  background:#cbd5e1;
+  position:relative;
+  flex:none;
+  transition:background .15s;
+}
+
+.cfx-sw i::after {
+  content:"";
+  position:absolute;
+  top:2px;
+  left:2px;
+  width:8px;
+  height:8px;
+  border-radius:999px;
   background:#fff;
-  padding:0.75rem 0.9rem 0.9rem;
-  border-top:1px solid rgba(0,0,0,.08);
-  color:#0f172a;
+  transition:transform .15s;
 }
 
-.cfx-scroll {
-  max-height:420px;
-  overflow-y:auto;
+.cfx-sw.on {
+  color:#047857;
 }
 
-.cfx-tbl {
-  width:100%;
-  font-size:12px;
-  border-collapse:collapse;
+.cfx-sw.on i {
+  background:#059669;
 }
 
-.cfx-tbl th {
-  position:sticky;
-  top:0;
+.cfx-sw.on i::after {
+  transform:translateX(10px);
+}
+
+.cfx-sw:focus-visible {
+  outline:2px solid #3b82f6;
+  outline-offset:2px;
+  border-radius:4px;
+}
+
+.cfx-open {
+  cursor:pointer;
+}
+
+.cfx-open:hover td {
+  background:#eff6ff !important;
+}
+
+.cf-recedit {
+  font-variant-numeric:tabular-nums;
+  outline:none;
+  cursor:text;
+  background:#fffdf0;
+  border:1px dashed rgba(0,0,0,.12);
+}
+
+.cf-recedit:focus {
+  border:1px solid #3b82f6;
   background:#fff;
-  z-index:1;
+}
+
+.cf-recedit.cfx-typed {
+  background:#fde68a;
+  border:1px solid #f59e0b;
+  font-weight:700;
+}
+
+.cf-recedit.cfx-dirty {
+  background:#dbeafe;
+  border:1px solid #3b82f6;
+  font-weight:700;
+}
+
+.cfx-chg {
+  display:inline-block;
+  font-size:10px;
+  font-weight:700;
+  color:#92400e;
+  background:#fef3c7;
+  border-radius:4px;
+  padding:0 0.3rem;
+  vertical-align:middle;
+}
+
+.cfx-chg-red {
+  color:#b91c1c;
+  background:#fee2e2;
+}
+
+.cfx-hist {
+  font-size:11px;
+  font-weight:600;
+  color:rgba(0,0,0,.4);
+  background:none;
+  border:0;
+  padding:0 0.15rem;
+  cursor:pointer;
+}
+
+.cfx-hist:hover, .cfx-hist:focus-visible {
+  color:#1d4ed8;
+  text-decoration:underline;
+}
+
+.cfx-histbox {
+  position:absolute;
+  z-index:60;
+  width:min(430px,94vw);
+  max-height:60vh;
+  overflow:auto;
+  padding:12px 14px;
+  box-shadow:0 12px 32px rgba(0,0,0,.25);
+}
+
+.cfx-histh {
   font-size:10px;
   font-weight:700;
   text-transform:uppercase;
   letter-spacing:.03em;
   color:rgba(0,0,0,.4);
-  text-align:left;
-  padding:0.35rem 0.45rem;
-  border-bottom:1px solid rgba(0,0,0,.1);
-  white-space:nowrap;
+  margin:0.6rem 0 0.15rem;
 }
 
-.cfx-tbl td {
-  padding:0.35rem 0.45rem;
-  border-bottom:1px solid rgba(0,0,0,.05);
-  vertical-align:top;
-}
-
-.cfx-memo-row td {
-  color:rgba(0,0,0,.6);
-}
-
-.cfx-pill {
-  display:inline-block;
-  font-size:10px;
-  font-weight:700;
-  border-radius:999px;
-  padding:0.05rem 0.45rem;
-  white-space:nowrap;
-  border:1px solid;
-}
-
-.cfx-pill-on {
-  color:#9a3412;
-  background:#ffedd5;
-  border-color:#fdba74;
-}
-
-.cfx-pill-off {
-  color:rgba(0,0,0,.5);
-  background:#f8fafc;
-  border-color:#e2e8f0;
-}
-
-.cfx-date {
-  font-size:12px;
-  border:1px solid rgba(0,0,0,.15);
-  border-radius:6px;
-  padding:0.1rem 0.25rem;
-  background:#fff;
-  width:8.4rem;
-}
-
-.cfx-date:focus {
-  outline:none;
-  border-color:#3b82f6;
-}
-
-.cfx-exp-src {
-  font-size:9.5px;
-  font-weight:700;
-  color:#1d4ed8;
-}
-
-/* 12/17: the Overdue list grouped like Project Setup (Invoices / Contract labor / Expenses) */
-
-.cfx-odgroup + .cfx-odgroup {
-  margin-top:0.9rem;
-}
-
-.cfx-odgroup-head {
+.cfx-histr {
+  display:flex;
+  justify-content:space-between;
+  gap:0.75rem;
   font-size:12.5px;
+  padding:0.25rem 0;
+  border-bottom:1px solid rgba(0,0,0,.06);
+}
+
+.cfx-histr > :last-child {
+  white-space:nowrap;
+}
+
+.cfx-stale {
+  display:inline-block;
+  font-size:12px;
+  font-weight:600;
+  color:#92400e;
+  background:#fef3c7;
+  border-radius:6px;
+  padding:0.25rem 0.55rem;
+}
+
+.cfx-rules {
+  width:100%;
+  font-size:13px;
+  border-collapse:collapse;
+  margin-top:0.4rem;
+}
+
+.cfx-rules th, .cfx-rules td {
+  text-align:left;
+  vertical-align:top;
+  padding:0.3rem 0.6rem 0.3rem 0;
+  border-bottom:1px solid rgba(0,0,0,.07);
+  color:rgba(0,0,0,.65);
+}
+
+.cfx-rules th {
+  font-weight:700;
   color:#0f172a;
-  padding:0.35rem 0.1rem;
-  border-bottom:2px solid rgba(0,0,0,.08);
-  margin-bottom:0.15rem;
+  white-space:nowrap;
+}
+
+/* this job in Cash Flow: on top of the Assignment & Schedule panel (utils/cash-strip.js) */
+
+.so-cash {
+  flex:none;
+  border-bottom:1px solid rgba(0,0,0,.1);
+  max-height:45vh;
+  overflow:auto;
+}
+
+.cs-why > summary {
+  cursor:pointer;
+  font-size:12.5px;
+  font-weight:600;
+  color:#1d4ed8;
+  margin-top:0.45rem;
+}
+
+.cs-box {
+  background:#fff;
+  padding:0.7rem 1rem;
+  color:#0f172a;
+  font-size:13px;
+}
+
+.cs-quiet {
+  color:rgba(0,0,0,.5);
+}
+
+.cs-head {
+  display:flex;
+  justify-content:space-between;
+  gap:0.75rem;
+  font-size:14px;
+  margin-bottom:0.3rem;
+}
+
+.cs-upd {
+  font-size:12px;
+  color:#92400e;
+  font-weight:600;
+}
+
+.cs-tbl {
+  width:100%;
+  border-collapse:collapse;
+  font-variant-numeric:tabular-nums;
+}
+
+.cs-tbl th {
+  text-align:left;
+  font-weight:600;
+  padding:0.3rem 0.5rem 0.3rem 0;
+  border-bottom:1px solid rgba(0,0,0,.06);
+}
+
+.cs-tbl thead th {
+  font-size:11px;
+  color:rgba(0,0,0,.45);
+}
+
+.cs-tbl thead th:not(:first-child), .cs-n {
+  text-align:right;
+  white-space:nowrap;
+  padding:0.3rem 0 0.3rem 0.75rem;
+}
+
+.cs-n {
+  border-bottom:1px solid rgba(0,0,0,.06);
+}
+
+.cs-0 {
+  color:rgba(0,0,0,.25);
+}
+
+.cs-warn {
+  color:#92400e;
+  font-weight:700;
+}
+
+.cs-bad {
+  color:#b91c1c;
+  font-weight:700;
+}
+
+.cs-memo {
+  color:#b45309;
+  font-style:italic;
+}
+
+.cs-over {
+  font-size:11px;
+  font-weight:700;
+  color:#b91c1c;
+  background:#fee2e2;
+  border-radius:4px;
+  padding:0 0.3rem;
+  white-space:nowrap;
+}
+
+.cs-lists {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
+  gap:0.4rem 1.5rem;
+  margin-top:0.6rem;
+}
+
+.cs-lists h4 {
+  font-size:12px;
+  font-weight:700;
+  margin-bottom:0.1rem;
+}
+
+.cs-lists ul {
+  max-height:11rem;
+  overflow:auto;
+}
+
+.cs-lists li {
+  display:flex;
+  gap:0.6rem;
+  justify-content:space-between;
+  align-items:baseline;
+  font-size:12.5px;
+  padding:0.15rem 0;
+  border-bottom:1px solid rgba(0,0,0,.05);
+}
+
+.cs-lists li span {
+  flex:1;
+  color:rgba(0,0,0,.65);
+}
+
+.cs-lists li i {
+  font-size:11px;
+  color:#b45309;
+  white-space:nowrap;
+}
+
+.cs-note {
+  font-size:12px;
+  color:rgba(0,0,0,.5);
+  margin-top:0.5rem;
 }
 
 @media (max-width:640px) {
-  .cfx-bank-sync {
-    margin-left:0;
-    width:100%;
-  }
-
-  .cfx-alert > summary {
-    font-size:12.5px;
-  }
 }
 
 /* ── Project Setup (pages/setup.js) ─────────────────────────────────────────
@@ -31332,6 +31315,123 @@ html.pdb-fullscreen .pw-tl{
   .rc-grid.g-split4, .rc-pmw {
     grid-template-columns:repeat(2, minmax(0, 1fr));
   }
+}
+
+/* 12/22: permissions, grouped like the menu (Users and Roles & Permissions) */
+
+.pmx-sec {
+  padding:0.7rem 0 0.3rem;
+}
+
+.pmx-sec h4, .rcx-grid h4 {
+  font-size:12px;
+  font-weight:800;
+  color:#0f172a;
+  margin-bottom:0.2rem;
+}
+
+.pmx-row {
+  display:grid;
+  grid-template-columns:10px 1fr auto;
+  gap:0.7rem;
+  align-items:center;
+  padding:0.4rem 0.4rem;
+  border-bottom:1px solid rgba(0,0,0,.05);
+}
+
+.pmx-ex {
+  background:#fffbeb;
+}
+
+.pmx-dot {
+  width:9px;
+  height:9px;
+  border-radius:999px;
+  border:1.5px solid #94a3b8;
+}
+
+.pmx-dot.on {
+  background:#059669;
+  border-color:#059669;
+}
+
+.pmx-name {
+  font-size:13.5px;
+  font-weight:600;
+  color:#0f172a;
+}
+
+.pmx-about, .pmx-foot {
+  font-size:12px;
+  color:rgba(0,0,0,.5);
+}
+
+.pmx-foot {
+  padding:0.7rem 0;
+}
+
+.pmx-on {
+  font-size:12px;
+  font-weight:700;
+  color:#047857;
+}
+
+.rcx-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(250px,1fr));
+  gap:1rem 1.5rem;
+}
+
+.rcx-grid label {
+  display:flex;
+  gap:0.5rem;
+  align-items:flex-start;
+  padding:0.2rem 0;
+  font-size:13px;
+}
+
+.rcx-grid input {
+  margin-top:0.2rem;
+  width:15px;
+  height:15px;
+  flex:none;
+}
+
+.rcx-grid b {
+  display:block;
+  font-weight:600;
+  color:#0f172a;
+}
+
+.rcx-grid small {
+  display:block;
+  font-size:11.5px;
+  line-height:1.3;
+  color:rgba(0,0,0,.5);
+}
+
+@media (max-width:640px) {
+  .pmx-row {
+    grid-template-columns:10px 1fr;
+  }
+
+  .pmx-row select {
+    grid-column:2;
+  }
+}
+
+#sidebar .empty\:hidden:empty.nav-item, #sidebar .empty\:hidden:empty.nav-group {
+  display: none !important;
+}
+
+@media (min-width: 1024px) {
+  #sidebar .lg\:hidden.nav-item, #sidebar .lg\:hidden.nav-group {
+    display: none !important;
+  }
+}
+
+#sidebar .\[\&\:\:-webkit-details-marker\]\:hidden.nav-item::-webkit-details-marker, #sidebar .\[\&\:\:-webkit-details-marker\]\:hidden.nav-group::-webkit-details-marker {
+  display: none !important;
 }
 
 .after\:absolute::after {

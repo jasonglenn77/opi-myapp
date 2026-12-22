@@ -16,11 +16,11 @@ the plan should follow them. Rules, per estimate schedule:
     invoiced) is trued up onto the remaining un-edited milestones (so the plan
     adds up to the estimate after it was revised); fully billed -> un-edited
     leftover rows are removed.
-  * Some invoice doesn't fit the plan ("restructured"): the schedule becomes one
-    row per actual invoice (matched rows keep their label; others are labelled
-    "Invoice #NNNN") plus ONE remaining row for any unbilled balance (keeps the
-    original label/dates when an old milestone's amount equals the balance,
-    else "Balance to bill" with the last planned row's dates).
+  * Some invoice doesn't fit the plan ("restructured", 12/22 owner rule): it takes
+    the next unsent row's place (keeping its label); later rows keep their dates,
+    and the difference goes onto the next unsent row. With none left, the rest is
+    "Balance to bill" with no date (Not scheduled on Cash Flow) until someone
+    dates it.
   * The schedule ALWAYS adds up to the CURRENT QBO estimate total: every pass
     (also with no invoices yet, e.g. the estimate was revised) trues the
     un-overridden, not-yet-invoiced rows up to the cent (proportionally; the last
@@ -368,40 +368,58 @@ def _plan_schedule(sched, est, invs):
     # restructure
     if any(_locked(m) for m in unmatched):
         return ("ambiguous", None, {}, "edited_conflict")
-    free_ids = [m["id"] for m in unmatched]
-    same_shape = len(invs) == len(ms) and abs(remaining) <= _tol(value)
-    rows, seq = [], 0
-    rem_src = None
-    if remaining > BAL_MIN:
-        rem_src = next((m for m in unmatched if abs(float(m["amount"] or 0) - remaining) <= _tol(remaining)), None)
-        if rem_src is None and unmatched:
-            rem_src = unmatched[-1]
-        if rem_src is not None:
-            free_ids.remove(rem_src["id"])
+    # 12/22 (owner): each such invoice takes the place of the next unsent row; the
+    # rows after it keep their dates and amounts, and the difference (this invoice
+    # against what was planned) goes onto the next unsent one. Nothing left to put
+    # it on: "Balance to bill" with no date, which Cash Flow shows as Not scheduled.
+    waiting = list(unmatched)
+    took = {}                      # milestone id -> invoice
+    rows, extra = [], []
     for inv in invs:
-        seq += 1
-        mid = pair.get(inv["qbo_id"])
-        if mid:
-            r = dict(mby[mid])
+        if inv["qbo_id"] in pair:
+            took[pair[inv["qbo_id"]]] = inv
+        elif waiting:
+            took[waiting.pop(0)["id"]] = inv
         else:
-            rid = free_ids.pop(0) if free_ids else None
-            full = abs(inv["amount"] - value) <= _tol(value)
-            r = dict(mby[rid]) if rid else {"id": None, "note": None, "edited": 0}
-            if not (rid and same_shape):   # same count of invoices as milestones -> keep labels by position
-                r["label"] = f"Full invoice #{inv['doc']}" if full else f"Invoice #{inv['doc'] or inv['qbo_id']}"
-        r.update(_inv_fields(inv, mby.get(mid) or {}), seq=seq, pct=pct(inv["amount"]))
+            extra.append(inv)
+    label = lambda inv: (f"Full invoice #{inv['doc']}" if abs(inv["amount"] - value) <= _tol(value)
+                         else f"Invoice #{inv['doc'] or inv['qbo_id']}")
+    for m in ms:
+        r = dict(m)
+        inv = took.get(m["id"])
+        if inv:
+            if inv["qbo_id"] not in pair and abs(inv["amount"] - value) <= _tol(value):
+                r["label"] = label(inv)
+            r.update(_inv_fields(inv, mby[m["id"]] if inv["qbo_id"] in pair else {}), pct=pct(inv["amount"]))
+        elif r.get("qbo_invoice_id"):
+            r.update(qbo_invoice_id=None, status="pending")
         rows.append(r)
-    if remaining > BAL_MIN:
-        seq += 1
-        if rem_src is not None:
-            r = dict(rem_src)
-            if abs(float(rem_src["amount"] or 0) - remaining) > _tol(remaining):
-                r["label"] = "Balance to bill"
-        else:
-            r = {"id": None, "label": "Balance to bill", "invoice_date": None, "due_date": None,
-                 "expected_paid_date": None, "note": None, "edited": 0}
-        r.update(seq=seq, amount=remaining, pct=pct(remaining), status="pending", qbo_invoice_id=None)
+    for inv in extra:              # more invoices than planned rows
+        r = {"id": None, "note": None, "edited": 0, "label": label(inv)}
+        r.update(_inv_fields(inv, {}), pct=pct(inv["amount"]))
         rows.append(r)
+    left = [r for r in rows if r.get("id") and r["id"] not in took]
+    if remaining <= BAL_MIN:
+        rows = [r for r in rows if r not in left]
+    else:
+        diff = round(remaining - sum(float(r["amount"] or 0) for r in left), 2)
+        for r in left:             # the next unsent invoice first; a shortfall runs on to the one after
+            if abs(diff) <= 0.005:
+                break
+            amt = round(max(0.0, float(r["amount"] or 0) + diff), 2)
+            diff = round(diff - (amt - float(r["amount"] or 0)), 2)
+            r.update(amount=amt, pct=pct(amt))
+        gone = [r for r in left if float(r["amount"] or 0) <= 0.005]
+        rows = [r for r in rows if not any(r is g for g in gone)]
+        if diff > BAL_MIN:
+            rows.append({"id": None, "label": "Balance to bill", "invoice_date": None, "due_date": None,
+                         "expected_paid_date": None, "note": None, "edited": 0, "amount": diff, "pct": pct(diff),
+                         "status": "pending", "qbo_invoice_id": None})
+    # invoices in the order they went out, then what's still to send
+    billed = sorted((r for r in rows if r.get("qbo_invoice_id")), key=lambda r: str(r.get("invoice_date") or "9999"))
+    rows = billed + sorted((r for r in rows if not r.get("qbo_invoice_id")), key=lambda r: r.get("seq") or 999)
+    for n, r in enumerate(rows, 1):
+        r["seq"] = n
     note = "over-billed" if remaining < -_tol(value) else None
     return ("restructured", rows, sched_changes, note)
 
@@ -532,6 +550,10 @@ def _apply(conn, res, run_id):
     conn.execute(text("""UPDATE project_invoice_milestones SET date_basis = 'auto_history'
                          WHERE schedule_id = :s AND qbo_invoice_id IS NULL
                            AND (date_basis IS NULL OR date_basis = 'invoice')"""), {"s": sid})
+    # what's left with nowhere to go has no date until a person gives it one
+    conn.execute(text("""UPDATE project_invoice_milestones SET date_basis = 'manual'
+                         WHERE schedule_id = :s AND qbo_invoice_id IS NULL AND label = 'Balance to bill'
+                           AND invoice_date IS NULL AND due_date IS NULL AND expected_paid_date IS NULL"""), {"s": sid})
     # bump updated_at so cash-flow / tracker caches see delete-only changes too
     conn.execute(text("UPDATE project_invoice_milestones SET updated_at = CURRENT_TIMESTAMP WHERE schedule_id = :s"),
                  {"s": sid})

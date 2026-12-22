@@ -273,7 +273,7 @@ export async function closeoutPage(routeFn) {
       ${tile("Contract", money0(m.contract), ests != null ? `${ests} accepted estimate${ests === 1 ? "" : "s"}` : "accepted estimates")}
       ${tile("Collected", money0(coll), m.contract ? `${Math.round((100 * coll) / m.contract)}% of contract` : "no contract")}
       ${tile("Still to collect", money0(left), `${money0(m.unbilled)} not invoiced · ${money0(m.open_ar)} A/R${m.retainage > 1 ? ` · ${money0(m.retainage)} retainage` : ""}`, left > 1 ? "bad" : "good")}
-      ${tile("Crew owed", money0(m.crew_deal_owed), crews.length ? esc(crews.join(", ")) : m.crew_deal_owed > 1 ? "on the crew pay lines" : "every crew paid", m.crew_deal_owed > 1 ? "bad" : "")}
+      ${tile("Crew owed", money0((m.crew_deal_owed || 0) + (m.crew_billed || 0)), m.crew_billed > 1 ? `${money0(m.crew_billed)} billed in QuickBooks, not paid yet` : crews.length ? esc(crews.join(", ")) : m.crew_deal_owed > 1 ? "on the crew pay lines" : "every crew paid", (m.crew_deal_owed || 0) + (m.crew_billed || 0) > 1 ? "bad" : "")}
       ${tile("Expenses still planned", money0(expLeft), plan ? `${money0(plan.spent)} spent of ${money0(plan.planned)} planned` : `${money0(m.exp_spent)} spent`, expLeft > 1 ? "bad" : "")}
       ${tile("Margin", j.closed && fin != null ? `${fin.toFixed(1)}%` : m.unbilled > 1 || fin == null ? "—" : `${fin.toFixed(1)}%`,
         j.closed ? `final${est != null ? `, ${est.toFixed(1)}% estimated` : ""}` : m.unbilled > 1 ? `final once all is billed${est != null ? ` (est. ${est.toFixed(1)}%)` : ""}` : est != null ? `vs ${est.toFixed(1)}% estimated` : "")}
@@ -585,8 +585,8 @@ export async function closeoutPage(routeFn) {
     crew_paid(j, d, body) {
       const x = d.crews || {};
       if (x.error) { body.innerHTML = err(x); return; }
-      body.innerHTML = `${tbl(["Crew", ">Scheduled", ">Paid in QuickBooks", ">Owed", "Open lines"], (x.crews || []).map((c) => `<tr><td class="font-semibold">${esc(c.crew)}</td>${n(money0(c.scheduled))}${n(money0(c.paid))}${n(c.owed > 1 ? `<b style="color:#be123c">${money0(c.owed)}</b>` : "–")}
-          <td>${c.lines.length ? c.lines.map((l) => `#${esc(l.estimate || "")} · ${money0(l.amount)} · pay date ${mdy(l.date)}`).join("<br>") : chip("Paid", C.good)}</td></tr>`), "No crew pay lines or crew bills on this job.")}
+      body.innerHTML = `${tbl(["Crew", ">Scheduled", ">Paid in QuickBooks", ">Billed, not paid", ">Owed", "Open lines"], (x.crews || []).map((c) => `<tr><td class="font-semibold">${esc(c.crew)}</td>${n(money0(c.scheduled))}${n(money0(c.paid))}${n(c.billed > 1 ? `<b style="color:#b45309" title="${esc((c.open_bills || []).map((b) => `${b.doc ? `#${b.doc} ` : ""}${money0(b.open)} entered ${mdy(b.date)}${b.due ? `, due ${mdy(b.due)}` : ""}`).join("; "))}">${money0(c.billed)}</b>` : "–")}${n(c.owed > 1 ? `<b style="color:#be123c">${money0(c.owed)}</b>` : "–")}
+          <td>${c.lines.length ? c.lines.map((l) => `#${esc(l.estimate || "")} · ${money0(l.amount)} · pay date ${mdy(l.date)}`).join("<br>") : (c.billed > 1 ? chip("Bill entered, not paid", C.warn) : chip("Paid", C.good))}${c.lines.length && c.billed > 1 ? `<br>${chip("Bill entered, not paid", C.warn)}` : ""}</td></tr>`), "No crew pay lines or crew bills on this job.")}
         <div class="cox-row mt-2">${setupBtn("Fix crew pay in Project Setup", "crew")}<a class="pd-btn" href="#/crew-payments?job=${encodeURIComponent(j.entity_id)}">Contractor Payments</a></div>
         <div class="cox-sub2 mt-1">Same lines as Project Setup › Crew pay and Contractor Payments: each crew's QuickBooks bills pay its lines off in pay-date order. A line that isn't owed is removed there (it leaves Cash Flow and Contractor Payments together).</div>`;
       wireSetup(j, body);
@@ -747,7 +747,7 @@ export async function closeoutPage(routeFn) {
   function bulkClose() {
     const rows = visible();
     if (!rows.length) return;
-    const left = (j) => (j.money?.unbilled || 0) > 1 || (j.money?.crew_deal_owed || 0) > 1;
+    const left = (j) => (j.money?.unbilled || 0) > 1 || (j.money?.crew_deal_owed || 0) + (j.money?.crew_billed || 0) > 1;
     const jobs = rows.filter((j) => !left(j)), held = rows.filter(left);
     const heldHtml = held.length ? `<div class="text-sm mt-3 rounded-lg p-2" style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e"><b>${held.length} job${held.length === 1 ? "" : "s"} left open</b>: money still planned (contract never invoiced or crew pay still scheduled). Close each on its own after a look.</div>` : "";
     if (!jobs.length) {

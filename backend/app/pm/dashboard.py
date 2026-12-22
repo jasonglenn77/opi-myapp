@@ -19,7 +19,7 @@ from sqlalchemy import bindparam, text
 
 from app.auth import require_capability
 from app.db import engine
-from app.permissions import PAGE_FINANCIALS, PAGE_PM_PORTAL, has_capability
+from app.permissions import JOBS_MONEY, PAGE_PM_PORTAL, has_capability
 
 router = APIRouter(prefix="/api/pm", tags=["pm-dashboard"])
 
@@ -172,7 +172,7 @@ def build():
 @router.get("/dashboard")
 def dashboard(fresh: int = 0, user=Depends(require_capability(PAGE_PM_PORTAL))):
     d = _cached(_cache, _lock, build, fresh)
-    fin = has_capability(user, PAGE_FINANCIALS)
+    fin = has_capability(user, JOBS_MONEY)
     me = None
     pm_id = user.get("project_manager_id")
     if pm_id:

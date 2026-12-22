@@ -30,7 +30,7 @@ from app.auth import require_capability
 from app.db import engine
 
 router = APIRouter(prefix="/api/pay-dates", tags=["pay-dates"])
-CAP = "page.cashflow"
+CAP = "page.pay_dates"
 OVERDUE_BACK_DAYS = 400   # how far back an unsent invoice / unpaid crew row is still "overdue"
 
 

@@ -396,7 +396,8 @@ def multi_crew(conn, eid, key):
 
 def crew_bills(conn, eid, idx):
     """Every Contract Labor line and every Lodging line from a crew's own vendor
-    tagged to the job: [{company_id|None, vendor, date, doc, kind, amount}]."""
+    tagged to the job: [{company_id|None, vendor, date, doc, kind, amount, open}].
+    open (12/16, Ashley): the part QuickBooks hasn't paid yet (entered, not paid)."""
     vend = {}
     for cid, c in idx.items():
         if c["company_id"] == cid and c["vendor"]:
@@ -407,10 +408,10 @@ def crew_bills(conn, eid, idx):
                JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.VendorRef.name')) AS vendor,
                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.ItemBasedExpenseLineDetail.ItemRef.name')),
                         SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(l.raw_json, '$.AccountBasedExpenseLineDetail.AccountRef.name')), ':', 1)) AS item,
-               ROUND(SUM(l.amount), 2) AS amt
+               ROUND(SUM(l.amount), 2) AS amt, t.balance_amt AS bal, t.total_amt AS tot, t.due_date AS due
         FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
         WHERE l.line_customer_qbo_id = :e AND t.entity_type = 'Bill'
-        GROUP BY t.id, t.txn_date, t.doc_number, t.entity_type, t.vendor_qbo_id, vendor, item
+        GROUP BY t.id, t.txn_date, t.doc_number, t.entity_type, t.vendor_qbo_id, vendor, item, t.balance_amt, t.total_amt, t.due_date
         ORDER BY t.txn_date, t.id"""), {"e": str(eid)}).mappings():
         item = (r["item"] or "")
         low = item.lower()
@@ -421,8 +422,11 @@ def crew_bills(conn, eid, idx):
             kind = "housing"
         else:
             continue
+        tot, bal = float(r["tot"] or 0), float(r["bal"] or 0)
+        share = min(1.0, max(0.0, bal / tot)) if tot > EPS else 0.0
         out.append({"company_id": cid, "vendor": r["vendor"] or "Unknown vendor", "date": _iso(r["txn_date"]),
-                    "doc": r["doc_number"], "kind": kind, "item": item, "amount": _m(r["amt"])})
+                    "doc": r["doc_number"], "kind": kind, "item": item, "amount": _m(r["amt"]),
+                    "open": round(_m(r["amt"]) * share, 2), "due": _iso(r["due"])})
     return out
 
 
@@ -585,7 +589,8 @@ def bundle(conn, eid):
                       "source_file": s["source_file_name"], "lines": lines,
                       "totals": {"labor": round(sum(x["labor"] for x in lines), 2),
                                  "housing": round(sum(x["housing"] for x in lines), 2)}})
-    actuals = burn_down(counted_lines, bills, idx)
+    est_total = sum(float(e["contract_labor"] or 0) for e in ests if e["status"] == "accepted") + counted_housing(conn, eid)
+    actuals = burn_down(counted_lines, bills, idx, est_total=est_total)
     # 12/15 (owner): a crew paid with no counted schedule on the job (its only one is
     # an older schedule, or none) isn't "paid over": it's "no current schedule:
     # paid $X" (as the Crews review's "No schedule" check), with its older schedule
@@ -690,7 +695,37 @@ def paid_map(conn, eid):
     return {x["id"]: x.get("paid", 0.0) for x, _k in counted}
 
 
-def burn_down(counted_lines, bills, idx):
+AHEAD_DAYS = 10     # over the estimate, a bill covers a line still ahead only this many days after it
+
+
+def _burn_dated(mine, bills, amount_key, paid_key, cap=None):
+    """Over the estimate: one crew's bills (oldest first) onto its lines. Lines whose
+    date passed are covered by any of the money (change orders are often scheduled
+    after they were billed: 5402, 6304). A line still ahead counts in full unless a
+    bill came in within AHEAD_DAYS of its date. Returns the money left over."""
+    today = date.today().isoformat()
+    left, used = 0.0, 0.0
+    for b in sorted(bills, key=lambda b: str(b.get("date") or "")):
+        amt = float(b["amount"] or 0)
+        if cap is not None:
+            amt = min(amt, max(0.0, cap - used))
+            used += amt
+        d = _d(b.get("date"))
+        until = (d + timedelta(days=AHEAD_DAYS)).isoformat() if d else "9999"
+        for x in mine:
+            if amt <= EPS:
+                break
+            if not x["pay_date"] or (x["pay_date"] >= today and x["pay_date"] > until):
+                continue
+            t = round(min(amt, max(0.0, x[amount_key] - x[paid_key])), 2)
+            if t > EPS:
+                x[paid_key] = round(x[paid_key] + t, 2)
+                amt = round(amt - t, 2)
+        left = round(left + max(0.0, amt), 2)
+    return left
+
+
+def burn_down(counted_lines, bills, idx, est_total=None):
     """Each crew company's bills pay its lines off across the job, earliest pay
     date first (12/11 Ashley: labor and housing burn down separately):
       * Contract Labor bills pay the lines' labor; labor paid beyond all of it
@@ -699,7 +734,14 @@ def burn_down(counted_lines, bills, idx):
       * the crew's own Lodging lines (and old "Contract Labor - Housing" lines) pay
         the lines' housing, up to the housing on its lines; beyond that it is a
         Lodging expense (housing_extra), never crew "over".
-    Sets line["paid"], line["paid_labor"], line["paid_housing"] and line["state"]."""
+    Sets line["paid"], line["paid_labor"], line["paid_housing"] and line["state"].
+    12/22 (owner): once the job's crew bills pass its labor estimate (est_total =
+    labor + housing), pay lines still ahead count in full (_burn_dated). Within the estimate, money
+    paid ahead still comes off the next lines.
+    12/18 (Ashley): line["billed"] / crew["billed"] = the part of that money on bills
+    entered in QuickBooks but not paid yet (the newest money: the paid-over part
+    first, then the latest lines). "paid" stays everything billed (paid_map and
+    line locking use it); the page shows the entered part as not paid."""
     lab_by, hz_by = defaultdict(float), defaultdict(float)
     bills_by = defaultdict(list)
     other = []
@@ -713,16 +755,30 @@ def burn_down(counted_lines, bills, idx):
     for x, _k in counted_lines:
         sched_by[x["crew_id"]].append(x)
     crews_out = []
+    over_est = est_total is not None and sum(float(b["amount"] or 0) for b in bills) > float(est_total) + 1.0
     for cid in set(sched_by) | set(lab_by) | set(hz_by):
         mine = sorted(sched_by.get(cid, []), key=lambda x: (x["pay_date"] or "9999", x["seq"] or 0, str(x["id"])))
         lpool, hpool = round(lab_by.get(cid, 0.0), 2), round(hz_by.get(cid, 0.0), 2)
-        for x in mine:
+        if over_est:
+            for x in mine:
+                x["paid_labor"] = x["paid_housing"] = 0.0
+                x["_lab"] = max(0.0, round(float(x["amount"] or 0) - float(x["housing"] or 0), 2))
+                x["_hz"] = max(0.0, round(float(x["housing"] or 0), 2))
+            mb = bills_by.get(cid, [])
+            lpool = _burn_dated(mine, [b for b in mb if b["kind"] != "housing"], "_lab", "paid_labor")
+            hpool = _burn_dated(mine, [b for b in mb if b["kind"] == "housing"], "_hz", "paid_housing")
+            last = max((str(b.get("date") or "") for b in mb), default="")
+            for x in mine:
+                x.pop("_lab"); x.pop("_hz")
+        for x in ([] if over_est else mine):
             lab = max(0.0, round(float(x["amount"] or 0) - float(x["housing"] or 0), 2))
             hz = max(0.0, round(float(x["housing"] or 0), 2))
             pl = round(min(lab, max(0.0, lpool)), 2); lpool = round(lpool - pl, 2)
             ph = round(min(hz, max(0.0, hpool)), 2); hpool = round(hpool - ph, 2)
             x["paid_labor"], x["paid_housing"] = pl, ph
         for x in mine:      # labor paid beyond every line's labor covers unpaid housing
+            if over_est and (x["pay_date"] or "9999") > last:
+                continue
             gap = round(max(0.0, float(x["housing"] or 0)) - x["paid_housing"], 2)
             if gap > EPS and lpool > EPS:
                 t = round(min(gap, lpool), 2); lpool = round(lpool - t, 2)
@@ -731,6 +787,16 @@ def burn_down(counted_lines, bills, idx):
             cov = round(x["paid_labor"] + x["paid_housing"], 2)
             x["paid"] = cov
             x["state"] = "paid" if cov >= x["amount"] - EPS and x["amount"] > EPS else ("partial" if cov > EPS else "scheduled")
+            x["billed"] = 0.0
+        opn = round(sum(float(b.get("open") or 0) for b in bills_by.get(cid, [])), 2)
+        opn_left = round(max(0.0, opn - max(0.0, lpool) - max(0.0, hpool)), 2)   # extra money takes the open part first
+        for x in sorted(mine, key=lambda x: (x["pay_date"] or "9999", x["seq"] or 0, str(x["id"])), reverse=True):
+            if opn_left <= EPS:
+                break
+            t = round(min(x["paid"], opn_left), 2)
+            if t > EPS:
+                x["billed"] = t
+                opn_left = round(opn_left - t, 2)
         sched = round(sum(x["amount"] for x in mine), 2)
         hz_sched = round(sum(max(0.0, float(x["housing"] or 0)) for x in mine), 2)
         lab_sched = round(sched - hz_sched, 2)
@@ -744,12 +810,14 @@ def burn_down(counted_lines, bills, idx):
                           "over": round(max(0.0, lpool), 2),
                           "labor_paid": lab_paid, "housing_paid": hz_paid, "housing_counted": hz_counted,
                           "housing_extra": round(max(0.0, hpool), 2),
+                          "billed": opn,                      # 12/18: entered in QuickBooks, not paid yet
                           "bills": bills_by.get(cid, [])})
     crews_out.sort(key=lambda g: -(g["scheduled"] or g["paid"]))
     return {"by_crew": crews_out,
             "other": other,                       # Contract Labor from a vendor not mapped to a crew company
             "other_total": round(sum(b["amount"] for b in other), 2),
-            "total_paid": round(sum(b["amount"] for b in bills), 2)}
+            "total_paid": round(sum(b["amount"] for b in bills), 2),
+            "total_billed": round(sum(float(b.get("open") or 0) for b in bills), 2)}
 
 
 # ── writes ────────────────────────────────────────────────────────────────────

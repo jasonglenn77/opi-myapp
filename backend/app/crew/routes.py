@@ -14,7 +14,7 @@ from sqlalchemy import text
 import re
 
 from app.db import engine
-from app.auth import require_capability, require_admin
+from app.auth import require_admin, require_any_capability, require_capability
 from app.permissions import PROJECT_VIEW_ALL
 
 router = APIRouter(prefix="/api/crew", tags=["crew"])
@@ -44,7 +44,7 @@ def _metrics(projects):
 
 
 @router.get("/vendors")
-def crew_vendors(_user=Depends(require_capability("page.crew_portal"))):
+def crew_vendors(_user=Depends(require_any_capability("page.teams", "page.crew_portal"))):
     """QBO vendors we've paid (for mapping a crew to its vendor)."""
     with engine.connect() as conn:
         rows = conn.execute(text("""

@@ -27,7 +27,7 @@ from sqlalchemy import text
 from app.audit import record_audit
 from app.auth import get_current_user
 from app.db import engine
-from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_CASHFLOW, PAGE_CUSTOMERS
+from app.permissions import has_capability, FINANCIAL_SIGNOFF, PAGE_CREW_PAY, PAGE_CUSTOMERS
 from . import forms as FORMS
 from . import service as S
 
@@ -35,7 +35,7 @@ router = APIRouter(prefix="/api/crew-payments", tags=["crew-payments"])
 
 
 def _require(user):
-    if not has_capability(user, PAGE_CASHFLOW):
+    if not has_capability(user, PAGE_CREW_PAY):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 
