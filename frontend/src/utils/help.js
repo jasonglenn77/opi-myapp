@@ -10,6 +10,7 @@
 import { api, getMe, hasCapability } from "../api.js";
 import { escapeHtml as esc } from "./html.js";
 import { TOURS, tourFor } from "./tours.js";
+import { buttonHtml as msgButton, canMessage, renderPanel as renderMessages, startMessages } from "./messages.js";
 
 let ready = false;
 let toursSeen = null;         // {tour_key: 'done'|'skipped'}
@@ -32,6 +33,7 @@ export function initHelp() {
   wrap.id = "topTools";
   menu.parentNode.insertBefore(wrap, menu);
   wrap.innerHTML = `
+    ${canMessage() ? msgButton() : ""}
     <div class="relative">
       <button id="notifBtn" type="button" class="hp-iconbtn" aria-label="Notifications" title="Notifications">${ICON_BELL}<span id="notifBadge" class="hp-badge hidden">0</span></button>
       <div id="notifPanel" class="hp-panel hidden" role="dialog" aria-label="Notifications"></div>
@@ -44,13 +46,15 @@ export function initHelp() {
 
   document.getElementById("helpBtn").addEventListener("click", (e) => { e.stopPropagation(); toggle("helpPanel", renderHelpMenu); });
   document.getElementById("notifBtn").addEventListener("click", (e) => { e.stopPropagation(); toggle("notifPanel", renderNotifications); });
+  document.getElementById("msgBtn")?.addEventListener("click", (e) => { e.stopPropagation(); toggle("msgPanel", renderMessages); });
   document.addEventListener("click", (e) => {
-    for (const id of ["helpPanel", "notifPanel"]) {
+    for (const id of PANELS) {
       const p = document.getElementById(id);
       if (p && !p.classList.contains("hidden") && !p.contains(e.target)) p.classList.add("hidden");
     }
   });
 
+  if (canMessage()) startMessages();
   refreshBadge();
   pollTimer = setInterval(refreshBadge, 120000);
   api("/help/tours").then((r) => { toursSeen = r.tours || {}; maybeOfferTour(); }).catch(() => { toursSeen = {}; });
@@ -58,10 +62,10 @@ export function initHelp() {
   window.addEventListener("hashchange", () => setTimeout(maybeOfferTour, 1200));
 }
 
+const PANELS = ["helpPanel", "notifPanel", "msgPanel"];
 function toggle(id, render) {
   const p = document.getElementById(id);
-  const other = id === "helpPanel" ? "notifPanel" : "helpPanel";
-  document.getElementById(other)?.classList.add("hidden");
+  for (const other of PANELS) if (other !== id) document.getElementById(other)?.classList.add("hidden");
   if (p.classList.contains("hidden")) { p.classList.remove("hidden"); render(p); } else p.classList.add("hidden");
 }
 

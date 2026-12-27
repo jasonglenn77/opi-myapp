@@ -83,6 +83,7 @@ from app.progress.routes import router as progress_router
 from app.reports.routes import router as reports_router
 from app.setup.routes import router as setup_router
 from app.help.routes import router as help_router, notif_router
+from app.messages.routes import router as messages_router
 from app.closeout.routes import router as closeout_router
 from app.issues.routes import router as issues_router
 from app.running.routes import router as running_router
@@ -163,6 +164,7 @@ app.include_router(reports_router)
 app.include_router(setup_router)
 app.include_router(help_router)
 app.include_router(notif_router)
+app.include_router(messages_router)
 app.include_router(closeout_router)
 app.include_router(issues_router)
 app.include_router(running_router)
@@ -332,6 +334,55 @@ def get_user_by_email(email: str):
         return row
 
 
+# One password for the real app and the sandbox (2026-12-27). The sandbox is a copy
+# made on some earlier day, so a password changed on the real app since then was
+# refused there (Tim, 12/23). When its own copy doesn't match, the sandbox asks the
+# real app, and keeps the password that worked.
+REAL_APP_URL = os.getenv("REAL_APP_URL", "https://app.onpointinstallers.com").rstrip("/")
+
+
+@app.post("/api/auth/check-password")
+def check_password(req: LoginRequest):
+    """Is this the right email and password? Answers yes or no, signs nobody in.
+    Wrong tries are limited like sign-ins, and counted apart from them so typos on
+    the sandbox can't lock anyone out of the real app."""
+    from app.sandbox import SANDBOX
+    if SANDBOX:
+        raise HTTPException(status_code=404, detail="Not found")
+    from .db import engine
+    email = (req.email or "").strip().lower()
+    with engine.connect() as conn:
+        fails = conn.execute(text(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN ('auth.login_failed', 'auth.check_failed') AND target_label = :e "
+            "AND created_at > NOW() - INTERVAL 15 MINUTE"), {"e": email}).scalar() or 0
+    if fails >= 8:
+        raise HTTPException(status_code=429, detail="Too many failed tries. Wait 15 minutes.")
+    user = get_user_by_email(email)
+    ok = bool(user and int(user["is_active"]) == 1 and pwd_context.verify(req.password, user["password_hash"]))
+    if not ok:
+        record_audit(None, "auth.check_failed", "user", user["id"] if user else None, email, {"from": "sandbox sign-in"})
+    return {"ok": ok}
+
+
+def _real_app_password(user, password) -> bool:
+    """Sandbox only: does the real app accept this password? If so, save it here too."""
+    from app.sandbox import SANDBOX
+    if not SANDBOX:
+        return False
+    try:
+        import httpx
+        r = httpx.post(f"{REAL_APP_URL}/api/auth/check-password", json={"email": user["email"], "password": password}, timeout=6)
+        ok = r.status_code == 200 and r.json().get("ok") is True
+    except Exception:
+        return False          # the real app can't be reached: the sandbox's own password still works
+    if ok:
+        from .db import engine
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE users SET password_hash = :h WHERE id = :id"),
+                         {"h": pwd_context.hash(password), "id": user["id"]})
+    return ok
+
+
 @app.post("/api/login")
 def login(req: LoginRequest):
     # Security: after LOCK_FAILS wrong tries for an email in LOCK_MINUTES, refuse
@@ -351,7 +402,7 @@ def login(req: LoginRequest):
                      {"why": "unknown or inactive account"})
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    if not pwd_context.verify(req.password, user["password_hash"]):
+    if not pwd_context.verify(req.password, user["password_hash"]) and not _real_app_password(user, req.password):
         record_audit(None, "auth.login_failed", "user", user["id"], user["email"],
                      {"why": "wrong password"})
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -392,6 +443,7 @@ def change_my_password(req: ChangePasswordRequest, user=Depends(get_current_user
             text("UPDATE users SET password_hash = :h WHERE id = :id"),
             {"h": pwd_context.hash(new_pw), "id": user["id"]},
         )
+    record_audit(user, "auth.password_change", "user", user["id"], user.get("email"))
     return {"ok": True}
 
 
@@ -506,6 +558,8 @@ def reset_password(req: ResetPasswordRequest):
                      {"h": pwd_context.hash(req.password), "id": row["user_id"]})
         conn.execute(text("UPDATE user_auth_tokens SET used_at = NOW() WHERE user_id = :uid AND used_at IS NULL"),
                      {"uid": row["user_id"]})
+    record_audit({"id": row["user_id"], "email": row["email"]}, "auth.password_change", "user", row["user_id"], row["email"],
+                 {"how": "invite or reset link"})
     return {"ok": True}
 
 

@@ -34,6 +34,7 @@ export const TOURS = {
       { el: navGroup("#/users"), title: "People & access", body: "Users and their roles, PMs and work crews (with crew passcodes), and the feedback people send from the Help menu.", optional: true },
       { title: "Where to go when you want to know…", body: "• A quote's status → Pipeline\n• What's left to set up on a new job → Project Setup\n• Who's free, PM or crew → Schedules, or the PM and crew cards in Project Setup\n• How a running job is doing → Running Jobs\n• Invoices to send or late → Ashley's Tracker or Invoice & Pay Dates\n• What needs attention anywhere → Issues\n• What we owe crews → Contractor Payments\n• Cash for the next 13 weeks → Cash Plan\n• How profitable jobs were → Margins by PM" },
       { title: "Every job has a workspace", body: "Click a project's name almost anywhere to open its workspace. Its tabs hold that one job's overview, assignment, documents, kickoff, change orders, billing and schedules, and financials." },
+      { el: "#msgBtn", title: "Messages", body: "The envelope is for writing to each other: one person, several, or everyone. A red number means something new for you.", optional: true },
       { el: "#notifBtn", title: "Alerts", body: "The bell lists changes to your jobs (dates, crew, invoice or crew pay schedules), customer answers to change orders, and replies to your feedback. Its settings choose what you're told about." },
       { el: "#helpBtn", title: "Help, any time", body: "• Tour this page: what the page is for and how to use it.\n• Tour the app: this tour.\n• Explain a control: click anything to see what it does.\n• What's new, and Send feedback (bug, idea or question). Every message is read." },
       { el: "#accountBtn", title: "Your account", body: "Change your password or sign out." },
@@ -387,6 +388,15 @@ export const TOURS = {
       { el: "#newUserBtn", title: "Add someone", body: "Create a user, then Invite sends them a link to set their password." },
       { el: "#pageBody table", title: "Each user", body: "Role, active or not, Reset password, and Permissions for anything beyond the role." },
       { el: "#auditLogBtn", title: "Activity log", body: "Who changed what, and when." },
+    ],
+  },
+  "#/messages": {
+    title: "Messages",
+    steps: [
+      { title: "Messages", body: "Write to anyone who signs in to the app. Only the people in a conversation can open it." },
+      { el: "#msgNew", title: "New message", body: "Pick one person, several, or everyone. Attach a project and they can open it from the message." },
+      { el: "#msgTabs", title: "Inbox and Sent", body: "Bold with a green dot means you haven't read it." },
+      { el: "#msgView", title: "Replies", body: "A reply goes to everyone in the conversation. A reply to a message sent to everyone goes only to the person who sent it." },
     ],
   },
   "#/help-admin": {

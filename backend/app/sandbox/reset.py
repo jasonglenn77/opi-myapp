@@ -30,7 +30,8 @@ from app.db import DATABASE_URL, DB_NAME, connect_args
 
 LIVE = DB_NAME
 PRISTINE = f"{DB_NAME}_pristine"
-KEEP = {"sandbox_state"}          # never copied in either direction
+# never copied in either direction. Staff messages stay: a reset is about the jobs.
+KEEP = {"sandbox_state", "staff_message_threads", "staff_message_people", "staff_messages"}
 
 # Our own unpooled engine: reset switches the session's default database and turns
 # foreign-key checks off, which must never leak into the app's pooled connections.

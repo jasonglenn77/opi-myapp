@@ -9,6 +9,8 @@ slipped into the env file:
     could break prod's connection.
   * Google Drive: no calls.
   * Email: never sent (logged only).
+The one thing it asks the real app is whether a password is right (main.py,
+_real_app_password), so people sign in to both with the same one.
 QuickBooks records are made with the sandbox's own "Practice QuickBooks" page
 (sandbox/fakeqbo.py) instead, and the Reset button (sandbox/reset.py) puts the
 database back the way it was loaded. See docs/sandbox.md.
