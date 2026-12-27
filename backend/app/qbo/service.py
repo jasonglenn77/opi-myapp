@@ -630,6 +630,7 @@ def run_customers_sync(triggered_by: str = "manual") -> dict:
         realm_id, access_token = get_valid_access_token()
         customers = fetch_customers(realm_id, access_token)
         upserted = upsert_customers(customers)
+        _link_new_projects()
         log_sync_finish(run_id, True, fetched=len(customers), upserted=upserted)
         # Refresh the project financial summary so the Financials page
         # reflects any newly-flagged is_project=1 customers.
@@ -1527,6 +1528,15 @@ def run_post_sync_steps() -> dict:
     return out
 
 
+def _link_new_projects():
+    """A project just entered in QuickBooks joins its quote now, not overnight."""
+    try:
+        from app.opportunities.qbo_sync import link_new
+        link_new()
+    except Exception:
+        pass
+
+
 def run_transactions_sync(triggered_by: str = "manual", post_steps: str = "inline") -> dict:
     """post_steps: "inline" runs the post-sync refreshes before returning (cron,
     scripts); "defer" leaves them to the caller (the manual button runs them in
@@ -1583,6 +1593,7 @@ def run_transactions_sync(triggered_by: str = "manual", post_steps: str = "inlin
             except Exception:
                 pass
 
+        _link_new_projects()
         log_sync_finish(run_id, True, fetched=fetched_total, upserted=upserted_txns_total)
         if post_steps == "inline":
             run_post_sync_steps()
