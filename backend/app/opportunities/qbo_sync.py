@@ -292,6 +292,37 @@ def plan(conn, link_only=False):
     return {"creates": creates, "updates": updates, "skipped": dict(skipped)}
 
 
+def link_new() -> int:
+    """Link quotes that have no project yet, right after any QuickBooks sync. The full
+    pass above runs overnight, so a job entered and synced during the day showed twice
+    in Project Setup until morning (Ashley, 12/21). Same rule as plan(): by estimate
+    number, the accepted copy first, then the largest. Light: reads only those quotes.
+    Best-effort, so it never fails a sync."""
+    try:
+        with engine.begin() as conn:
+            rows = conn.execute(text("""
+                SELECT o.id, o.quote_number, o.title, c.qbo_id AS project, t.total_amt,
+                       JSON_UNQUOTE(JSON_EXTRACT(t.raw_json, '$.TxnStatus')) AS st
+                FROM opportunities o
+                JOIN qbo_transactions t ON t.entity_type = 'Estimate' AND t.doc_number = TRIM(o.quote_number)
+                JOIN qbo_customers c ON c.qbo_id = t.customer_qbo_id AND c.is_project = 1
+                WHERE o.project_qbo_id IS NULL AND o.quote_number IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM opportunities x WHERE x.quote_number = o.quote_number AND x.id <> o.id)
+            """)).mappings().all()
+            pick = {}
+            for r in sorted(rows, key=lambda r: (r["st"] in ("Accepted", "Converted"), float(r["total_amt"] or 0))):
+                pick[r["id"]] = r          # the last one wins: accepted, then largest
+            for r in pick.values():
+                conn.execute(text("UPDATE opportunities SET project_qbo_id = :p WHERE id = :i AND project_qbo_id IS NULL"),
+                             {"p": r["project"], "i": r["id"]})
+        for r in pick.values():
+            record_audit(SYNC_ACTOR, "opportunity.link_project", "opportunity", r["id"], r["title"],
+                         {"quote": r["quote_number"], "project_qbo_id": r["project"]})
+        return len(pick)
+    except Exception:
+        return 0
+
+
 def apply(conn, p):
     for r in p["creates"]:
         conn.execute(text("""
