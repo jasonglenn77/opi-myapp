@@ -6,7 +6,10 @@ the real app, and put it all back with one button.
 
 - Address: `https://sandbox.onpointinstallers.com` (set in `.env.sandbox`).
 - Every screen has an amber **SANDBOX** strip, and the browser tab starts with "SANDBOX".
-- Staff sign in with the same email and password as the real app (as of the last copy).
+- Staff sign in with the same email and password as the real app. When the password
+  doesn't match the sandbox's copy, it asks the real app (`/api/auth/check-password`,
+  yes or no only) and saves the one that worked. Roles, permissions and new logins are
+  as of the last copy. Set them on each.
 
 ## What keeps it away from the real app
 
@@ -18,6 +21,7 @@ the real app, and put it all back with one button.
 | Email | Never sent (blocked in code). |
 | Documents | Copied documents open from the shared S3 bucket. New uploads go under `sandbox/`. Deleting a document never deletes the file. |
 | Sign-ins | Its own `JWT_SECRET`: a sandbox sign-in doesn't work on the real app, and vice versa. |
+| Messages | Its own. A message sent here isn't seen on the real app, or the other way round. A reset keeps them. |
 | Nightly jobs | None. The QuickBooks/Drive cron runs only on the real server. |
 
 Code: `backend/app/sandbox/` (`__init__.py` guard, `reset.py`, `fakeqbo.py`, `routes.py`),

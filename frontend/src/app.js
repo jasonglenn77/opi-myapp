@@ -11,6 +11,7 @@ import { schedule2Page } from "./pages/schedule2.js";
 // assignment.js (the old Assignments sheet) is retired 2026-11-16 and no longer routed
 import { assignmentRetiredPage } from "./pages/assignment-retired.js";
 import { usersPage } from "./pages/users.js";
+import { messagesPage } from "./pages/messages.js";
 import { teamsPage } from "./pages/teams.js";
 import { quickBooksPage } from "./pages/quickbooks.js";
 import { estimatePage } from "./pages/estimate.js";
@@ -322,6 +323,7 @@ async function routePage() {
   if (hash === "#/customer-portal") return customerPortalAdminPage(route);
   if (hash === "#/margins") { location.replace("#/financials?tab=margins"); return; }
   if (hash === "#/help-mine") return helpMinePage(route);
+  if (hash.split("?")[0] === "#/messages") return messagesPage(route);   // ?id= opens a conversation
   if (hash === "#/sandbox") return sandboxPage(route);       // Practice QuickBooks (sandbox copy only)
   if (hash === "#/help-admin") return helpAdminPage(route);
   if (hash === "#/crew-ops") { location.replace("#/crew-payments"); return; }   // Crew Operations retired 11/25
