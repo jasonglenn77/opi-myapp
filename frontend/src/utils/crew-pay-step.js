@@ -50,6 +50,7 @@ const STYLE = `
 .cps-btn{border:1px solid rgba(0,0,0,.14);background:#fff;color:#111827;border-radius:8px;padding:4px 10px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
 .cps-btn:hover{background:#f1f5f9}.cps-btn:disabled{opacity:.45;cursor:not-allowed}
 .cps-btn.pri{background:#4f7f61;border-color:#4f7f61;color:#fff}.cps-btn.pri:hover{background:#3f6a50}
+.cps-stray{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:12px;color:#78350f}
 .cps-btn.warn{border-color:#be123c;color:#be123c}
 .cps-link{background:none;border:0;padding:0;color:#2563eb;font-weight:600;cursor:pointer;font-size:inherit}
 .cps-link:hover{text-decoration:underline}.cps-link:disabled{color:rgba(0,0,0,.35);cursor:not-allowed;text-decoration:none}
@@ -415,13 +416,13 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const diff = r2((Number(t.labor) || 0) - cl);
     const sumChip = pend ? chip("Pending: not in totals", "warn") : rej ? chip("Rejected", "quiet")
       : !lines.length ? chip("No payments yet", "warn") : Math.abs(diff) <= 1 ? chip("Adds up", "good") : chip(`${diff > 0 ? "Over" : "Under"} by ${money(Math.abs(diff))}`, "warn");
-    const dflt = pend ? !!(lines.length || (e.by_crew || []).some((c) => c.offer)) : (!lines.length || !t.adds_up || waiting > 0 || notSent > 0 || counted().length <= 2);
+    const dflt = (e.stray || []).length ? true : pend ? !!(lines.length || (e.by_crew || []).some((c) => c.offer)) : (!lines.length || !t.adds_up || waiting > 0 || notSent > 0 || counted().length <= 2);
     const open = ui.folds[k] == null ? dflt : ui.folds[k];
     const head = `<div class="cps-bh" data-cps-fold="${ek}" role="button" tabindex="0" aria-expanded="${open}">
       <span class="car" aria-hidden="true">${open ? "▾" : "▸"}</span>
       <span>Estimate ${e.estimate_qbo_id ? `<button type="button" class="cps-est" data-est-pane="${esc(e.estimate_qbo_id)}" title="See this estimate line by line">#${esc(e.doc_number || k)}</button>` : `<b>#${esc(e.doc_number || k)}</b>`}</span>
       <span class="cps-hint">${e.kind === "change_order" ? "Change order · " : ""}${pend ? "pending · " : ""}contract labor <b style="color:#111827">${money(cl)}</b>${e.daily ? ` · daily rate ${money(e.daily.rate)} × ${num2(e.daily.days)} days` : ""} · ${esc(e.package ? e.package.name + " · " : "")}${esc(estDates(e))}</span>
-      <span class="m">${waiting ? chip(`${waiting} offer${waiting === 1 ? "" : "s"} waiting`, "warn") : ""}${notSent && !pend ? chip(`${notSent} not sent`, "warn") : ""}<span class="cps-hint"><b style="color:#111827">${money(t.total)}</b> · ${lines.length} payment${lines.length === 1 ? "" : "s"}</span>${sumChip}</span></div>`;
+      <span class="m">${waiting ? chip(`${waiting} offer${waiting === 1 ? "" : "s"} waiting`, "warn") : ""}${notSent && !pend ? chip(`${notSent} not sent`, "warn") : ""}${(e.stray || []).length ? chip("Pay for a crew not on the dates", "warn") : ""}<span class="cps-hint"><b style="color:#111827">${money(t.total)}</b> · ${lines.length} payment${lines.length === 1 ? "" : "s"}</span>${sumChip}</span></div>`;
     if (!open) return `<div class="cps-blk ${pend || rej ? "quiet" : ""}" data-cps-est="${ek}">${head}</div>`;
     const ro = closed() || rej;
     const openLines = lines.filter(isOpen).length;
@@ -444,7 +445,14 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     const stubs = (e.by_crew || []).filter((c) => !c.lines && !c.offer);
     const offers = crews.map((c) => offerBar(e, c)).join("")
       + (stubs.length ? `<div class="cps-hint" style="margin-top:6px">Also on this estimate's dates, no payments yet: ${stubs.map((c) => esc(c.crew_name)).join(", ")}. ${ro ? "" : "Give them payments (Crew column) to send them an offer."}</div>` : "");
-    return `<div class="cps-blk ${pend || rej ? "quiet" : ""}" data-cps-est="${ek}">${head}<div class="cps-bb">${splitHtml(e)}${acts}${table}${meters}${offers || (lines.length ? "" : `<div class="cps-hint" style="margin-top:6px">No crew on this estimate's dates yet: pick one in the Crew step, or add a payment and pick its crew.</div>`)}</div></div>`;
+    return `<div class="cps-blk ${pend || rej ? "quiet" : ""}" data-cps-est="${ek}">${head}<div class="cps-bb">${splitHtml(e)}${strayHtml(e)}${acts}${table}${meters}${offers || (lines.length ? "" : `<div class="cps-hint" style="margin-top:6px">No crew on this estimate's dates yet: pick one in the Crew step, or add a payment and pick its crew.</div>`)}</div></div>`;
+  }
+
+  // unpaid pay for a crew that isn't on the dates (the crew changed, the pay didn't)
+  function strayHtml(e) {
+    return (e.stray || []).map((s, i) => `<div class="cps-stray"><span><b>${esc(s.crew_name)}</b> still has ${money(s.amount)} unpaid here, but isn't on ${s.lines.length === 1 ? "its" : "their"} dates.</span>
+      ${closed() ? "" : s.to.map((c) => `<button type="button" class="cps-btn" data-cps-stray="${i}" data-k="${esc(e.key)}" data-to="${c.id}">Move it to ${esc(c.name)}</button>`).join("")}
+      <span class="cps-hint">Or put ${esc(s.crew_name)} back on the dates in the Crew step.</span></div>`).join("");
   }
 
   function zeroBlock(e) {
@@ -621,6 +629,20 @@ export async function mountCrewPayStep(host, entityId, opts = {}) {
     if (un) { const id = String(un.dataset.cpsUnlock); ui.unlocked[id] = !ui.unlocked[id]; render(); return; }
     const sp = t.closest("[data-cps-split]");
     if (sp) { await splitAct(sp); return; }
+    const sy = t.closest("[data-cps-stray]");
+    if (sy) {
+      const k = sy.dataset.k, s = (estByKey(k)?.stray || [])[Number(sy.dataset.cpsStray)];
+      if (!s) return;
+      const to = s.to.find((c) => String(c.id) === sy.dataset.to);
+      busy = true; sy.disabled = true;
+      try {
+        for (const id of s.lines) await call(`${base(k)}/lines/${enc(id)}`, "PATCH", { crew_id: to.id });
+        say(`e:${k}`, `${money(s.amount)} moved from ${s.crew_name} to ${to.name}.`);
+        await reload("crew");
+      } catch (err) { say(`e:${k}`, `Couldn't move it: ${err?.message || "error"}`, true); await reload(); }
+      finally { busy = false; }
+      return;
+    }
     const z = t.closest("[data-cps-zero]");
     if (z) { ui.folds[`z:${z.dataset.cpsZero}`] = true; ui.folds[z.dataset.cpsZero] = true; render(); return; }
     const hz = t.closest("[data-cps-hz]");

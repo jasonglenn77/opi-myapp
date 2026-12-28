@@ -2,7 +2,7 @@
 Crew passcode auth (PM Portal Phase 2).
 
 Field devices don't get user accounts (Leo's preference): each crew lead gets a
-4-6 digit passcode, plus a per-COMPANY "boss" code pointing at the PARENT crew
+6-digit passcode (4-6 before 12/28), plus a per-COMPANY "boss" code pointing at the PARENT crew
 row (Crew Model v2 CR2 — the old global crew_id-NULL master code is RETIRED:
 migration 0057 deactivates any such row and login no longer accepts them).
 Codes are set/rotated by the office on Teams -> Work Crews (page.teams) and
@@ -37,7 +37,14 @@ router = APIRouter(prefix="/api/crew-auth", tags=["crew-auth"])
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 CREW_TOKEN_DAYS = 30          # low-friction field devices: device remembers
-CODE_RE = re.compile(r"^\d{4,6}$")
+CODE_RE = re.compile(r"^\d{4,6}$")       # signing in: codes set before 12/28 may be shorter
+NEW_CODE_RE = re.compile(r"^\d{6}$")     # setting a code: 6 digits, too many to guess
+
+# Wrong codes (2026-12-28). A code is all a crew types, so there's no name to count
+# tries against: count them per device address, and over every device together, so
+# spreading the guesses out doesn't help. Crews already signed in aren't affected.
+WRONG_PER_IP, WRONG_IP_MIN = 6, 15
+WRONG_ALL, WRONG_ALL_MIN = 40, 60
 
 # 12/7 (owner): the office and PMs want to SEE a crew's code after it's set (the
 # Projects Dashboard Crew tab and Teams), not only hear it once. Login still checks
@@ -277,11 +284,36 @@ class CrewLoginRequest(BaseModel):
     code: str
 
 
+def _client_ip(request):
+    return (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "") or "").split(",")[0].strip()[:64]
+
+
+def _refuse_if_guessing(ip):
+    """429 after too many wrong codes, before the code is even looked at."""
+    with engine.connect() as conn:
+        n = conn.execute(text(f"""
+            SELECT COALESCE(SUM(JSON_UNQUOTE(JSON_EXTRACT(detail, '$.ip')) = :ip AND created_at > NOW() - INTERVAL {WRONG_IP_MIN} MINUTE), 0) AS mine,
+                   COUNT(*) AS everyone
+            FROM audit_log WHERE action = 'crew.login_failed' AND created_at > NOW() - INTERVAL {WRONG_ALL_MIN} MINUTE"""),
+                         {"ip": ip}).mappings().first()
+    if int(n["mine"]) >= WRONG_PER_IP:
+        raise HTTPException(429, f"Too many wrong codes. Wait {WRONG_IP_MIN} minutes, or call the OPI office for your code.")
+    if int(n["everyone"]) >= WRONG_ALL:
+        from app.help.notify import notify, users_with_capability
+        notify(set(users_with_capability("users.manage")), "crew.code_guessing", "Crew code sign-in is paused",
+               body=(f"There were {int(n['everyone'])} wrong crew codes in the last hour. Someone may be guessing. "
+                     "New sign-ins with a code are refused until it slows down; crews already signed in aren't affected."),
+               link="#/crew-payments?v=crews", dedupe_key=f"crew-guess:{datetime.utcnow():%Y-%m-%d-%H}", email=False)
+        raise HTTPException(429, "Crew code sign-in is paused for a little while. Call the OPI office if you need in now.")
+
+
 @router.post("/login")
-def crew_login(req: CrewLoginRequest):
-    """Verify a 4-6 digit passcode against all active rows; issue a 30-day
-    crew_session JWT. Returns the crew (null for the boss master code) + role."""
+def crew_login(req: CrewLoginRequest, request: Request):
+    """Verify a passcode against all active rows; issue a 30-day crew_session JWT.
+    Returns the crew (null for the boss master code) + role. Wrong codes are limited."""
     code = (req.code or "").strip()
+    ip = _client_ip(request)
+    _refuse_if_guessing(ip)
     if not CODE_RE.fullmatch(code):
         raise HTTPException(status_code=401, detail="Invalid code")
 
@@ -305,7 +337,7 @@ def crew_login(req: CrewLoginRequest):
             continue
     if not match:
         record_audit(None, "crew.login_failed", "crew_passcode", None, None,
-                     {"why": "no active passcode matched"})
+                     {"why": "no active passcode matched", "ip": ip})
         raise HTTPException(status_code=401, detail="Invalid code")
 
     with engine.begin() as conn:
@@ -398,7 +430,7 @@ class PasscodeSetRequest(BaseModel):
     crew_id: Optional[int] = None   # lead: the child crew; boss: the PARENT (company)
     role: str = "lead"              # 'lead' | 'boss'
     label: str
-    code: str                       # plain 4-6 digits; stored hashed, never logged
+    code: str                       # plain 6 digits; stored hashed, never logged
 
 
 @router.get("/passcodes")
@@ -437,8 +469,8 @@ def set_passcode(req: PasscodeSetRequest, user=Depends(get_passcode_manager)):
     if role not in ("lead", "boss"):
         raise HTTPException(status_code=400, detail="role must be 'lead' or 'boss'")
     code = (req.code or "").strip()
-    if not CODE_RE.fullmatch(code):
-        raise HTTPException(status_code=400, detail="Code must be 4-6 digits")
+    if not NEW_CODE_RE.fullmatch(code) or len(set(code)) == 1 or code in "01234567890" or code in "09876543210":
+        raise HTTPException(status_code=400, detail="Use 6 digits, not all the same and not in a row like 123456.")
     label = (req.label or "").strip()
     if not label:
         raise HTTPException(status_code=400, detail="Label is required (e.g. the lead's name)")
@@ -463,7 +495,7 @@ def set_passcode(req: PasscodeSetRequest, user=Depends(get_passcode_manager)):
             "SELECT id, code_hash FROM crew_passcodes WHERE active = 1"
         )).mappings().all()
 
-    # 4-6 digit codes can collide, so uniqueness is enforced here at set time.
+    # Codes can collide, so uniqueness is enforced here at set time.
     for r in active_rows:
         try:
             if pwd_context.verify(code, r["code_hash"]):

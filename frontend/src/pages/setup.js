@@ -1222,6 +1222,7 @@ export async function setupPage(routeFn, embed = null) {
           }
         }
         if (r && r.skipped && r.skipped.length) toast(`Skipped (no dates yet): ${r.skipped.map((s) => `#${s}`).join(", ")}`);
+        if (r && r.crew_note) toast(r.crew_note, null, 12000);
         b.disabled = false;
         getBundle(j, true);
         onAssignChange(D?.j || j, ["crewall"]);

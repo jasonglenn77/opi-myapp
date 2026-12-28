@@ -1,5 +1,5 @@
 // Crew Portal (#/field). PUBLIC route (like #/set-password): no user account.
-// A crew lead or boss types their 4-6 digit passcode once; the device keeps a
+// A crew lead or boss types their passcode once; the device keeps a
 // 30-day crew token in localStorage.
 //
 // 12/6 redesign, in the Projects Dashboard style (pages/field-portal.js builds
@@ -295,11 +295,11 @@ function renderLogin(notice) {
       ${notice ? `<div class="ff-err mb-3">${escapeHtml(notice)}</div>` : ""}
       <form id="ffLoginForm">
         <input id="ffCode" class="ff-code-input mb-3" type="password" inputmode="numeric" autocomplete="one-time-code"
-               pattern="[0-9]{4,6}" maxlength="6" placeholder="••••" aria-label="Crew code" />
+               pattern="[0-9]{4,6}" maxlength="6" placeholder="••••••" aria-label="Crew code" />
         <button class="ff-btn" type="submit" id="ffLoginBtn">Open my jobs</button>
         <div id="ffLoginMsg" class="mt-3" style="min-height:22px"></div>
       </form>
-      <div class="ff-hint mt-2" style="text-align:center">4-6 digits. Ask the OPI office if you don't have a code.</div>
+      <div class="ff-hint mt-2" style="text-align:center">6 digits (older codes may be shorter). Ask the OPI office if you don't have a code.</div>
     </div>`);
   const input = document.getElementById("ffCode");
   input?.focus();
@@ -308,7 +308,7 @@ function renderLogin(notice) {
     const code = (input.value || "").trim();
     const msg = document.getElementById("ffLoginMsg");
     const btn = document.getElementById("ffLoginBtn");
-    if (!/^\d{4,6}$/.test(code)) { msg.innerHTML = `<div class="ff-err">Enter your 4-6 digit code.</div>`; return; }
+    if (!/^\d{4,6}$/.test(code)) { msg.innerHTML = `<div class="ff-err">Enter your code: 6 digits, or 4 to 5 for an older one.</div>`; return; }
     btn.disabled = true; btn.textContent = "Checking…"; msg.innerHTML = "";
     try {
       const d = await crewApi("/crew-auth/login", { method: "POST", body: JSON.stringify({ code }) });
@@ -317,7 +317,7 @@ function renderLogin(notice) {
       go("#/field");
     } catch (err) {
       btn.disabled = false; btn.textContent = "Open my jobs";
-      msg.innerHTML = `<div class="ff-err">${err.status === 401 ? "That code didn't work. Check it and try again." : "Couldn't sign in: " + escapeHtml(err.message || String(err))}</div>`;
+      msg.innerHTML = `<div class="ff-err">${err.status === 401 ? "That code didn't work. Check it and try again." : err.status === 429 ? escapeHtml(err.message || "Too many wrong codes. Wait 15 minutes.") : "Couldn't sign in: " + escapeHtml(err.message || String(err))}</div>`;
       input.select?.();
     }
   };

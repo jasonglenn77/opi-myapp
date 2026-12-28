@@ -12,6 +12,7 @@
 // multiple schedule items per project (add / delete). Changes save
 // automatically, exactly as before.
 import { api } from "../api.js";
+import { toast } from "../utils/help.js";
 import "../utils/estimate-pane.js";
 import { escapeHtml } from "../utils/html.js";
 import {
@@ -913,7 +914,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
   if (pkMode) {
     const eid = encodeURIComponent(bundle.qbo.qbo_id);
     const post = async (path, body, method = "POST") => {
-      try { await api(`/packages/${eid}${path}`, { method, body: JSON.stringify(body || {}) }); if (onChange) onChange(); remount(); }
+      try { const r = await api(`/packages/${eid}${path}`, { method, body: JSON.stringify(body || {}) }); if (r && r.crew_note) toast(r.crew_note, null, 12000); if (onChange) onChange(); remount(); }
       catch (err) { showNote(`Couldn't save: ${err?.message || err}`); remount(); }
     };
     container.addEventListener("change", (e) => {
@@ -956,6 +957,7 @@ export async function mountAssignmentPanel(container, qboCustomerId, onChange, o
         try {
           const r = await api(`/packages/${eid}/crew`, { method: "POST", body: JSON.stringify({ crew_id: Number(v) }) });
           if (r && r.skipped && r.skipped.length) showNote(`Skipped (no dates yet): ${r.skipped.map((x) => `#${x}`).join(", ")}`);
+          if (r && r.crew_note) toast(r.crew_note, null, 12000);
           if (onChange) onChange();
           remount();
         } catch (err) { showNote(`Couldn't save: ${err?.message || err}`); }

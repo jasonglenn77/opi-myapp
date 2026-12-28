@@ -1590,7 +1590,7 @@ export async function mountPmCrewTab(container, qboId) {
       <div id="pmCrewLeadMsg" class="text-xs min-h-[1rem] mt-1"></div>
 
       <div class="text-sm font-extrabold text-ink-900 mt-5 mb-1">Field passcodes</div>
-      <div class="text-[11px] text-black/45 mb-2">One 4-6 digit code per crew lead opens #/field on their phones (their projects only); the company's Boss code opens ALL of that company's projects. The code shows here so you can give it to them. A new code replaces the old one on every phone.</div>
+      <div class="text-[11px] text-black/45 mb-2">One 6-digit code per crew lead opens #/field on their phones (their projects only); the company's Boss code opens ALL of that company's projects. The code shows here so you can give it to them. A new code replaces the old one on every phone.</div>
       ${pcErr
         ? `<div class="text-xs text-red-700 mb-2">Couldn't load passcodes: ${escapeHtml(pcErr.message || String(pcErr))}</div>`
         : (leadCrews.length || companies.length)

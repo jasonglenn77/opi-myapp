@@ -29,6 +29,7 @@ import { costCardHtml } from "../utils/jt-view.js";
 import { mountReadyBox } from "../utils/closeout-ready.js";   // 12/14: the PM's "Ready for closeout"
 import { allBody, wireAll, loadAll, allData, allTabCount } from "./projects-portfolio.js";
 import { mountPmStartup } from "./pm-startup.js";   // 12/14: the PM's start-up steps, then the daily loop
+import { briefSlot, openScopePane } from "../utils/job-brief.js";   // 12/28: scope and site under the job's name
 import { mountPmWorkspace } from "./pm-workspace.js";   // 12/16: one timeline + persistent tabs (the new layout)
 
 // 12/14: the PM's start-up steps on a dashboard row (backend pm/startup.py "su"):
@@ -474,7 +475,7 @@ function setupChip(j) {
 function headHtml(j, id) {
   if (!j) {
     return `<div class="card pdb-c pdb-jh" style="--hue:var(--pdb-nod)"><div><h2 id="pdbJobName">Project ${esc(id)}</h2>
-      <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div></div>
+      <div class="meta">Not one of the open jobs on the dashboard (finished, or not started in the app yet). Its tabs still work below.</div>${briefSlot(id)}</div>
       <div class="pdb-nav">${fullBtn()}${layoutBtn()}<button type="button" class="pd-btn pdb-flagbtn" data-flagnew>⚑ Flag / Ask for help</button></div></div>`;
   }
   const R = railJobs(), ix = R.findIndex((x) => x.id === id), pv = R[ix - 1], nx = ix >= 0 ? R[ix + 1] : null;
@@ -494,6 +495,7 @@ function headHtml(j, id) {
   return `<div class="card pdb-c pdb-jh" style="--hue:${c1}">
       <div class="min-w-0"><h2 id="pdbJobName">${esc(j.name)}</h2>
         <div class="meta">${esc(j.cust)} · PM ${esc(j.pms.join(", ") || "not set")} · ${s0 ? `${fd(s0)} – ${fd(e0)}${j.wd ? ` (${j.wd} work days)` : ""}` : "no dates yet"} · ${j.crews.length ? esc(j.crews.join(", ")) : "no crew yet"}</div>
+        ${briefSlot(id)}
         <div class="pdb-chiprow">${stageChip}${suChip(j, true)}${setupChip(j)}${j.alerts.map((a) => chip(a.text, a.sev === "bad" ? "bad" : "warn")).join("")}</div></div>
       <div class="pdb-nav">
         ${fullBtn()}${layoutBtn()}
@@ -762,6 +764,7 @@ function wire(routeFn, mode, id) {
     // the flag alert's "Open on the Issues tab" (outside the workspace's own handler)
     const fg = e.target.closest("#pdbFlagBox [data-pw-go]");
     if (fg) { ws?.switchTab(fg.dataset.pwGo); return; }
+    if (e.target.closest("[data-scope-pane]")) { openScopePane(id, D.jobs.find((x) => x.id === id)?.name || ""); return; }
     if (e.target.closest("[data-flagnew]")) { openFlagModal(id, () => { reFlags(); su?.reload(); }); return; }
     const rb = e.target.closest("[data-resolve]");
     if (!rb) return;

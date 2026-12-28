@@ -158,6 +158,10 @@ def _iso(v):
     return str(v)[:10] if v else None
 
 
+def _day(v):
+    return date.fromisoformat(str(v)[:10]) if v else None
+
+
 def _add(d, n):
     return (date.fromisoformat(d) + timedelta(days=int(n or 0))).isoformat() if d else None
 
@@ -486,20 +490,56 @@ def set_pm(conn, eid, est_qbo_ids, pm_id):
                      {"pm": pm_id, "e": eid, "q": [str(q) for q in est_qbo_ids]})
 
 
-def sync_lines(eid, actor_user_id, package_ids=None, crews=True):
+def crew_swaps(b, targets, new_company):
+    """{package_id: {old company: new company}} when the crew of `targets`
+    (estimates in bundle b) becomes new_company. A company stays when another
+    accepted estimate in the package is still its work."""
+    out = {}
+    if not new_company:
+        return out
+    changing = {e["qbo_id"] for e in targets}
+    for e in targets:
+        old = int(e["crew_company_id"]) if e["crew_company_id"] else None
+        if not old or old == int(new_company) or e.get("crew_split"):
+            continue
+        if any(o["package_id"] == e["package_id"] and o["accepted"] and o["qbo_id"] not in changing
+               and int(o["crew_company_id"] or 0) == old for o in b["estimates"]):
+            continue
+        out.setdefault(e["package_id"], {})[old] = int(new_company)
+    return out
+
+
+def sync_lines(eid, actor_user_id, package_ids=None, crews=True, swaps=None):
     """Write each package's PMs (and crews) onto its lines through the normal save
     path, so every page that reads the lines sees them. PMs = the PMs of the
     package's estimates (primary = the first estimate's). Crews: a company picked
-    on an estimate is ADDED to the package's lines; nothing is ever removed here
-    (the estimate's crew is who's paid, not always everyone on site, e.g. a
-    second crew working under the first). Crew bosses and slots are kept;
-    removing a crew from a line is done on the line."""
+    on an estimate is added to the package's lines (the estimate's crew is who's
+    paid, not always everyone on site, e.g. a second crew working under the first).
+    12/28 (owner): when the estimate's crew was CHANGED (swaps, from crew_swaps) the
+    new company takes the old one's place on the dates that haven't started, crew for
+    crew (three crews stay three; leads and slots are the new company's). Dates that have started
+    keep who was on them, and dates that are over get nobody new. Crew bosses and
+    slots are kept; any other removal is done on the line.
+    Returns {"replaced": [...], "kept": [...]} for the swaps, as {start, end, old}."""
+    swaps = swaps or {}
+    said = {"replaced": [], "kept": []}
+    today = date.today()
+    from app.projects.history import load_crews_map, suggest_slot_code, used_slot_codes
     from app.projects.service import get_assignment_bundle, save_schedule_item
     from app.projects.routes import ScheduleItemSaveRequest
     with engine.connect() as conn:
         pr = _project_row(conn, eid)
         b = bundle(conn, eid)
         companies = {r[0]: r[1] for r in conn.execute(text("SELECT id, COALESCE(parent_id, id) FROM work_crews")).all()}
+        crews_map = load_crews_map(conn) if swaps else {}
+        taken = used_slot_codes(conn, pr["pid"]) if swaps else set()
+    slots = {}       # (old company, its slot) -> the new company's slot: the same crew keeps one slot on every date range
+
+    def _new_slot(old, slot, new):
+        if (old, slot) not in slots:
+            slots[(old, slot)] = suggest_slot_code(crews_map, new, taken)
+            taken.add(slots[(old, slot)])
+        return slots[(old, slot)]
     ab = get_assignment_bundle(int(pr["cid"]))
     ests = {e["qbo_id"]: e for e in b["estimates"]}
     for p in b["packages"]:
@@ -511,7 +551,9 @@ def sync_lines(eid, actor_user_id, package_ids=None, crews=True):
             if e["pm_id"] and e["pm_id"] not in pms:
                 pms.append(int(e["pm_id"]))
         want_cos = []
-        for e in mine:
+        # an estimate the customer hasn't accepted puts nobody on the dates
+        won = [e for e in mine if e["accepted"]] or mine
+        for e in won:
             c = companies.get(e["crew_id"]) if e["crew_id"] else None
             if c and c not in want_cos:
                 want_cos.append(c)
@@ -525,7 +567,20 @@ def sync_lines(eid, actor_user_id, package_ids=None, crews=True):
                         "lead_crew_id": x.get("lead_crew_id"), "slot_code": x.get("slot_code"),
                         "is_primary": bool(x.get("is_primary"))} for x in cur_cr]
             entries = [x for x in entries if x["company_id"]]
-            if crews and want_cos:
+            sd, ed = it.get("start_date"), it.get("end_date") or it.get("start_date")
+            sd, ed = (_day(sd), _day(ed))
+            started, over = bool(sd and sd <= today), bool(ed and ed < today)
+            swap = swaps.get(p["id"], {}) if crews else {}
+            gone = {x["company_id"] for x in entries} & set(swap)
+            if gone:
+                said["kept" if started else "replaced"] += [{"start": _iso(sd), "end": _iso(ed), "old": o} for o in sorted(gone)]
+                if not started:
+                    here = {x["company_id"] for x in entries}
+                    entries = [x if x["company_id"] not in gone else
+                               {"company_id": swap[x["company_id"]], "lead_crew_id": None, "is_primary": x["is_primary"],
+                                "slot_code": _new_slot(x["company_id"], x["slot_code"] or x["lead_crew_id"], swap[x["company_id"]])}
+                               for x in entries if x["company_id"] not in gone or swap[x["company_id"]] not in here]
+            if crews and want_cos and not (over and entries):
                 have = {x["company_id"] for x in entries}
                 for c in want_cos:
                     if c not in have:
@@ -545,6 +600,7 @@ def sync_lines(eid, actor_user_id, package_ids=None, crews=True):
                 project_manager_ids=new_pm, primary_project_manager_id=(new_pm[0] if new_pm else None),
                 crew_assignments=entries, notes=it.get("notes"), non_working=it.get("non_working"))
             save_schedule_item(req=req, actor_user_id=actor_user_id)
+    return said
 
 
 def set_overage(eid, days, actor_user_id):
