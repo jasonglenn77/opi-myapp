@@ -17,7 +17,7 @@ export async function messagesPage(routeFn) {
   }
   setShell({
     title: "Messages",
-    subtitle: "Only the people in a conversation can open it.",
+    subtitle: "Only the people in a conversation can open it. With a project attached, it's also kept in the job's notes.",
     bodyHtml: `
       <div class="card msg-page" id="msgPage">
         <div class="msg-side">
@@ -63,7 +63,7 @@ export async function messagesPage(routeFn) {
         <button type="button" class="hp-link msg-back" id="msgBack">← Back to the list</button>
         <h2 class="msg-title">${esc(t.subject)}</h2>
         <div class="msg-with" title="${esc(t.people.join(", "))}">${t.reply_only_to ? `From ${esc(t.reply_only_to)} to everyone` : `With ${esc(toLine(t))}`}</div>
-        ${t.project ? `<a class="hp-link" href="${projectHref(t.project.qbo_id)}">${esc(t.project.name)}</a>` : ""}
+        ${t.project ? `<a class="hp-link" href="${projectHref(t.project.qbo_id)}">${esc(t.project.name)}</a>${t.on_job ? `<span class="msg-with"> · also kept in the job's notes, replies too</span>` : ""}` : ""}
       </div>
       <div class="msg-thread" id="msgThread">${t.messages.map((x) => `
         <div class="msg-one ${x.mine ? "msg-mine" : ""}"><div class="msg-meta">${x.mine ? "You" : esc(x.sender)} · ${new Date(x.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</div><div class="msg-text">${esc(x.body)}</div></div>`).join("")}</div>

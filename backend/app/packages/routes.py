@@ -125,15 +125,42 @@ def set_crew_all(eid: str, req: CrewReq, user=Depends(get_current_user)):
         dated = {p["id"] for p in b["packages"] if p["has_dates"]}
         targets = [e for e in b["estimates"] if e["accepted"] and (e["package_id"] in dated or not req.crew_id)]
         skipped = [e["doc_number"] for e in b["estimates"] if e["accepted"] and e not in targets]
+        swaps = S.crew_swaps(b, targets, _company(conn, req.crew_id))
         for e in targets:
             _write_crew(conn, eid, e, req.crew_id)
-    if targets:
-        S.sync_lines(eid, int(user["id"]), package_ids={e["package_id"] for e in targets})
+    said = S.sync_lines(eid, int(user["id"]), package_ids={e["package_id"] for e in targets}, swaps=swaps) if targets else None
     record_audit(user, "packages.crew_all", "project", eid, proj["display_name"],
-                 {"crew_id": req.crew_id, "estimates": [e["doc_number"] for e in targets], "skipped": skipped})
+                 {"crew_id": req.crew_id, "estimates": [e["doc_number"] for e in targets], "skipped": skipped,
+                  **({"dates": said} if said and (said["replaced"] or said["kept"]) else {})})
     out = _out(eid)
     out["skipped"] = skipped
+    out["crew_note"] = _swap_note(said, req.crew_id)
     return out
+
+
+def _company(conn, crew_id):
+    return conn.execute(text("SELECT COALESCE(parent_id, id) FROM work_crews WHERE id = :i"), {"i": crew_id}).scalar() if crew_id else None
+
+
+def _swap_note(said, crew_id):
+    """What changing the crew did to the dates, in words (None = nothing to say)."""
+    if not said or not (said["replaced"] or said["kept"]):
+        return None
+    with engine.connect() as conn:
+        nm = {r[0]: r[1] for r in conn.execute(text("SELECT id, name FROM work_crews")).all()}
+        new = nm.get(_company(conn, crew_id), "The new crew")
+    def _dates(xs):
+        f = lambda v: f"{int(v[5:7])}/{int(v[8:10])}" if v else "no date"
+        xs = sorted({(x["start"] or "", x["end"] or "") for x in xs})
+        return ", ".join(f(a) if a == b else f"{f(a)} to {f(b)}" for a, b in xs)
+    out = []
+    for o in sorted({x["old"] for x in said["replaced"] + said["kept"]}):
+        a, k = [x for x in said["replaced"] if x["old"] == o], [x for x in said["kept"] if x["old"] == o]
+        if a:
+            out.append(f"{new} replaced {nm.get(o)} on {_dates(a)}.")
+        if k:
+            out.append(f"{nm.get(o)} stays on {_dates(k)}: those dates already started. Take them off by hand if they didn't work them.")
+    return " ".join(out)
 
 
 def _write_crew(conn, eid, est, crew_id):
@@ -169,11 +196,13 @@ def set_crew(eid: str, q: str, req: CrewReq, user=Depends(get_current_user)):
         pk = next((p for p in b["packages"] if p["id"] == est["package_id"]), None)
         if req.crew_id and not (pk and pk["has_dates"]):
             raise HTTPException(400, "Set the package's start and end dates first: a crew is picked for dates")
+        swaps = S.crew_swaps(b, [est], _company(conn, req.crew_id))
         cleared = _write_crew(conn, eid, est, req.crew_id)
-    S.sync_lines(eid, int(user["id"]), package_ids={est["package_id"]})
+    said = S.sync_lines(eid, int(user["id"]), package_ids={est["package_id"]}, swaps=swaps)
     record_audit(user, "packages.crew", "project", eid, proj["display_name"],
-                 {"estimate": q, "crew_id": req.crew_id, "was": est["crew_id"], **({"split_cleared": est.get("crew_split")} if cleared else {})})
-    return _out(eid)
+                 {"estimate": q, "crew_id": req.crew_id, "was": est["crew_id"], **({"split_cleared": est.get("crew_split")} if cleared else {}),
+                  **({"dates": said} if said["replaced"] or said["kept"] else {})})
+    return {**_out(eid), "crew_note": _swap_note(said, req.crew_id)}
 
 
 @router.post("/{eid}/package/{pid}/line")

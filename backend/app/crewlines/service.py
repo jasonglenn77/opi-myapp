@@ -492,6 +492,27 @@ def housing_paid_counted(conn, eid):
 
 # ── the bundle ────────────────────────────────────────────────────────────────
 
+def stray_pay(e):
+    """Unpaid pay on estimate e for a crew that isn't on its dates (12/28): the crew
+    was changed on the dates and the pay stayed with the old one. Only said, never
+    moved by itself: [{crew_id, crew_name, amount, lines, to: [{id, name}]}]."""
+    on = {r["id"]: r["crews"] for r in e["ranges"] if r["crews"]}
+    anywhere = {c["company_id"]: c["name"] for cs in on.values() for c in cs}
+    out = {}
+    for x in e["lines"]:
+        if not x["crew_id"] or not anywhere or x["locked"] or x.get("paid", 0.0) > EPS or x["amount"] <= EPS:
+            continue
+        here = {c["company_id"]: c["name"] for c in on.get(x["schedule_item_id"], [])} or anywhere
+        if x["crew_id"] in here:
+            continue
+        g = out.setdefault((x["crew_id"], tuple(sorted(here))), {
+            "crew_id": x["crew_id"], "crew_name": x["crew_name"], "amount": 0.0, "lines": [],
+            "to": [{"id": i, "name": n} for i, n in here.items()]})
+        g["amount"] = round(g["amount"] + x["amount"], 2)
+        g["lines"].append(x["id"])
+    return list(out.values())
+
+
 def bundle(conn, eid):
     from app.billing.routes import _daily_rate_labor
     idx = crew_index(conn)
@@ -606,6 +627,7 @@ def bundle(conn, eid):
             g["no_schedule_paid"], g["over"] = g["paid"], 0.0
     for e in out_ests:      # what the crew bills paid on the estimate's lines (labor / housing)
         ls_ = e["lines"]
+        e["stray"] = stray_pay(e) if e["counted"] else []
         e["totals"]["paid_labor"] = round(sum(x.get("paid_labor", 0.0) for x in ls_), 2)
         e["totals"]["paid_housing"] = round(sum(x.get("paid_housing", 0.0) for x in ls_), 2)
     # old "% split across crews" rows not converted yet (read-only; Convert to crew lines)

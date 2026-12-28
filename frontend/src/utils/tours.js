@@ -163,7 +163,7 @@ export const TOURS = {
       { el: "[data-pw-st=ready]", title: "Get the job ready, in order", body: "When you're given a job, work down the list: 1 assigned, 2 customer kickoff call scheduled and the sheet filled, 3 review the whole job, 4 crew lead, 5 crew work days on the calendar, 6 crew kickoff call, 7 crew forms, 8 Ready to start.\nEach step shows done or not, who and when, and a button that opens the tool for it. Red means it's past due. Something that doesn't apply: mark it not needed and say why." },
       { el: "[data-pw-st=running]", title: "Running: the daily loop", body: "Every work day: the crew's Daily Update by the deadline (and any missed days), crew days to confirm, crew forms to review, the customer update, receipts, flags and change orders. Each has the button to do it." },
       { el: "#pdbFull", title: "Full screen", body: "Gives the job the whole window: the menu and the job list fold away and the work-days calendar gets bigger. The app remembers it. Esc or the same button leaves it." },
-      { el: "#pwTabs", title: "The job's tabs", body: "Project (overview, documents, drawings), Customer (contacts, emails, kickoff checklist), Crew (crews and codes, the crew days calendar, forms and daily updates, crew portal view), Money, Issues, and Notes & office changes. The timeline's buttons open these." },
+      { el: "#pwTabs", title: "The job's tabs", body: "Project (overview, documents), Customer (contacts, emails, kickoff checklist), Crew (crews and codes, the crew days calendar, forms and daily updates, crew portal view), Money, Issues, and Notes & office changes. The timeline's buttons open these." },
       { el: ".pdb-laybtn", title: "Old layout", body: "The page as it was before 12/16 (start-up card and Steps tab) is one click away for now. The same button brings you back." },
     ],
   },
@@ -393,7 +393,7 @@ export const TOURS = {
   "#/messages": {
     title: "Messages",
     steps: [
-      { title: "Messages", body: "Write to anyone who signs in to the app. Only the people in a conversation can open it." },
+      { title: "Messages", body: "Write to anyone who signs in to the app. Only the people in a conversation can open it. Attach a project and it's also kept in that job's Notes & office changes." },
       { el: "#msgNew", title: "New message", body: "Pick one person, several, or everyone. Attach a project and they can open it from the message." },
       { el: "#msgTabs", title: "Inbox and Sent", body: "Bold with a green dot means you haven't read it." },
       { el: "#msgView", title: "Replies", body: "A reply goes to everyone in the conversation. A reply to a message sent to everyone goes only to the person who sent it." },

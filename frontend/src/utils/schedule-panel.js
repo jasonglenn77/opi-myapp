@@ -32,6 +32,7 @@
 // container._spJump(go) jumps the panel from outside: "who", "dates:first",
 // "dates:<package id>", "est:<qbo id>", "tab:inv" / "tab:crew" / "tab:exp".
 import { api } from "../api.js";
+import { toast } from "./help.js";
 import { escapeHtml as esc } from "./html.js";
 import "./estimate-pane.js";
 import { mountAssignmentPanel } from "../pages/assignment-panel.js";
@@ -1452,7 +1453,7 @@ function render(container, qboId, D, parts, ui, opts) {
     }
     if (t.closest("[data-sp-crewall-go]")) {
       const v = (e.currentTarget || root).querySelector("[data-sp-crewall]").value; if (!v) { note("Pick a crew company first."); return; }
-      try { const r = await api(`/packages/${encodeURIComponent(qboId)}/crew`, { method: "POST", body: JSON.stringify({ crew_id: Number(v) }) }); if (r && r.skipped && r.skipped.length) note(`Skipped (no dates yet): ${r.skipped.map((s) => `#${s}`).join(", ")}`); reload("assign"); }
+      try { const r = await api(`/packages/${encodeURIComponent(qboId)}/crew`, { method: "POST", body: JSON.stringify({ crew_id: Number(v) }) }); if (r && r.skipped && r.skipped.length) note(`Skipped (no dates yet): ${r.skipped.map((s) => `#${s}`).join(", ")}`); if (r && r.crew_note) toast(r.crew_note, null, 12000); reload("assign"); }
       catch (er) { note(`Couldn't save: ${er?.message || er}`); }
       return;
     }

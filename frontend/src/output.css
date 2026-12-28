@@ -31770,6 +31770,95 @@ html.pdb-fullscreen .pw-tl{
   }
 }
 
+/* Job brief: scope and site in the job page's header, and the scope side panel (utils/job-brief.js) */
+
+.jb {
+  margin:8px 0 2px;
+}
+
+.jb-row {
+  display:flex;
+  gap:10px;
+  font-size:13px;
+  line-height:1.45;
+  color:#1c2430;
+  padding:2px 0;
+}
+
+.jb-row a {
+  color:#1d4ed8;
+  text-decoration:underline;
+}
+
+.jb-l {
+  flex:0 0 52px;
+  font-weight:700;
+  color:rgba(0,0,0,.55);
+}
+
+.jb-who {
+  color:rgba(0,0,0,.55);
+}
+
+.jb-btn {
+  margin-left:6px;
+}
+
+.jb-top {
+  padding:10px 0 4px;
+}
+
+.jb-est {
+  border-top:1px solid #e5e8ec;
+  padding:12px 0;
+}
+
+.jb-est h3 {
+  font-size:14px;
+  font-weight:800;
+  color:#1c2430;
+  margin-bottom:6px;
+}
+
+.jb-part {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  font-size:13px;
+  line-height:1.5;
+  color:#1c2430;
+  margin-bottom:12px;
+}
+
+.jb-pend {
+  font-size:11px;
+  font-weight:700;
+  color:#92400e;
+  background:#fef3c7;
+  border-radius:9999px;
+  padding:1px 8px;
+}
+
+.msg-onjob {
+  font-size:12px;
+  color:#78350f;
+  background:#fffbeb;
+  border:1px solid #fcd34d;
+  border-radius:8px;
+  padding:6px 10px;
+  margin-top:6px;
+}
+
+.jb-est-link {
+  font-weight:700;
+  color:#1d4ed8;
+  text-decoration:underline;
+}
+
+.pw-lk.msg {
+  background:#eef2ff;
+  color:#4338ca;
+}
+
 #sidebar .empty\:hidden:empty.nav-item, #sidebar .empty\:hidden:empty.nav-group {
   display: none !important;
 }

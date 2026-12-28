@@ -60,6 +60,7 @@ from app.phases.routes import router as phases_router
 from app.packages.routes import router as packages_router
 from app.pm.routes import router as pm_router
 from app.pm.contacts import router as pm_contacts_router
+from app.pm.brief import router as pm_brief_router
 from app.pm.flags import router as pm_flags_router
 from app.pm.lifecycle import router as pm_lifecycle_router
 from app.pm.dashboard import router as pm_dashboard_router
@@ -140,6 +141,7 @@ app.include_router(phases_router)
 app.include_router(packages_router)
 app.include_router(pm_router)
 app.include_router(pm_contacts_router)
+app.include_router(pm_brief_router)
 app.include_router(pm_flags_router)
 app.include_router(pm_lifecycle_router)
 app.include_router(pm_dashboard_router)

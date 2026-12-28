@@ -32,6 +32,7 @@ import { escapeHtml as esc } from "../utils/html.js";
 import { shareChip, handleShareClick } from "../utils/doc-share.js";
 import { openDocViewer } from "../utils/doc-viewer.js";
 import { costCardHtml } from "../utils/jt-view.js";
+import { loadBrief, scopeLine } from "../utils/job-brief.js";
 import { mountReadyBox } from "../utils/closeout-ready.js";
 import { mountPmStartup } from "./pm-startup.js";
 import { mountKickoffPanel } from "./kickoff.js";
@@ -105,7 +106,7 @@ const CHECKS = {
 
 // ── the tabs ────────────────────────────────────────────────────────────────
 const TABS = [
-  { k: "project", l: "Project", subs: [["overview", "Overview"], ["documents", "Documents"], ["drawings", "Drawings"]] },
+  { k: "project", l: "Project", subs: [["overview", "Overview"], ["documents", "Documents"]] },
   { k: "customer", l: "Customer", subs: [["contacts", "Contacts"], ["emails", "Emails"], ["checklist", "Kickoff checklist"]] },
   { k: "crew", l: "Crew", subs: [["crews", "Crews and codes"], ["days", "Crew days"], ["forms", "Forms and daily updates"], ["checklist", "Kickoff checklist"], ["contacts", "Crew contacts"]] },
   { k: "money", l: "Money", subs: [["budget", "Budget vs spent"], ["billing", "Billing and spend"], ["receipts", "Receipts"]] },
@@ -126,7 +127,7 @@ function route(t, sub) {
     case "money": case "financials": case "billing": return ["money", "billing"];
     case "receipts": return ["money", "receipts"];
     case "budget": return ["money", "budget"];
-    case "documents": return ["project", sub && /^2_drawings/.test(sub) ? "drawings" : "documents", sub || null];
+    case "documents": return ["project", "documents", sub || null];
     case "emails": return ["customer", "emails"];
     case "changes": return ["notes"];
     case "overview": return ["project", "overview"];
@@ -520,7 +521,6 @@ export function mountPmWorkspace(host, id, opts = {}) {
     const k = `${tab}:${sub || ""}`;
     if (k === "project:overview") viewOverview(el);
     else if (k === "project:documents") mountPmDocuments(el, id, a);
-    else if (k === "project:drawings") mountPmDocuments(el, id, a || "2_drawings_calcs");
     else if (k === "customer:contacts" || k === "crew:contacts") { el.classList.toggle("pw-crewfirst", tab === "crew"); mountPmContacts(el, id); }
     else if (k === "customer:emails") viewEmails(el);
     else if (k === "customer:checklist") mountKickoffPanel(el, id, { openForm: "customer" });
@@ -550,18 +550,27 @@ export function mountPmWorkspace(host, id, opts = {}) {
       ${cd.sheet ? `<div class="text-[11px] text-black/45 mt-1" title="Ashley's Job Schedule, shown as a check only">Check: the Job Schedule shows ${cd.sheet.used} used of ${cd.sheet.planned}${cd.sheet.used !== cd.used ? " (differs)" : ""}</div>` : ""}
       <div class="text-[11px] text-black/45 mt-1">From ${esc(cd.source || "the schedule")}. Date changes go to the office for review.</div></div>`;
     const ests = L.estimates || [];
-    const scope = `<div class="pml-card"><div class="pml-card-h">Scope: estimates <button type="button" class="pd-btn" data-pw-go="money">Money</button></div>
-      ${ests.length ? `<table class="pml-budget"><thead><tr><th>Estimate</th><th>Amount</th></tr></thead><tbody>${ests.map((e) => `<tr><td>#${esc(e.doc || "")}${e.co ? " <span class=\"text-[10px] font-bold text-black/50\">change order</span>" : ""}
+    const fileBtn = (f, l) => {
+      const fs = Object.entries((docs && docs.files) || {}).filter(([k]) => k === f || k.startsWith(`${f}/`)).flatMap(([, v]) => v);
+      if (!fs.length) return docs ? `<button type="button" class="pd-btn" data-pw-go="documents:${f}" title="Nothing filed yet: open the folder to add it">${l} <small>none yet</small></button>` : "";
+      return fs.length === 1 ? `<button type="button" class="pd-btn" data-pw-docview="${fs[0].id}" data-docname="${esc(fs[0].filename || "")}" title="${esc(fs[0].filename || "")}">${l}</button>`
+        : `<button type="button" class="pd-btn" data-pw-go="documents:${f}" title="${fs.length} files: opens the folder">${l} <small>${fs.length}</small></button>`;
+    };
+    const scope = `<div class="pml-card"><div class="pml-card-h">Scope <button type="button" class="pd-btn" data-pw-go="money">Money</button></div>
+      <div class="text-xs text-ink-900 mb-2" data-pw-scope></div>
+      <div class="pw-links mb-2"><button type="button" class="pd-btn pw-main" data-scope-pane>Full scope and BOM</button>
+        ${fileBtn("4_quotes", "Quote")}${fileBtn("5_purchase_orders", "PO")}${fileBtn("2_drawings_calcs", "Drawings")}${fileBtn("3_bill_of_materials", "BOM file")}</div>
+      ${ests.length ? `<table class="pml-budget"><thead><tr><th>Estimate</th><th>Amount</th></tr></thead><tbody>${ests.map((e) => `<tr><td>${e.qbo_id ? `<button type="button" class="jb-est-link" data-est-pane="${esc(e.qbo_id)}" title="See this estimate line by line">#${esc(e.doc || "")}</button>` : `#${esc(e.doc || "")}`}${e.co ? " <span class=\"text-[10px] font-bold text-black/50\">change order</span>" : ""}
           <div class="text-[10px] text-black/45">${esc(e.status || "no status")}${e.work && (e.work.start || e.work.end) ? ` · work ${md(e.work.start)}–${md(e.work.finish || e.work.end)}` : ""}</div></td><td>${money(e.total)}</td></tr>`).join("")}</tbody></table>`
-        : `<div class="text-xs text-black/45">No estimates found for this job.</div>`}
-      <div class="text-[11px] text-black/45 mt-1">The quote, PO, drawings and BOM are in Documents.</div></div>`;
+        : `<div class="text-xs text-black/45">No estimates found for this job.</div>`}</div>`;
     const links = `<div class="pml-card"><div class="pml-card-h">Elsewhere in the app</div><div class="pw-links">
       <a class="pd-btn" href="#/setup?job=${q}">Project Setup</a><a class="pd-btn" href="#/crew-payments?job=${q}">Crew pay</a>
       <a class="pd-btn" href="#/schedule2">Schedule2</a><a class="pd-btn" href="#/entity/project/${q}">Project record</a>
       <a class="pd-btn" href="#/field?p=${q}&pmview=1">Crew portal view</a>
-      <button type="button" class="pd-btn" data-pw-go="documents:3_bill_of_materials">BOM</button><button type="button" class="pd-btn" data-pw-go="documents:2_drawings_calcs">Drawings</button></div></div>`;
+</div></div>`;
     const jc = jobCardHtml(job.assignment, cl).replace(/data-goto=/g, "data-pw-go=");
     el.innerHTML = `<div class="p-4 sm:p-5"><div class="pml-cards">${jc}${sched}${scope}${links}</div></div>`;
+    loadBrief(id).then((b) => { const t = el.querySelector("[data-pw-scope]"); if (t) t.textContent = scopeLine(b); }).catch(() => {});
   }
 
   // Customer › Emails: every customer email template and what was recorded
@@ -668,10 +677,11 @@ export function mountPmWorkspace(host, id, opts = {}) {
   // crew days, flags, emails), newest first, plus Project Setup's state
   async function viewNotes(el) {
     el.innerHTML = `<div class="p-5 text-sm text-black/40">Loading the log…</div>`;
-    const [ch, fl, wd] = await Promise.all([
+    const [ch, fl, wd, ms] = await Promise.all([
       api(`/pm/project/${q}/changes`).catch((e) => ({ error: e?.message || String(e), changes: [] })),
       api(`/pm/project/${q}/flags`).catch(() => ({ flags: [] })),
       api(`/pm/project/${q}/workdays`).catch(() => null),
+      api(`/messages/project/${q}`).catch(() => null),
     ]);
     if (!el.isConnected) return;
     const log = [];
@@ -689,10 +699,12 @@ export function mountPmWorkspace(host, id, opts = {}) {
       if (f.resolved_at) log.push({ at: f.resolved_at, k: "flag", what: "Resolved", text: `${f.reason}${f.resolve_note ? `: ${f.resolve_note}` : ""}`, who: f.resolved_by });
     }
     for (const m of (L && L.messages) || []) log.push({ at: m.at, k: "email", what: "Email", text: `${m.subject || m.label}${m.to_addr ? ` (to ${m.to_addr})` : ""}${m.status !== "sent" ? " · marked not needed" : ""}`, who: m.by_email });
+    // messages with this job attached (utils/messages.js)
+    for (const m of (ms && ms.items) || []) log.push({ at: m.at, k: "msg", what: m.reply ? "Reply" : "Message", text: `${m.subject}: ${m.body}`, who: `${m.sender} to ${m.to}`, link: m.mine ? `#/messages?id=${m.thread}` : null });
     log.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
     const a = job && job.assignment;
     const su0 = L && L.setup;
-    const KIND = [["all", "Everything"], ["office", "From the office"], ["note", "Notes"], ["flag", "Flags"], ["email", "Emails"]];
+    const KIND = [["all", "Everything"], ["office", "From the office"], ["note", "Notes"], ["flag", "Flags"], ["email", "Emails"], ["msg", "Messages"]];
     let f = "all";
     const draw = () => {
       const xs = log.filter((x) => f === "all" || x.k === f);
@@ -704,11 +716,12 @@ export function mountPmWorkspace(host, id, opts = {}) {
         ${a && a.notes ? `<div class="pml-card mb-3"><div class="pml-card-h">The office's notes on the schedule</div><div class="text-xs text-black/70 whitespace-pre-wrap">${esc(a.notes)}</div></div>` : ""}
         <div class="pw-filters" role="group" aria-label="Show">${KIND.map(([k, l]) => `<button type="button" class="pw-fil" data-pw-fil="${k}" aria-pressed="${k === f}">${l} <small>${k === "all" ? log.length : log.filter((x) => x.k === k).length}</small></button>`).join("")}</div>
         ${ch.error ? `<div class="text-xs text-red-700 my-2">Couldn't load the office changes: ${esc(ch.error)}</div>` : ""}
+        ${ms ? "" : `<div class="text-xs text-red-700 my-2">Couldn't load the messages. Open this tab again to retry.</div>`}
         <div class="pw-log">${xs.length ? xs.slice(0, 150).map((x) => `<div class="pml-msg"><span class="text-[11px] text-black/45 tabular-nums w-16 shrink-0">${md(x.at)}</span>
-            <div class="min-w-0 flex-1"><div class="text-xs text-ink-900"><span class="pw-lk ${x.k}">${esc(x.what)}</span> ${esc(x.text || "")}</div>
-              ${x.who ? `<div class="text-[11px] text-black/45">${esc(x.who)}</div>` : ""}</div></div>`).join("")
+            <div class="min-w-0 flex-1"><div class="text-xs text-ink-900"><span class="pw-lk ${x.k}">${esc(x.what)}</span> <span${x.k === "msg" ? ` class="whitespace-pre-wrap"` : ""}>${esc(x.text || "")}</span></div>
+              ${x.who ? `<div class="text-[11px] text-black/45">${esc(x.who)}${x.link ? ` · <a class="underline" href="${x.link}">Open the conversation</a>` : ""}</div>` : ""}</div></div>`).join("")
           : `<div class="text-xs text-black/45 py-2">Nothing here yet.</div>`}</div>
-        <div class="text-[11px] text-black/45 mt-2">Office changes cover the last 60 days (dates, crews, PM, schedules and setup; not your own). Notes come from steps, crew days and flags; emails you record are filed to "7 Notes" in Documents.</div></div>`;
+        <div class="text-[11px] text-black/45 mt-2">Office changes cover the last 60 days (dates, crews, PM, schedules and setup; not your own). Notes come from steps, crew days and flags; messages are the ones sent with this job attached; emails you record are filed to "7 Notes" in Documents.</div></div>`;
       el.querySelectorAll("[data-pw-fil]").forEach((b) => b.addEventListener("click", () => { f = b.dataset.pwFil; draw(); }));
     };
     draw();
@@ -730,6 +743,7 @@ export function mountPmWorkspace(host, id, opts = {}) {
     if (t.dataset.pwTab) { if (t.dataset.pwTab !== tab) { tab = t.dataset.pwTab; sub = (TAB_BY[tab].subs[0] || [])[0] || null; drawTabbar(); showTab(); } return; }
     if (t.dataset.pwSub) { if (t.dataset.pwSub !== sub) { sub = t.dataset.pwSub; drawTabbar(); showTab(); } return; }
     if (t.dataset.pwGo) { const [g, s] = t.dataset.pwGo.split(/:(.*)/s); switchTab(g, s || null); return; }
+    if (t.dataset.pwDocview) { openDocViewer({ id: Number(t.dataset.pwDocview), filename: t.dataset.docname || "" }); return; }
     if (t.dataset.pwEmail) { openEmailComposer(id, t.dataset.pwEmail, changed); return; }
     if (t.dataset.pwPdf) { openChecklistPdf(id, t.dataset.pwPdf, t); return; }
     if (t.hasAttribute("data-pw-complete")) { openCompleteModal(id, changed); return; }
@@ -752,7 +766,6 @@ export function mountPmWorkspace(host, id, opts = {}) {
     if (!inTl) return;
     // timeline-only: upload boxes and their files
     if (t.dataset.share) { await handleShareClick(e, (fid) => Object.values(docs?.files || {}).flat().find((x) => String(x.id) === String(fid))); return; }
-    if (t.dataset.pwDocview) { openDocViewer({ id: Number(t.dataset.pwDocview), filename: t.dataset.docname || "" }); return; }
     if (t.hasAttribute("data-pw-pick")) {
       const z = t.closest("[data-pw-upfolder]");
       const inp = document.createElement("input");

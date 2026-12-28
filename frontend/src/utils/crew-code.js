@@ -17,11 +17,11 @@ export function crewCodeHtml(pc) {
 function randomCode() {
   const a = new Uint32Array(1);
   crypto.getRandomValues(a);
-  return String(1000 + (a[0] % 9000));
+  return String(100000 + (a[0] % 900000));
 }
 
 // Swap the clicked button's row for a small inline editor: the code box starts
-// with a random 4-digit code (type another if you like), then Save / Cancel.
+// with a random 6-digit code (type another if you like), then Save / Cancel.
 // onDone() re-renders the page section.
 export function openCrewCodeEditor(btn, { crewId, role, label, onDone }) {
   const host = btn.closest("[data-cc-host]") || btn.parentElement;
@@ -30,7 +30,7 @@ export function openCrewCodeEditor(btn, { crewId, role, label, onDone }) {
   kids.forEach((k) => { k.dataset.ccDisp = k.style.display; k.style.display = "none"; });
   host.insertAdjacentHTML("beforeend", `<div class="cc-edit">
       <label class="cc-lbl">New code
-        <input class="cc-in" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="${randomCode()}" aria-label="New 4-6 digit code"></label>
+        <input class="cc-in" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="${randomCode()}" aria-label="New 6 digit code"></label>
       <button type="button" class="cc-save">Save code</button>
       <button type="button" class="cc-cancel">Cancel</button>
       <span class="cc-msg" aria-live="polite"></span>
@@ -42,7 +42,7 @@ export function openCrewCodeEditor(btn, { crewId, role, label, onDone }) {
   ed.querySelector(".cc-cancel").addEventListener("click", cancel);
   const go = async () => {
     const c = inp.value.trim();
-    if (!/^\d{4,6}$/.test(c)) { msg.textContent = "Use 4-6 digits."; return; }
+    if (!/^\d{6}$/.test(c)) { msg.textContent = "Use 6 digits."; return; }
     save.disabled = true; msg.textContent = "Saving…";
     try {
       await api("/crew-auth/passcodes", { method: "POST", body: JSON.stringify({ crew_id: Number(crewId), role, label, code: c }) });

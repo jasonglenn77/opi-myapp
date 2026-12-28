@@ -870,7 +870,7 @@ def lifecycle(eid: str, user=Depends(require_capability(PAGE_PM_PORTAL))):
                "complete_note": fx["pm"].get("complete_note")},
         "ranges": [{"start": str(r["start_date"]), "end": str(r["end_date"]), "overage": int(r["overage_days"] or 0),
                     "package": r["package"] or (f"Package {r['seq']}" if r["seq"] else None)} for r in ranges],
-        "estimates": [{"doc": r["doc_number"], "total": float(r["total_amt"] or 0), "date": str(r["txn_date"]) if r["txn_date"] else None,
+        "estimates": [{"qbo_id": str(r["qbo_id"]), "doc": r["doc_number"], "total": float(r["total_amt"] or 0), "date": str(r["txn_date"]) if r["txn_date"] else None,
                        "status": r["st"] or "", "co": str(r["qbo_id"]) in co_ids, "invoiced": str(r["qbo_id"]) in invoiced,
                        "work": {k: (str(v) if v else None) for k, v in (est_dates.get((eid, str(r["qbo_id"]))) or {}).items()
                                 if k in ("start", "end", "finish")} or None} for r in ests],
