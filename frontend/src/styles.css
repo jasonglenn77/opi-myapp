@@ -4739,3 +4739,6 @@ html.pdb-fullscreen .pw-tl{position:sticky;top:10px;max-height:calc(100vh - 20px
   .msg-page.msg-open .msg-view { display:flex; }
   .msg-back { display:inline-block; }
 }
+
+.msg-onjob { font-size:12px; color:#78350f; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:6px 10px; margin-top:6px; }
+.pw-lk.msg { background:#eef2ff; color:#4338ca; }

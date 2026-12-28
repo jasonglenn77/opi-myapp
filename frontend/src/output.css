@@ -31770,6 +31770,21 @@ html.pdb-fullscreen .pw-tl{
   }
 }
 
+.msg-onjob {
+  font-size:12px;
+  color:#78350f;
+  background:#fffbeb;
+  border:1px solid #fcd34d;
+  border-radius:8px;
+  padding:6px 10px;
+  margin-top:6px;
+}
+
+.pw-lk.msg {
+  background:#eef2ff;
+  color:#4338ca;
+}
+
 #sidebar .empty\:hidden:empty.nav-item, #sidebar .empty\:hidden:empty.nav-group {
   display: none !important;
 }

@@ -668,10 +668,11 @@ export function mountPmWorkspace(host, id, opts = {}) {
   // crew days, flags, emails), newest first, plus Project Setup's state
   async function viewNotes(el) {
     el.innerHTML = `<div class="p-5 text-sm text-black/40">Loading the log…</div>`;
-    const [ch, fl, wd] = await Promise.all([
+    const [ch, fl, wd, ms] = await Promise.all([
       api(`/pm/project/${q}/changes`).catch((e) => ({ error: e?.message || String(e), changes: [] })),
       api(`/pm/project/${q}/flags`).catch(() => ({ flags: [] })),
       api(`/pm/project/${q}/workdays`).catch(() => null),
+      api(`/messages/project/${q}`).catch(() => null),
     ]);
     if (!el.isConnected) return;
     const log = [];
@@ -689,10 +690,12 @@ export function mountPmWorkspace(host, id, opts = {}) {
       if (f.resolved_at) log.push({ at: f.resolved_at, k: "flag", what: "Resolved", text: `${f.reason}${f.resolve_note ? `: ${f.resolve_note}` : ""}`, who: f.resolved_by });
     }
     for (const m of (L && L.messages) || []) log.push({ at: m.at, k: "email", what: "Email", text: `${m.subject || m.label}${m.to_addr ? ` (to ${m.to_addr})` : ""}${m.status !== "sent" ? " · marked not needed" : ""}`, who: m.by_email });
+    // messages with this job attached (utils/messages.js)
+    for (const m of (ms && ms.items) || []) log.push({ at: m.at, k: "msg", what: m.reply ? "Reply" : "Message", text: `${m.subject}: ${m.body}`, who: `${m.sender} to ${m.to}`, link: m.mine ? `#/messages?id=${m.thread}` : null });
     log.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
     const a = job && job.assignment;
     const su0 = L && L.setup;
-    const KIND = [["all", "Everything"], ["office", "From the office"], ["note", "Notes"], ["flag", "Flags"], ["email", "Emails"]];
+    const KIND = [["all", "Everything"], ["office", "From the office"], ["note", "Notes"], ["flag", "Flags"], ["email", "Emails"], ["msg", "Messages"]];
     let f = "all";
     const draw = () => {
       const xs = log.filter((x) => f === "all" || x.k === f);
@@ -704,11 +707,12 @@ export function mountPmWorkspace(host, id, opts = {}) {
         ${a && a.notes ? `<div class="pml-card mb-3"><div class="pml-card-h">The office's notes on the schedule</div><div class="text-xs text-black/70 whitespace-pre-wrap">${esc(a.notes)}</div></div>` : ""}
         <div class="pw-filters" role="group" aria-label="Show">${KIND.map(([k, l]) => `<button type="button" class="pw-fil" data-pw-fil="${k}" aria-pressed="${k === f}">${l} <small>${k === "all" ? log.length : log.filter((x) => x.k === k).length}</small></button>`).join("")}</div>
         ${ch.error ? `<div class="text-xs text-red-700 my-2">Couldn't load the office changes: ${esc(ch.error)}</div>` : ""}
+        ${ms ? "" : `<div class="text-xs text-red-700 my-2">Couldn't load the messages. Open this tab again to retry.</div>`}
         <div class="pw-log">${xs.length ? xs.slice(0, 150).map((x) => `<div class="pml-msg"><span class="text-[11px] text-black/45 tabular-nums w-16 shrink-0">${md(x.at)}</span>
-            <div class="min-w-0 flex-1"><div class="text-xs text-ink-900"><span class="pw-lk ${x.k}">${esc(x.what)}</span> ${esc(x.text || "")}</div>
-              ${x.who ? `<div class="text-[11px] text-black/45">${esc(x.who)}</div>` : ""}</div></div>`).join("")
+            <div class="min-w-0 flex-1"><div class="text-xs text-ink-900"><span class="pw-lk ${x.k}">${esc(x.what)}</span> <span${x.k === "msg" ? ` class="whitespace-pre-wrap"` : ""}>${esc(x.text || "")}</span></div>
+              ${x.who ? `<div class="text-[11px] text-black/45">${esc(x.who)}${x.link ? ` · <a class="underline" href="${x.link}">Open the conversation</a>` : ""}</div>` : ""}</div></div>`).join("")
           : `<div class="text-xs text-black/45 py-2">Nothing here yet.</div>`}</div>
-        <div class="text-[11px] text-black/45 mt-2">Office changes cover the last 60 days (dates, crews, PM, schedules and setup; not your own). Notes come from steps, crew days and flags; emails you record are filed to "7 Notes" in Documents.</div></div>`;
+        <div class="text-[11px] text-black/45 mt-2">Office changes cover the last 60 days (dates, crews, PM, schedules and setup; not your own). Notes come from steps, crew days and flags; messages are the ones sent with this job attached; emails you record are filed to "7 Notes" in Documents.</div></div>`;
       el.querySelectorAll("[data-pw-fil]").forEach((b) => b.addEventListener("click", () => { f = b.dataset.pwFil; draw(); }));
     };
     draw();

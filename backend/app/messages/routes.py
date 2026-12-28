@@ -8,11 +8,16 @@ next to the bell.
   POST /api/messages                   {to: [user ids], everyone, subject, body, project_qbo_id}
   GET  /api/messages/{id}              one conversation; opening it marks it read
   POST /api/messages/{id}/reply        {body}
+  GET  /api/messages/project/{qbo_id}  what's in the job's notes
 
 Rules
 -----
 * Only the people in a conversation can open it, administrators included. The audit
   log records that a message was sent and to whom, never what it says.
+* A project attached changes that (12/28, owner): the conversation is also kept in
+  the job's "Notes & office changes", where anyone who can open the job reads it.
+  The form and the reply box say so. A private answer to a message to everyone
+  stays between the two people.
 * A reply goes to everyone in the conversation. The exception is a message to
   everyone: a reply to that goes only to its sender, as a separate conversation.
 * Crew logins can't use it. Crews and customers have their own portals.
@@ -149,6 +154,27 @@ def _thread(conn, tid, user):
     return t
 
 
+@router.get("/project/{qbo_id}")
+def on_job(qbo_id: str, user=Depends(staff)):
+    from app.permissions import visible_project_qbo_ids
+    allowed = visible_project_qbo_ids(user)
+    if allowed is not None and qbo_id not in allowed:
+        raise HTTPException(404, "Project not found")
+    with engine.connect() as conn:
+        rows = conn.execute(text(f"""
+            SELECT m.id, m.thread_id, m.body, m.created_at, m.sender_id, t.subject, t.to_everyone, t.created_by, {NAME} AS sender,
+                   m.id = (SELECT MIN(x.id) FROM staff_messages x WHERE x.thread_id = t.id) AS first
+            FROM staff_message_threads t JOIN staff_messages m ON m.thread_id = t.id JOIN users u ON u.id = m.sender_id
+            WHERE t.project_qbo_id = :q AND t.on_job = 1 ORDER BY m.id DESC LIMIT 200"""), {"q": qbo_id}).mappings().all()
+        names = _names(conn, sorted({r["thread_id"] for r in rows}))
+    return {"items": [{
+        "id": r["id"], "thread": r["thread_id"], "subject": r["subject"], "body": r["body"], "at": _iso(r["created_at"]),
+        "sender": r["sender"], "reply": not r["first"],
+        "to": "Everyone" if r["to_everyone"] else ", ".join(nm for uid, nm in names.get(r["thread_id"], []) if uid != r["sender_id"]),
+        "mine": any(uid == user["id"] for uid, _ in names.get(r["thread_id"], [])),
+    } for r in rows]}
+
+
 @router.get("/{tid}")
 def open_thread(tid: int, user=Depends(staff)):
     with engine.begin() as conn:
@@ -165,6 +191,7 @@ def open_thread(tid: int, user=Depends(staff)):
         "id": tid, "subject": t["subject"], "everyone": bool(t["to_everyone"]),
         "project": {"qbo_id": t["project_qbo_id"], "name": t["project_name"]} if t["project_qbo_id"] else None,
         "people": [nm for uid, nm in names if uid != user["id"]],
+        "on_job": bool(t["on_job"]),
         # replying to a message to everyone reaches its sender only
         "reply_only_to": owner if t["to_everyone"] and t["created_by"] != user["id"] else None,
         "messages": [{"id": m["id"], "body": m["body"], "at": _iso(m["created_at"]), "sender": m["sender"],
@@ -174,9 +201,10 @@ def open_thread(tid: int, user=Depends(staff)):
 
 # ------------------------------------------------------------------ writing
 def _new_thread(conn, me, subject, people_ids, everyone=False, parent=None, project=(None, None)):
-    tid = conn.execute(text("""INSERT INTO staff_message_threads (subject, to_everyone, parent_id, project_qbo_id, project_name, created_by)
-                               VALUES (:s, :e, :p, :q, :n, :c)"""),
-                       {"s": subject, "e": 1 if everyone else 0, "p": parent, "q": project[0], "n": project[1], "c": me}).lastrowid
+    tid = conn.execute(text("""INSERT INTO staff_message_threads (subject, to_everyone, parent_id, project_qbo_id, project_name, on_job, created_by)
+                               VALUES (:s, :e, :p, :q, :n, :j, :c)"""),
+                       {"s": subject, "e": 1 if everyone else 0, "p": parent, "q": project[0], "n": project[1],
+                        "j": 1 if project[0] and parent is None else 0, "c": me}).lastrowid
     conn.execute(text("INSERT INTO staff_message_people (thread_id, user_id) VALUES (:t, :u)"),
                  [{"t": tid, "u": u} for u in sorted(set(people_ids) | {me})])
     return tid

@@ -393,7 +393,7 @@ export const TOURS = {
   "#/messages": {
     title: "Messages",
     steps: [
-      { title: "Messages", body: "Write to anyone who signs in to the app. Only the people in a conversation can open it." },
+      { title: "Messages", body: "Write to anyone who signs in to the app. Only the people in a conversation can open it. Attach a project and it's also kept in that job's Notes & office changes." },
       { el: "#msgNew", title: "New message", body: "Pick one person, several, or everyone. Attach a project and they can open it from the message." },
       { el: "#msgTabs", title: "Inbox and Sent", body: "Bold with a green dot means you haven't read it." },
       { el: "#msgView", title: "Replies", body: "A reply goes to everyone in the conversation. A reply to a message sent to everyone goes only to the person who sent it." },

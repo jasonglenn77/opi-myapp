@@ -1,6 +1,7 @@
 // Messages between staff (2026-12-27): the envelope in the top bar, its panel, and
 // the "New message" form. The full page is pages/messages.js; the API is
-// backend/app/messages. Only the people in a conversation can open it.
+// backend/app/messages. Only the people in a conversation can open it; with a
+// project attached it's also kept in the job's Notes & office changes.
 import { api, getMe, hasCapability } from "../api.js";
 import { escapeHtml as esc } from "./html.js";
 import { modal, closeModal, toast } from "./help.js";
@@ -163,7 +164,8 @@ export async function compose(onSent) {
   const drawProj = () => {
     const box = $("#msgProjBox");
     if (d.project) {
-      box.innerHTML = `<span class="msg-chip">${esc(d.project.name)}<button type="button" aria-label="Remove the project">×</button></span>`;
+      box.innerHTML = `<span class="msg-chip">${esc(d.project.name)}<button type="button" aria-label="Remove the project">×</button></span>
+        <div class="msg-onjob">This message and its replies are also kept in the job's Notes & office changes, where everyone who works on the job can read them. Remove the project to keep it private.</div>`;
       box.querySelector("button").addEventListener("click", () => { d.project = null; keep(); drawProj(); });
       return;
     }
