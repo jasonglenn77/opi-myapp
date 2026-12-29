@@ -65,6 +65,7 @@ from app.pm.flags import router as pm_flags_router
 from app.pm.lifecycle import router as pm_lifecycle_router
 from app.pm.dashboard import router as pm_dashboard_router
 from app.pm.portfolio import router as pm_portfolio_router
+from app.pm.map import router as pm_map_router
 from app.pm.workdays import router as pm_workdays_router
 from app.pm.startup import router as pm_startup_router
 from app.crewauth.routes import router as crewauth_router
@@ -85,6 +86,7 @@ from app.reports.routes import router as reports_router
 from app.setup.routes import router as setup_router
 from app.help.routes import router as help_router, notif_router
 from app.messages.routes import router as messages_router
+from app.messages.portal import router as portal_messages_router
 from app.closeout.routes import router as closeout_router
 from app.issues.routes import router as issues_router
 from app.running.routes import router as running_router
@@ -146,6 +148,7 @@ app.include_router(pm_flags_router)
 app.include_router(pm_lifecycle_router)
 app.include_router(pm_dashboard_router)
 app.include_router(pm_portfolio_router)
+app.include_router(pm_map_router)
 app.include_router(pm_workdays_router)
 app.include_router(pm_startup_router)
 app.include_router(crewauth_router)
@@ -167,6 +170,7 @@ app.include_router(setup_router)
 app.include_router(help_router)
 app.include_router(notif_router)
 app.include_router(messages_router)
+app.include_router(portal_messages_router)
 app.include_router(closeout_router)
 app.include_router(issues_router)
 app.include_router(running_router)

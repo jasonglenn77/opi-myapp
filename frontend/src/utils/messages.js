@@ -66,7 +66,7 @@ export const toLine = (t) => t.everyone ? "Everyone" : t.people.length > 3 ? `${
 export const rowHtml = (t, box, current = null) => `
   <button type="button" class="msg-row ${t.unread ? "msg-new" : ""}" data-t="${t.id}" ${t.id === current ? 'aria-current="true"' : ""}>
     <span class="msg-who">${esc(box === "sent" ? `To ${toLine(t)}` : t.sender)}</span><span class="msg-at">${when(t.at)}</span>
-    <span class="msg-subj">${t.unread ? '<span class="sr-only">Unread. </span>' : ""}${esc(t.subject)}${t.everyone && box !== "sent" ? ' <span class="hp-n-tag">Everyone</span>' : ""}${t.n > 1 ? ` <span class="msg-n">${t.n}</span>` : ""}</span>
+    <span class="msg-subj">${t.unread ? '<span class="sr-only">Unread. </span>' : ""}${esc(t.subject)}${t.everyone && box !== "sent" ? ' <span class="hp-n-tag">Everyone</span>' : ""}${t.portal ? ` <span class="hp-n-tag msg-tag">${t.portal === "crew" ? "Crew" : "Customer"}</span>` : ""}${t.n > 1 ? ` <span class="msg-n">${t.n}</span>` : ""}</span>
     <span class="msg-snip">${esc(t.snippet)}</span>
   </button>`;
 
@@ -96,6 +96,33 @@ function jobOnScreen() {
 const DRAFT = "opi_msg_draft";
 const readDraft = () => { try { return JSON.parse(sessionStorage.getItem(DRAFT)) || {}; } catch (_) { return {}; } };
 const saveDraft = (d) => { try { d ? sessionStorage.setItem(DRAFT, JSON.stringify(d)) : sessionStorage.removeItem(DRAFT); } catch (_) {} };
+
+// Write to the customer or a crew on one job (12/29). They read it in their portal.
+export async function composePortal(qboId, onSent) {
+  let r;
+  try { r = await api(`/messages/portal/${encodeURIComponent(qboId)}`); }
+  catch (e) { toast(errText(e, "Couldn't open that. Try again in a moment.")); return; }
+  const first = r.options.findIndex((o) => o.ready);
+  const m = modal(`
+    <div class="text-lg font-extrabold">Message the customer or a crew</div>
+    <div class="msg-with mb-3">${esc(r.project)}</div>
+    <fieldset class="msg-opts"><legend class="msg-lab">Who it's for</legend>${r.options.map((o, i) => `<label class="${o.ready ? "" : "off"}"><input type="radio" name="msgPo" value="${i}"${i === first ? " checked" : ""}${o.ready ? "" : " disabled"}><span><b>${esc(o.name)}</b> ${esc(o.role)}${o.why ? `<small>${esc(o.why)}</small>` : ""}</span></label>`).join("")}</fieldset>
+    <label class="msg-lab" for="msgPb">Message</label>
+    <textarea id="msgPb" class="input w-full" rows="5" maxlength="${MAX_BODY}"${first < 0 ? " disabled" : ""}></textarea>
+    <div class="msg-out">They read exactly this in their portal${r.email ? ", and get it by email" : ". They aren't emailed yet: the app's mailbox isn't set up"}. It's also kept in the job's notes.</div>
+    <div id="msgPe" class="text-sm text-rose-600 min-h-[1.25rem] mt-1" role="alert"></div>
+    <div class="flex justify-end gap-2 mt-1"><button type="button" class="pd-btn" data-x>Close</button><button type="button" class="btn-primary" id="msgPs"${first < 0 ? " disabled" : ""}>Send</button></div>`, { wide: true });
+  m.querySelector("#msgPs").addEventListener("click", async (e) => {
+    const o = r.options[+(m.querySelector("[name=msgPo]:checked")?.value ?? -1)], body = m.querySelector("#msgPb").value, err = m.querySelector("#msgPe");
+    if (!o) { err.textContent = "Choose who it's for."; return; }
+    if (!body.trim()) { err.textContent = "Write a message first."; m.querySelector("#msgPb").focus(); return; }
+    err.textContent = ""; e.target.disabled = true;
+    try {
+      const x = await api("/messages/portal", { method: "POST", body: JSON.stringify({ project_qbo_id: String(qboId), portal: o.portal, key: o.key, body }) });
+      closeModal(m); toast(`Sent to ${o.name}`); onSent?.(x.id);
+    } catch (x) { e.target.disabled = false; err.textContent = errText(x, "It didn't send. Try again."); }
+  });
+}
 
 export async function compose(onSent) {
   let everyoneCount, all;

@@ -17,6 +17,7 @@ import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C, day, money0, money2, kpis } from "../utils/ui.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
 import { openEstimatePane } from "../utils/estimate-pane.js";
+import { mountYearLines } from "../utils/year-lines.js";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const usd = (n) => money2(n);
@@ -38,8 +39,8 @@ export async function bookingsPage(routeFn) {
 
   async function load() {
     root.querySelector("#bkYears")?.setAttribute("disabled", "");
-    const [s, pd] = await Promise.all([api(`/bookings/summary?year=${st.year}`), st.pd ? Promise.resolve(st.pd) : api("/bookings/past-due")]);
-    st.s = s; st.pd = pd; st.nd = null;
+    const [s, pd, tr] = await Promise.all([api(`/bookings/summary?year=${st.year}`), st.pd ? Promise.resolve(st.pd) : api("/bookings/past-due"), st.tr || api("/bookings/trend").catch(() => null)]);
+    st.s = s; st.tr = tr; st.pd = pd; st.nd = null;
     render();
   }
 
@@ -99,6 +100,7 @@ export async function bookingsPage(routeFn) {
         { label: "Customers past due", value: money0(pd.total), bad: pd.total > 0, caption: pd.retainage ? `${pd.rows.length} invoices · incl. ${money0(pd.retainage)} retainage held` : `${pd.rows.length} invoices` },
       ])}
       ${isCur ? `<p class="text-sm text-white/75 mt-3">${esc(g.sentence)}</p>` : ""}
+      <div id="bkTrend"></div>
       <div class="grid md:grid-cols-2 gap-4 mt-4">${yearTable(s.year, s.current, "cur")}${yearTable(s.prev_year, s.previous, "prev")}</div>
       ${nd.n ? `<button type="button" class="card bkr-nd mt-3" id="bkNoDate">
           <span class="bkr-nd-n">${nd.n}</span>
@@ -110,6 +112,7 @@ export async function bookingsPage(routeFn) {
       ${howHtml()}
       ${pastDueHtml(pd)}`;
     bind();
+    if (st.tr) mountYearLines(root.querySelector("#bkTrend"), st.tr, st.lines ||= {}, (y, m, kind) => showDrill(`${y}-${m}-${kind}`));
     if (st.nd) drawNoDate();
     if (st.drill) showDrill(st.drill, false);
   }

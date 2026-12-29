@@ -20,7 +20,9 @@ Rules
   stays between the two people.
 * A reply goes to everyone in the conversation. The exception is a message to
   everyone: a reply to that goes only to its sender, as a separate conversation.
-* Crew logins can't use it. Crews and customers have their own portals.
+* Crews and customers write from their own portal, in a conversation with that one job
+  (12/29, messages/portal.py). Those have t.portal set; the sender_id of what they
+  wrote is 0. Any staff who can open the job can read and answer them.
 * The sandbox has its own messages: nothing crosses to or from the real app.
 """
 from typing import List, Optional
@@ -39,6 +41,10 @@ CREW_ROLES = ("crew_lead", "crew_foreman")
 MAX_BODY, MAX_SUBJECT = 5000, 200
 STAFF = "u.is_active = 1 AND u.role NOT IN ('crew_lead', 'crew_foreman')"
 NAME = "COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email)"
+
+
+def my_name(conn, uid):
+    return conn.execute(text(f"SELECT {NAME} FROM users u WHERE u.id = :u"), {"u": uid}).scalar() or "OnPoint Installers"
 
 
 def staff(user=Depends(get_current_user)):
@@ -73,11 +79,11 @@ def unread(user=Depends(staff)):
         latest = None
         if n:
             latest = conn.execute(text(f"""
-                SELECT m.id, m.thread_id, t.subject, {NAME} AS sender
+                SELECT m.id, m.thread_id, t.subject, COALESCE(m.portal_sender, {NAME}) AS sender
                 FROM staff_message_people p
                 JOIN staff_messages m ON m.thread_id = p.thread_id AND m.id > p.last_read_id AND m.sender_id <> p.user_id
                 JOIN staff_message_threads t ON t.id = m.thread_id
-                JOIN users u ON u.id = m.sender_id
+                LEFT JOIN users u ON u.id = m.sender_id
                 WHERE p.user_id = :u ORDER BY m.id DESC LIMIT 1"""), {"u": user["id"]}).mappings().first()
     return {"unread": int(n), "latest": dict(latest) if latest else None}
 
@@ -125,15 +131,15 @@ def box(box: str = "inbox", limit: int = 100, user=Depends(staff)):
     who = "=" if mine else "<>"
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
-            SELECT t.id, t.subject, t.to_everyone, t.project_name, t.created_by, x.last_id,
-                   m.body, m.created_at, m.sender_id, {NAME} AS sender, x.n, {UNREAD} AS unread
+            SELECT t.id, t.subject, t.to_everyone, t.project_name, t.created_by, t.portal, t.portal_name, x.last_id,
+                   m.body, m.created_at, m.sender_id, COALESCE(m.portal_sender, {NAME}) AS sender, x.n, {UNREAD} AS unread
             FROM staff_message_people p
             JOIN (SELECT s.thread_id, COUNT(*) AS n, MAX(CASE WHEN s.sender_id {who} :u THEN s.id END) AS last_id
                   FROM staff_messages s JOIN staff_message_people me ON me.thread_id = s.thread_id AND me.user_id = :u
                   GROUP BY s.thread_id) x ON x.thread_id = p.thread_id AND x.last_id IS NOT NULL
             JOIN staff_message_threads t ON t.id = p.thread_id
             JOIN staff_messages m ON m.id = x.last_id
-            JOIN users u ON u.id = m.sender_id
+            LEFT JOIN users u ON u.id = m.sender_id
             WHERE p.user_id = :u ORDER BY x.last_id DESC LIMIT :l"""),
                             {"u": user["id"], "l": max(1, min(limit, 300))}).mappings().all()
         names = _names(conn, [r["id"] for r in rows])
@@ -141,7 +147,8 @@ def box(box: str = "inbox", limit: int = 100, user=Depends(staff)):
         "id": r["id"], "subject": r["subject"], "everyone": bool(r["to_everyone"]), "project": r["project_name"],
         "snippet": " ".join(r["body"].split())[:140], "at": _iso(r["created_at"]), "n": int(r["n"]),
         "sender": "You" if r["sender_id"] == user["id"] else r["sender"], "unread": bool(r["unread"]),
-        "people": [nm for uid, nm in names.get(r["id"], []) if uid != user["id"]],
+        "people": ([r["portal_name"]] if r["portal"] else []) + [nm for uid, nm in names.get(r["id"], []) if uid != user["id"]],
+        "portal": r["portal"],
     } for r in rows]}
 
 
@@ -149,6 +156,13 @@ def _thread(conn, tid, user):
     t = conn.execute(text("""SELECT t.* FROM staff_message_threads t JOIN staff_message_people p
                              ON p.thread_id = t.id AND p.user_id = :u WHERE t.id = :t"""),
                      {"t": tid, "u": user["id"]}).mappings().first()
+    if not t:      # one with a crew or the customer: anyone who can open the job
+        t = conn.execute(text("SELECT * FROM staff_message_threads WHERE id = :t AND portal IS NOT NULL"), {"t": tid}).mappings().first()
+        if t:
+            from app.permissions import visible_project_qbo_ids
+            allowed = visible_project_qbo_ids(user)
+            if allowed is not None and str(t["project_qbo_id"]) not in allowed:
+                t = None
     if not t:
         raise HTTPException(404, "That conversation isn't yours, or it doesn't exist.")
     return t
@@ -162,16 +176,19 @@ def on_job(qbo_id: str, user=Depends(staff)):
         raise HTTPException(404, "Project not found")
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
-            SELECT m.id, m.thread_id, m.body, m.created_at, m.sender_id, t.subject, t.to_everyone, t.created_by, {NAME} AS sender,
+            SELECT m.id, m.thread_id, m.body, m.created_at, m.sender_id, t.subject, t.to_everyone, t.created_by,
+                   t.portal, t.portal_name, m.portal_sender, COALESCE(m.portal_sender, {NAME}) AS sender,
                    m.id = (SELECT MIN(x.id) FROM staff_messages x WHERE x.thread_id = t.id) AS first
-            FROM staff_message_threads t JOIN staff_messages m ON m.thread_id = t.id JOIN users u ON u.id = m.sender_id
+            FROM staff_message_threads t JOIN staff_messages m ON m.thread_id = t.id LEFT JOIN users u ON u.id = m.sender_id
             WHERE t.project_qbo_id = :q AND t.on_job = 1 ORDER BY m.id DESC LIMIT 200"""), {"q": qbo_id}).mappings().all()
         names = _names(conn, sorted({r["thread_id"] for r in rows}))
     return {"items": [{
         "id": r["id"], "thread": r["thread_id"], "subject": r["subject"], "body": r["body"], "at": _iso(r["created_at"]),
         "sender": r["sender"], "reply": not r["first"],
-        "to": "Everyone" if r["to_everyone"] else ", ".join(nm for uid, nm in names.get(r["thread_id"], []) if uid != r["sender_id"]),
-        "mine": any(uid == user["id"] for uid, _ in names.get(r["thread_id"], [])),
+        "to": ("Everyone" if r["to_everyone"] else r["portal_name"] if r["portal"] and not r["portal_sender"]
+               else ", ".join(nm for uid, nm in names.get(r["thread_id"], []) if uid != r["sender_id"])),
+        "portal": r["portal"], "from_portal": bool(r["portal_sender"]),
+        "mine": bool(r["portal"]) or any(uid == user["id"] for uid, _ in names.get(r["thread_id"], [])),
     } for r in rows]}
 
 
@@ -179,8 +196,8 @@ def on_job(qbo_id: str, user=Depends(staff)):
 def open_thread(tid: int, user=Depends(staff)):
     with engine.begin() as conn:
         t = _thread(conn, tid, user)
-        msgs = conn.execute(text(f"""SELECT m.id, m.body, m.created_at, m.sender_id, {NAME} AS sender
-                                     FROM staff_messages m JOIN users u ON u.id = m.sender_id
+        msgs = conn.execute(text(f"""SELECT m.id, m.body, m.created_at, m.sender_id, COALESCE(m.portal_sender, {NAME}) AS sender
+                                     FROM staff_messages m LEFT JOIN users u ON u.id = m.sender_id
                                      WHERE m.thread_id = :t ORDER BY m.id"""), {"t": tid}).mappings().all()
         if msgs:      # only what was sent back: a message landing meanwhile stays unread
             conn.execute(text("""UPDATE staff_message_people SET last_read_id = GREATEST(last_read_id, :m)
@@ -190,8 +207,9 @@ def open_thread(tid: int, user=Depends(staff)):
     return {
         "id": tid, "subject": t["subject"], "everyone": bool(t["to_everyone"]),
         "project": {"qbo_id": t["project_qbo_id"], "name": t["project_name"]} if t["project_qbo_id"] else None,
-        "people": [nm for uid, nm in names if uid != user["id"]],
+        "people": ([t["portal_name"]] if t["portal"] else []) + [nm for uid, nm in names if uid != user["id"]],
         "on_job": bool(t["on_job"]),
+        "portal": {"kind": t["portal"], "name": t["portal_name"]} if t["portal"] else None,
         # replying to a message to everyone reaches its sender only
         "reply_only_to": owner if t["to_everyone"] and t["created_by"] != user["id"] else None,
         "messages": [{"id": m["id"], "body": m["body"], "at": _iso(m["created_at"]), "sender": m["sender"],
@@ -269,6 +287,9 @@ def reply(tid: int, req: Reply, user=Depends(staff)):
     with engine.begin() as conn:
         t = _thread(conn, tid, user)
         target = tid
+        if t["portal"]:       # answering makes it mine too: the next message reaches me
+            conn.execute(text("""INSERT IGNORE INTO staff_message_people (thread_id, user_id, last_read_id)
+                                 SELECT :t, :u, COALESCE(MAX(id), 0) FROM staff_messages WHERE thread_id = :t"""), {"t": tid, "u": me})
         if t["to_everyone"] and t["created_by"] != me:
             target = conn.execute(text("SELECT id FROM staff_message_threads WHERE parent_id = :p AND created_by = :c LIMIT 1"),
                                   {"p": tid, "c": me}).scalar()
@@ -278,8 +299,14 @@ def reply(tid: int, req: Reply, user=Depends(staff)):
                                      (t["project_qbo_id"], t["project_name"]))
         others = conn.execute(text(f"""SELECT u.email FROM staff_message_people p JOIN users u ON u.id = p.user_id
                                        WHERE p.thread_id = :t AND u.id <> :me AND {STAFF}"""), {"t": target, "me": me}).scalars().all()
-        if not others:
+        if not others and not t["portal"]:
             raise HTTPException(400, "Nobody else in this conversation has an active login any more.")
         _post(conn, target, me, body)
-    record_audit(user, "message.reply", "message_thread", target, None, {"to": sorted(others)})
-    return {"id": target, "moved": target != tid}
+        name = my_name(conn, me)
+    emailed = False
+    if t["portal"]:
+        from app.messages.portal import copy_to_portal
+        emailed = copy_to_portal(t, name, body)
+    record_audit(user, "message.reply", "message_thread", target, None,
+                 {"to": sorted(others), **({"portal": f"{t['portal']}:{t['portal_name']}"} if t["portal"] else {})})
+    return {"id": target, "moved": target != tid, "emailed": emailed}

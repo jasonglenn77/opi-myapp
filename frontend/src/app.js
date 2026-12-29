@@ -44,6 +44,7 @@ import { issuesPage } from "./pages/issues.js";
 import { changeOrdersRegisterPage } from "./pages/change-orders-register.js";
 import { payDatesPage } from "./pages/pay-dates.js";
 import { invoicesHubPage } from "./pages/invoices-hub.js";
+import { projectMapPage } from "./pages/project-map.js";
 import { recapPage } from "./pages/recap.js";   // 12/16 2026 recap & 2027 plan (admin)
 import { cashPlanPage } from "./pages/cash-plan.js";
 import { clientPage } from "./pages/client.js";
@@ -69,7 +70,7 @@ const ROUTE_CAPS = {
   "#/setup": "page.assignment", "#/assignment": "page.assignment",
   "#/schedule": "page.schedule", "#/schedule2": "page.schedule",
   // Run projects
-  "#/running": "page.running", "#/projects": "page.dashboard", "#/pm": "page.pm_portal", "#/tracker": "page.tracker",
+  "#/running": "page.running", "#/projects": "page.dashboard", "#/pm": "page.pm_portal", "#/map": "page.pm_portal", "#/tracker": "page.tracker",
   "#/issues": "page.issues", "#/closeout": "page.closeout", "#/change-orders": "page.change_orders",
   // Bill & pay
   "#/crew-payments": "page.crew_pay", "#/crew-payments/checks": "page.crew_pay", "#/crew-ops": "page.crew_pay",
@@ -302,6 +303,7 @@ async function routePage() {
     if (pmMatch) return projectsDashboardPage(route, { projectId: decodeURIComponent(pmMatch[1]) });
     return projectsDashboardPage(route, null);
   }
+  if (hash.split("?")[0] === "#/map") return projectMapPage(route);   // the filters are in ?…
   if (hash.startsWith("#/crew") && !hash.startsWith("#/crew-ops") && !hash.startsWith("#/crew-payments")) {
     const cm = hash.match(/^#\/crew\/child\/([^/]+)(?:\/project\/(.+))?$/);
     if (cm) return crewPortalPage(route, { childId: decodeURIComponent(cm[1]), projectId: cm[2] ? decodeURIComponent(cm[2]) : null });

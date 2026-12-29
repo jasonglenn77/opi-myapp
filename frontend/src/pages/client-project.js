@@ -9,6 +9,7 @@ import {
   capi, esc, pd, days, fd, fdy, range, m$, m0, m2, pct, plural, ini, G, ORDER, tone, chip, invChip, SETS,
   DAY, openLightbox, isPreview, lazyImages, updateRow, stepOf,
 } from "./client-ui.js";
+import { chatHtml, mountChat } from "../utils/portal-chat.js";   // 12/29: messages with the PM
 
 const cache = {};          // id -> {at, d}
 const ui = { set: "all", more: 0 };
@@ -33,11 +34,11 @@ function meter(k, v, sm, p, col, c, id = "") {
 
 function pmHtml(p) {
   const pm = p.pms[0];
-  if (!pm) return `<div class="cpx-pm"><span class="av" style="background:#94a3b8">?</span><div><small>Your project manager</small><b>Being assigned</b><span class="cpx-sub">Questions in the meantime? Reply to any email from OnPoint Installers.</span></div></div>`;
+  if (!pm) return `<div class="cpx-pm"><span class="av" style="background:#94a3b8">?</span><div><small>Your project manager</small><b>Being assigned</b><span class="cpx-sub">Questions in the meantime? <button type="button" class="cpx-si-go" data-chat>Message the office</button></span></div></div>`;
   const tel = (pm.phone || "").replace(/[^\d+]/g, "");
   return `<div class="cpx-pm"><span class="av">${esc(ini(pm.name))}</span><div class="min-w-0"><small>Your project manager</small><b>${esc(pm.name)}</b>
       <span class="cpx-sub">${[pm.phone ? esc(pm.phone) : "", pm.email ? esc(pm.email) : ""].filter(Boolean).join(" · ")}</span>
-      <span class="cpx-pmb">${pm.email ? `<a class="btn-primary" href="mailto:${esc(pm.email)}?subject=${encodeURIComponent(p.name)}">Email ${esc(pm.name.split(" ")[0])}</a>` : ""}${tel ? `<a class="pd-btn" href="tel:${esc(tel)}">Call</a>` : ""}${tel ? `<a class="pd-btn" href="sms:${esc(tel)}">Text</a>` : ""}</span>
+      <span class="cpx-pmb"><button type="button" class="btn-primary" data-chat>Message ${esc(pm.name.split(" ")[0])}</button>${pm.email ? `<a class="pd-btn" href="mailto:${esc(pm.email)}?subject=${encodeURIComponent(p.name)}">Email</a>` : ""}${tel ? `<a class="pd-btn" href="tel:${esc(tel)}">Call</a>` : ""}${tel ? `<a class="pd-btn" href="sms:${esc(tel)}">Text</a>` : ""}</span>
       ${p.pms.length > 1 ? `<span class="cpx-sub">Also on this project: ${p.pms.slice(1).map((x) => esc(x.name)).join(", ")}</span>` : ""}</div></div>`;
 }
 
@@ -89,6 +90,7 @@ export function projectHtml(D, id) {
       <section class="card cpx-c" id="cpxWhere">${whereHtml(p, null, today)}</section>
       <div id="cpxUpd"></div>
       ${datesHtml(p, today)}
+      <section class="card cpx-c">${chatHtml("cpxChat", p.pms[0]?.name)}</section>
       <div id="cpxCo"></div>
       <section class="card cpx-c" id="cpxPhotos">${photosHtml(null, pc, nPh)}</section>
       <div class="cpx-2c">
@@ -289,6 +291,12 @@ export function wireProject(D, id, hash, { signal, reload, setUnread }) {
   if (!D.P[id]) return;
   let d = null;
   const p = D.P[id];
+  const chat = document.getElementById("cpxChat");
+  if (chat) {
+    mountChat(chat, { key: `c${id}`, pm: p.pms[0]?.name, phone: !!p.pms[0]?.phone, focus: q.get("msg") === "1", signal,
+      load: () => capi(`/messages/${encodeURIComponent(id)}`), send: (body) => capi(`/messages/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ body }) }) });
+    document.querySelectorAll("#cpx [data-chat]").forEach((b) => b.addEventListener("click", () => { chat.scrollIntoView({ block: "center", behavior: "smooth" }); chat.querySelector("textarea").focus({ preventScroll: true }); }, sig));
+  }
   const fill = () => {
     if (!document.getElementById("cpxPName")) return false;
     const set = (k, h) => { const e = document.getElementById(k); if (e) e.innerHTML = h; };

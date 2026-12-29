@@ -79,6 +79,7 @@ NOTIFICATION_KINDS = [
     ("schedule.overdue", "Invoices or crew pay overdue"),
     ("pm.assigned", "A job was assigned to me as PM"),
     ("pm.daily", "Crew Daily Update reminders: due 7 PM, missed at 9 PM, yesterday's misses at 7 AM (my jobs; every job if alerts for every project is on)"),
+    ("portal.message", "Messages from crews and customers on my jobs"),
     ("closeout.ready", "Jobs ready to close out"),
     ("jobcost.alert", "Job cost alerts: a cost category at 90% or over its estimate, crew pay scheduled over the estimate, a job's margin when it ends and when it's ready to sign off (my jobs; every job for execs)"),
     ("jobcost.exec", "Execs: every job's cost alerts, not only mine, plus the daily summary"),

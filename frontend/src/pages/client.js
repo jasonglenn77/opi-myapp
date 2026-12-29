@@ -282,6 +282,7 @@ export async function clientPage() {
     wireCommon(r);
     wireDash();
     lazyImages(r);
+    newMessages();
   }, flip);
   if (flip) window.scrollTo({ top: 0 });
 }
@@ -330,6 +331,7 @@ function dashHtml() {
       <p>${esc(D.customer)} · ${plural(act.length, "active project")} with OnPoint Installers</p></div>
       <button type="button" class="pd-btn" id="cpxRefresh" title="Load the latest">Refresh</button></div>
     ${waitingHtml()}
+    <div id="cpxMsgs"></div>
     ${newsHtml()}
     <div class="cpx-kpis" id="cpxKpis">${kpis()}</div>
     <div class="cpx-r2">
@@ -347,6 +349,17 @@ function waitingHtml() {
   if (!D.waiting.length) return "";
   return `<div class="cpx-wait">${D.waiting.map((w) => `<a href="#/client/project/${encodeURIComponent(w.project)}?co=1" class="cpx-waitrow">
     <span class="ic">!</span><span class="t"><b>Waiting on you: ${esc(w.title)}</b><small>${esc(D.P[w.project]?.name || "")} · ${m0(w.amount)} · review and approve or decline</small></span><span class="go">Review ›</span></a>`).join("")}</div>`;
+}
+
+// 12/29: answers from OnPoint that haven't been read yet, one line per project
+async function newMessages() {
+  const box = document.getElementById("cpxMsgs");
+  let m;
+  try { m = await capi("/messages"); } catch (_) { return; }
+  if (!box?.isConnected || !m.total) return;
+  box.className = "cpx-wait";
+  box.innerHTML = m.jobs.slice(0, 5).map((j) => `<a class="cpx-waitrow msg" href="#/client/project/${encodeURIComponent(j.id)}?msg=1"><span class="ic">${j.n}</span>
+    <span class="t"><b>${j.n === 1 ? "New message" : `${j.n} new messages`} from OnPoint Installers</b><small>${esc(j.name)}</small></span><span class="go">Read ›</span></a>`).join("");
 }
 
 function newsHtml() {

@@ -137,6 +137,19 @@ def summary(year: Optional[int] = None, user=Depends(_fin)):
     }
 
 
+@router.get("/trend")
+def trend(user=Depends(_fin)):
+    """Feedback #62 (12/29): bookings and revenue by month, one line per year, for
+    the last four years. The same sums as the tables, so they always agree."""
+    today = date.today()
+    years = [today.year - i for i in range(4)]
+    with engine.connect() as conn:
+        data, _ = _year_months(conn, years)
+    return {"this_year": today.year, "this_month": today.month, "today": today.isoformat(),
+            "years": [{"year": y, "bookings": [data[y][m]["bookings"] for m in range(1, 13)],
+                       "revenue": [data[y][m]["revenue"] for m in range(1, 13)]} for y in sorted(years)]}
+
+
 def _month_notes(conn, yms):
     if not yms:
         return []
