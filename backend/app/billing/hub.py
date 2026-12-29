@@ -79,7 +79,7 @@ def _ar():
 
 def _planned(today):
     from app.paydates import routes as PD
-    out = PD.pay_dates(start=today.isoformat(), end=(today + timedelta(days=PLAN_DAYS)).isoformat(), user=None)
+    out = PD.pay_dates(start=today.isoformat(), end=(today + timedelta(days=PLAN_DAYS)).isoformat(), only="invoice")
     return [i for i in out["items"] if i["type"] == "invoice" and i["what"] == "Send invoice"]
 
 

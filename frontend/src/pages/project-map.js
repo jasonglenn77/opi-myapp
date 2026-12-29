@@ -7,7 +7,8 @@
 //   the address   filters live in the URL (#/map?pm=…), so a view can be shared
 //
 // Data: GET /api/pm/map (backend/app/pm/map.py): the All projects list's stages and values.
-// Pins are placed inside the app from the ZIP code or city; no address goes to a map service.
+// Pins are placed on our own server at the street address (backend/app/pm/streets.py), or the ZIP
+// code or city when that isn't found (dashed pins); no address goes to a map service.
 // The street map comes from OpenStreetMap; under it are state outlines from the app itself, so
 // the map still works when street tiles don't load. Leaflet is in src/vendor/leaflet.
 // The styles are in project-map-css.js.
@@ -161,9 +162,10 @@ function prep(d) {
   for (const j of d.jobs) {
     j.hay = `${j.name} ${j.cust || ""} ${j.addr || ""}`.toLowerCase();
     if (j.lat == null) continue;
-    // Jobs in one ZIP share its middle point: fan them out around it (a mile or so apart,
-    // about how exact the point is anyway) so each one can be clicked. Same spot every time.
-    const k = `${j.lat},${j.lon}`, i = (at[k] = (at[k] ?? -1) + 1), r = 0.016 * Math.sqrt(i), a = i * 2.4;
+    // Jobs at one address or in one ZIP share a point: fan them out around it (about 45 yards
+    // apart at an address, a mile in a ZIP) so each one can be clicked. Same spot every time.
+    const near = j.by === "address" || j.by === "street";
+    const k = `${j.lat},${j.lon}`, i = (at[k] = (at[k] ?? -1) + 1), r = (near ? 0.0004 : 0.016) * Math.sqrt(i), a = i * 2.4;
     j.ll = [j.lat + r * Math.sin(a), j.lon + (r * Math.cos(a)) / Math.cos((j.lat * Math.PI) / 180)];
   }
   return d;
@@ -255,7 +257,7 @@ function drawTop() {
   const by = {};
   J.forEach((j) => { by[stageOf(j)] = (by[stageOf(j)] || 0) + 1; });
   $("#pmLeg").innerHTML = STAGES.filter(([k]) => by[k]).map(([k, l, c]) => `<div><i style="--c:${c}"></i>${esc(l)}<b>${by[k]}</b></div>`).join("")
-    + `<div class="s"><i class="soft"></i>City only, no ZIP code</div><p>A bigger pin is a bigger contract. Pins sit in the middle of the site's ZIP code, not on the building.</p>`;
+    + `<div class="s"><i class="soft"></i>Approximate spot<b>${J.filter((j) => j.ll && j.by !== "address").length}</b></div><p>A bigger pin is a bigger contract. Solid pins are at the street address, dashed ones are near it.</p>`;
 }
 
 function drawFilters() {
@@ -307,7 +309,6 @@ function hiddenNote() {
 }
 
 const size = (v) => Math.round(14 + 16 * Math.min(1, Math.sqrt((v || 0) / 1e6)));
-const LOOSE = { city: 1, name: 1 };
 function drawPins() {
   const L = window.L;
   P.pins = {};
@@ -315,7 +316,7 @@ function drawPins() {
   P.cluster.addLayers(P.jobs.filter((j) => j.ll).map((j) => {
     const n = size(j.val), s = SC[stageOf(j)];
     const m = L.marker(j.ll, { title: j.name, alt: `${j.name}, ${s.l}`, riseOnHover: true, zIndexOffset: 60 - n,
-      icon: L.divIcon({ className: "pjm-pin", iconSize: [n, n], html: `<i class="${LOOSE[j.by] ? "soft" : ""}" style="--c:${s.c}"></i>` }) });
+      icon: L.divIcon({ className: "pjm-pin", iconSize: [n, n], html: `<i class="${j.by === "address" ? "" : "soft"}" style="--c:${s.c}"></i>` }) });
     m.job = j;
     P.pins[j.id] = m;
     return m.bindPopup(() => card(j), { minWidth: 250, maxWidth: 300, className: "pjm-pop", autoPanPaddingTopLeft: [12, innerWidth < 1024 ? 104 : 64], autoPanPaddingBottomRight: [56, 12] });
@@ -324,16 +325,19 @@ function drawPins() {
 const gmap = (a) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}`;
 function card(j) {
   const s = SC[stageOf(j)], who = (a, n) => (a ? a.map(esc).join(", ") : `<span class="mut">${n}</span>`);
-  const pin = j.by === "zip" ? "The pin is the middle of the site's ZIP code, not the building."
-    : j.by === "city" ? "No usable ZIP code on the estimate: the pin is the middle of the city." : "No address on the estimates: the pin is the city in the job's name.";
+  const pin = { address: "The pin is at the street address, worked out along the block, so it can be a few buildings off.",
+    street: "<b>Approximate.</b> The pin is on this street, but the building number isn't in the street data.",
+    zip: "<b>Approximate.</b> The street isn't in the street data, so the pin is the middle of the ZIP code.",
+    city: "<b>Approximate.</b> No usable street or ZIP code on the estimate: the pin is the middle of the city.",
+    name: "<b>Approximate.</b> No address on the estimates: the pin is the city in the job's name." }[j.by] || "";
   return `<div class="pjm-card">
     <span class="pjm-stg" style="--c:${s.c}" title="${esc(j.why || "")}">${esc(s.l)}</span>
     <h3>${esc(j.name)}</h3>
     <p class="cu">${esc(j.cust || "")}</p>
+    ${j.addr ? `<p class="ad">${esc(j.addr)}${(j.more || []).map((a) => `<br><span class="mut">Also:</span> <a href="${gmap(a)}" target="_blank" rel="noopener noreferrer">${esc(a)}</a>`).join("")}</p>` : ""}
     <dl><dt>Contract</dt><dd><b>${full$(j.val)}</b></dd>
       <dt>Dates</dt><dd>${j.s ? `${fd(j.s)} to ${fd(j.e)}` : `<span class="mut">No dates yet</span>`}</dd>
-      <dt>PM</dt><dd>${who(j.pms, "No PM yet")}</dd><dt>Crew</dt><dd>${who(j.crews, "No crew yet")}</dd>
-      ${j.addr ? `<dt>Site</dt><dd>${esc(j.addr)}${(j.more || []).map((a) => `<br><span class="mut">Also:</span> <a href="${gmap(a)}" target="_blank" rel="noopener noreferrer">${esc(a)}</a>`).join("")}</dd>` : ""}</dl>
+      <dt>PM</dt><dd>${who(j.pms, "No PM yet")}</dd><dt>Crew</dt><dd>${who(j.crews, "No crew yet")}</dd></dl>
     ${j.warn ? `<p class="w">Check the address. ${esc(j.warn)}</p>` : ""}<p class="mut sm">${pin}</p>
     <div class="ac"><a class="p" href="#/pm/project/${encodeURIComponent(j.id)}">Open the job</a>${j.addr ? `<a href="${gmap(j.addr)}" target="_blank" rel="noopener noreferrer">Google Maps</a>` : ""}</div></div>`;
 }
@@ -383,7 +387,7 @@ function startMap() {
   let bad = 0, good = 0;
   P.tiles.on("tileload", () => { good++; if (good === 1) note(""); });
   P.tiles.on("tileerror", () => { bad++; if (bad >= 4 && !good) note("The street map didn't load, so this shows state outlines. The pins are still right."); });
-  P.cluster = L.markerClusterGroup({ maxClusterRadius: 46, disableClusteringAtZoom: 11, showCoverageOnHover: false, spiderfyOnMaxZoom: false, animate: !calm, iconCreateFunction: ring }).addTo(map);
+  P.cluster = L.markerClusterGroup({ maxClusterRadius: (z) => (z < 11 ? 46 : 26), disableClusteringAtZoom: 16, showCoverageOnHover: false, spiderfyOnMaxZoom: false, animate: !calm, iconCreateFunction: ring }).addTo(map);
   const Base = L.Control.extend({ options: { position: "bottomright" }, onAdd() {
     const d = L.DomUtil.create("div", "pjm-base");
     d.innerHTML = [["streets", "Streets"], ["plain", "Plain"]].map(([k, l]) => `<button type="button" data-base="${k}">${l}</button>`).join("");
@@ -423,9 +427,10 @@ function goTo(id) {
   if (!m) return;
   if (P.root.clientWidth < 1024) { P.panel = false; drawPanel(); }
   map.closePopup();
-  const z = Math.max(map.getZoom(), 11);
-  if (map.getZoom() === z && map.distance(map.getCenter(), m.getLatLng()) < 5) { m.openPopup(); return; }
-  map.once("moveend", () => setTimeout(() => P?.map === map && m.openPopup(), 80));
+  const z = Math.max(map.getZoom(), m.job.by === "address" || m.job.by === "street" ? 16 : 12.5);
+  const open = () => { if (P?.map !== map) return; if (m._icon) m.openPopup(); else P.cluster.zoomToShowLayer(m, () => m.openPopup()); };   // it may be inside a ring
+  if (map.getZoom() === z && map.distance(map.getCenter(), m.getLatLng()) < 5) { open(); return; }
+  map.once("moveend", () => setTimeout(open, 80));
   map.setView(m.getLatLng(), z);
 }
 function setFull(on) {

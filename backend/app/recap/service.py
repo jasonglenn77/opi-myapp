@@ -642,7 +642,7 @@ def build():
               "note": f"Credit memos dated 2026: {int(credit[0])} for {_m(credit[1])} (not subtracted above)."
                       + (f" Test customer left out: {excluded['invoices']} invoices." if excluded["invoices"] else ""),
               "source": "QuickBooks invoices and payments dated 2026; jobs from Project Setup dates; A/R from the Invoices page (same as Cash Flow); unbilled = accepted estimates minus invoiced, jobs with books open.",
-              "links": [_link("Invoices", "#/invoices"), _link("Projects", "#/projects")]})
+              "links": [_link("Invoices", "#/invoices"), _link("Projects", "#/pm")]})
 
     best_m = max(range(12), key=lambda i: rev_m[i])
     S.append({"key": "revenue", "title": "Revenue by month and by customer", "prelim": prelim,
@@ -731,7 +731,7 @@ def build():
               "note": (f"{pm_unassigned} job with no PM left out. " if pm_unassigned else "") + "On-time finish can't be measured yet: no PM has marked a job complete in the app (0 completion dates), so a job's finish is its last scheduled day. "
                       f"Daily-update compliance starts from zero: tracking began 12/1 and {forms_n} crew Daily Updates have come in through the app so far.",
               "source": "Jobs worked in 2026 (Project Setup dates), PM from the schedule; estimated margin = contract less estimated cost; cost vs estimate on jobs that ended 45+ days ago.",
-              "links": [_link("PM Portal", "#/pm"), _link("Projects", "#/projects")]})
+              "links": [_link("Projects Dashboard", "#/pm")]})
 
     S.append({"key": "estimators", "title": "Estimators", "prelim": prelim,
               "headline": "Quote volume is concentrated in two estimators; win rate and how close the labor estimate came to actual are the two numbers to track for each.",
@@ -770,7 +770,7 @@ def build():
         {"what": "Crews paid differently than scheduled", "amt": _r(ahead_amt),
          "detail": f"Today: {len(ahead_pairs)} crew/job pairs paid ahead of their schedule, visible per crew on the Crews page.", "when": "Live now", "href": "#/crew-payments"},
         {"what": "Drive files copied into the app", "amt": None, "n": int(drive_docs[0] or 0),
-         "detail": f"{int(drive_docs[0] or 0):,} files on {int(drive_docs[1] or 0):,} jobs and customers now open from the app.", "when": "Live now", "href": "#/projects"},
+         "detail": f"{int(drive_docs[0] or 0):,} files on {int(drive_docs[1] or 0):,} jobs and customers now open from the app.", "when": "Live now", "href": "#/pm"},
         {"what": "Jobs ended but not fully invoiced", "amt": _r(sum(j["left"] for j in ended_unbilled)),
          "detail": f"Today: {len(ended_unbilled)} jobs whose last day has passed with contract still to invoice.", "when": "Live now", "href": "#/invoices"},
     ]
@@ -783,7 +783,7 @@ def build():
     S.append({"key": "working", "title": "What's working well",
               "headline": "The office now runs jobs from one record: Setup per estimate, live cash flow, and crew pay tied to QuickBooks.",
               "items": [
-                  {"t": "One system of record", "d": "Pipeline, Setup, PM, crew pay, invoices, Closeout and Cash Flow read the same data, synced nightly with QuickBooks.", "href": "#/projects"},
+                  {"t": "One system of record", "d": "Pipeline, Setup, PM, crew pay, invoices, Closeout and Cash Flow read the same data, synced nightly with QuickBooks.", "href": "#/pm"},
                   {"t": "Project Setup per estimate", "d": f"Each accepted estimate gets its own PM, crew, dates, invoice and crew pay schedule; {len(hub_jobs)} jobs tracked on the Invoices page.", "href": "#/setup"},
                   {"t": "13-week cash flow", "d": "Open invoices, bills, payroll/overhead and every job's schedules on one forecast.", "href": "#/cashflow"},
                   {"t": "Crew pay tied to QuickBooks", "d": f"Every pay line matched to the bill that paid it; {_m(next4)} due in the next 4 pay Fridays.", "href": "#/crew-payments"},
@@ -814,7 +814,7 @@ def build():
     S.append({"key": "standards", "title": "2027 plan: process standards",
               "headline": "The app is the record. Sheets retire as each step moves in, and every month closes with an owner report.",
               "items": [
-                  {"t": "The app is the record", "d": "Retire the Google sheets (B151, Job Schedule, Payment Schedules, B250) as each step runs in the app; Drive stays for files only.", "href": "#/projects"},
+                  {"t": "The app is the record", "d": "Retire the Google sheets (B151, Job Schedule, Payment Schedules, B250) as each step runs in the app; Drive stays for files only.", "href": "#/pm"},
                   {"t": "Monthly close + owner report", "d": "Close the month in QuickBooks, review A/R, crew pay, Closeout and the 2027 scorecard.", "href": "#/financials"},
                   {"t": "PM workflow", "d": "Ready → pre-construction → day 1 → running → completion, with the PM marking complete.", "href": "#/pm"},
                   {"t": "Crew portal", "d": "Daily Updates, photos, forms and signatures from the crew lead, every work day.", "href": "#/pm"},

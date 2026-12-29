@@ -109,6 +109,9 @@ const st = { pm: null, kf: null, q: "", v: "run", sf: { t: "new", s: null, a: nu
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}"), { kf: null, sf: { t: "new", s: null, a: null } }); } catch (_) { /* fresh */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ pm: st.pm, q: st.q, v: st.v })); } catch (_) { /* private mode */ } };
 
+/** Open the dashboard on "All projects" (the old All Projects page links here). */
+export function showAllProjects() { st.v = "all"; save(); }
+
 function loadSetup(fresh = false) {
   if (!fresh && SD && Date.now() - sLoadedAt < 60000) return Promise.resolve(SD);
   if (sLoading) return sLoading;

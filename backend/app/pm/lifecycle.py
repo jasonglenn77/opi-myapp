@@ -757,27 +757,6 @@ def _job_bundle(conn, eid):
     return meta[eid], fx[eid]
 
 
-def pm_summary(conn, eid):
-    """One job's project-management status for office pages (All Projects card):
-    stage, steps done / counted, overdue, next PM step, PM-complete date."""
-    from app.billing.routes import _canonical_status
-    meta = _meta(conn, [eid])
-    if eid not in meta:
-        return None
-    today = today_local()
-    m = meta[eid]
-    fx = _facts(conn, [eid], meta)[eid]
-    st = steps_for(m, fx, today)
-    counted = [s for s in st if s["state"] not in ("optional", "not_recorded")]
-    nxt = next_step(st)
-    stage = stage_of(m, st, today, _canonical_status(conn, eid))
-    return {"stage": stage, "stage_label": {"precon": "Pre-con", "active": "Active", "finishing": "Finishing", "done": "Done"}.get(stage, stage),
-            "done": sum(1 for s in counted if s["state"] in ("done", "not_needed")), "total": len(counted),
-            "overdue": sum(1 for s in st if s["state"] == "overdue"),
-            "next": nxt["label"] if nxt else None,
-            "completed_on": str(fx["pm"].get("completed_on") or "") or None}
-
-
 def _setup_state(conn, eid):
     """Project Setup's steps for one job (the same rows Setup shows): what's still
     open and Setup's flags (e.g. the Job Schedule shows a different crew). None if
@@ -924,9 +903,9 @@ def _bullets(items, empty="   - "):
 
 
 def compose(conn, eid, kind):
-    """A ready-to-send email: Leo's templates (shared with Running Jobs) filled
+    """A ready-to-send email: Leo's templates (pm/emails.py) filled
     from the job, the kickoff checklists and the contacts."""
-    from app.running.routes import _crews, _comms, _folders, _people, _parts, _templates
+    from app.pm.emails import _crews, _comms, _folders, _people, _parts, _templates
     m, fx = _job_bundle(conn, eid)
     crews = _crews(conn, [eid]).get(eid, [])
     comms = _comms(conn, [eid]).get(eid, [])

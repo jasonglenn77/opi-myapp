@@ -1,14 +1,7 @@
-// Project Billing & Schedule in a right-side panel, so a page (the Cash Flow
-// forecast) can edit a project's invoices, crew payments and expenses without
-// leaving. It mounts the same panel as the project workspace's Billing tab
-// (pages/billing.js); every save there fires "opi:billing-changed", which the
-// caller uses to refresh itself.
-//
-//   import { openProjectDrawer } from "../utils/project-drawer.js";
-//   openProjectDrawer({ entityId, name, onChange: () => load(true), backLabel: "Cash Flow", backHash: "#/cashflow" });
-import { escapeHtml } from "./html.js";
-import { mountBillingPanel } from "../pages/billing.js";
-
+// The right-side panel's styles (.pd-backdrop, .pd-panel, .pd-head, .pd-btn ...),
+// used by utils/setup-overlay.js, utils/docs-overlay.js and Closeout. The Billing &
+// Schedule drawer itself went with the Running Jobs page (12/29): Project Setup's
+// overlay (utils/setup-overlay.js) is where a job's schedules are edited.
 const CSS = `
 .pd-backdrop{position:fixed;inset:0;z-index:60;background:rgba(15,23,33,.35);display:flex;justify-content:flex-end}
 .pd-panel{background:#f4f6f8;width:min(1180px,96vw);height:100%;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,.28)}
@@ -32,58 +25,3 @@ const CSS = `
   s.textContent = CSS;
   document.head.appendChild(s);
 })();
-
-export function openProjectDrawer({ entityId, name, onChange, backLabel, backHash } = {}) {
-  const wrap = document.createElement("div");
-  wrap.className = "pd-backdrop";
-  wrap.innerHTML = `<div class="pd-panel" role="dialog" aria-modal="true" aria-label="Billing and schedule">
-      <div class="pd-head">
-        <div class="pd-title"><div class="pd-name">${escapeHtml(name || "Project")}</div>
-          <div class="pd-sub" data-pd-sub>Billing &amp; Schedule. Changes save as you edit and update the forecast behind this panel.</div></div>
-        <a class="pd-btn" data-pd-full href="#/entity/project/${encodeURIComponent(entityId)}?tab=billing" title="Open the full project workspace">Open project workspace →</a>
-        <button type="button" class="pd-x" data-pd-close aria-label="Close">×</button>
-      </div>
-      <div class="pd-body" data-scroll-host><div data-pd-mount></div></div>
-    </div>`;
-  document.body.appendChild(wrap);
-  const sub = wrap.querySelector("[data-pd-sub]");
-  let changes = 0;
-
-  const onSaved = (e) => {
-    if (String(e.detail?.entityId) !== String(entityId)) return;
-    changes += 1;
-    sub.innerHTML = `Billing &amp; Schedule. <b>Saved${changes > 1 ? ` (${changes} changes)` : ""}</b>: the forecast behind this panel is updating.`;
-    if (onChange) onChange();
-  };
-  // The panel reloads itself once when it first renders; only later reloads are edits.
-  let armed = false;
-  setTimeout(() => { armed = true; }, 0);
-  const listener = (e) => { if (armed) onSaved(e); };
-
-  const close = () => {
-    window.removeEventListener("opi:billing-changed", listener);
-    document.removeEventListener("keydown", onKey);
-    wrap.remove();
-    if (changes && onChange) onChange();
-  };
-  // Escape closes the panel unless one of the panel's own pop-ups is open on top.
-  const onKey = (e) => {
-    if (e.key !== "Escape") return;
-    if (document.querySelector(".dv-backdrop") || [...document.body.children].some((el) => el !== wrap && el.style?.zIndex === "100")) return;
-    close();
-  };
-  window.addEventListener("opi:billing-changed", listener);
-  document.addEventListener("keydown", onKey);
-  wrap.addEventListener("click", (e) => {
-    if (e.target === wrap || e.target.closest("[data-pd-close]")) return close();
-    if (e.target.closest("[data-pd-full]")) {
-      try {
-        if (backHash) sessionStorage.setItem("opi_entity_back", JSON.stringify({ entity: `project/${entityId}`, label: backLabel || "Back", hash: backHash }));
-      } catch (_) {}
-      close();
-    }
-  });
-  wrap.querySelector("[data-pd-close]").focus();
-  mountBillingPanel(wrap.querySelector("[data-pd-mount]"), entityId);
-  return { close };
-}

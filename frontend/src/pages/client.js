@@ -19,6 +19,7 @@ import {
   SETS, MON, wireTips, swap, lazyImages, miniSteps, openUpdates, staffToken, sapi, startPreview,
 } from "./client-ui.js";
 import { projectHtml, wireProject, clearProjectCache } from "./client-project.js";
+import { homeIconStrip, homeIconLink, fromIcon } from "../utils/home-icon.js";
 
 let D = null, loadedAt = 0, loadedFor = null, loading = null;
 let lastMode = null;
@@ -57,7 +58,7 @@ function frame(inner, d) {
       ${d && !isPreview() ? `<button type="button" class="cpx-out" id="cpxOut">Sign out</button>` : ""}
     </div></header>
     <main class="cpx-main">${inner}</main>
-    <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</footer>
+    <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers${isPreview() ? "" : homeIconLink()}</footer>
   </div>`;
 }
 
@@ -152,6 +153,18 @@ function setUnread(n) {
 // 12/9 (owner): the website's Customer Login lands here. With no session, the
 // customer types their email and gets a sign-in link (POST /request-link; the
 // answer is the same whether or not the email is on file).
+// From an iPhone home screen icon, the emailed link opens in Safari, which doesn't
+// share its sign-in with the icon: paste the link here instead (12/29).
+const pasteHtml = () => (fromIcon() ? `<form id="cpxPaste" novalidate><label for="cpxPasteIn">Have a sign-in link? Copy it and paste it here</label>
+        <div class="cpx-si-row"><input id="cpxPasteIn" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the link"><button type="submit">Sign in</button></div></form>` : "");
+function wirePaste(el) {
+  el.querySelector("#cpxPaste")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = el.querySelector("#cpxPasteIn"), m = inp.value.match(/#\/client[^\s]*[?&]([ks]=[^&\s]+)/);
+    if (!m) { inp.setAttribute("aria-invalid", "true"); inp.value = ""; inp.placeholder = "That isn't a sign-in link"; inp.focus(); return; }
+    location.hash = `#/client?${m[1]}`;
+  });
+}
 function signIn(note = "") {
   const r = root();
   r.innerHTML = frame(`<div class="card cpx-c cpx-msg cpx-signin">
@@ -163,10 +176,12 @@ function signIn(note = "") {
         <div class="cpx-si-row"><input id="cpxSiEmail" type="email" autocomplete="email" inputmode="email" required placeholder="you@company.com">
           <button type="submit">Email me a sign-in link</button></div>
       </form>
+      ${pasteHtml()}
       <p class="cpx-si-help">Use the email OnPoint Installers has for you. Already have a link from us? Open it and you're in. Questions? Ask your project manager or email mason@onpointinstallers.com.</p>
     </div>`);
   const f = r.querySelector("#cpxSi"), inp = r.querySelector("#cpxSiEmail");
   inp.focus();
+  wirePaste(r);
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = inp.value.trim();
@@ -179,6 +194,7 @@ function signIn(note = "") {
       card.innerHTML = d.emailed
         ? `<h1>Check your email</h1><p>If ${esc(email)} has access to the portal, a sign-in link is on its way. It works for one hour. Nothing there in a few minutes? Check your spam folder, or ask your project manager.</p><p class="cpx-si-help"><a href="#/client" id="cpxSiAgain">Use a different email</a></p>`
         : `<h1>Request sent</h1><p>Thanks. The OnPoint Installers office has your request and will send your sign-in link to ${esc(email)}. If you need it sooner, ask your project manager or email mason@onpointinstallers.com.</p><p class="cpx-si-help"><a href="#/client" id="cpxSiAgain">Use a different email</a></p>`;
+      if (d.emailed) { card.insertAdjacentHTML("beforeend", pasteHtml()); wirePaste(card); }
       card.querySelector("#cpxSiAgain")?.addEventListener("click", (ev) => { ev.preventDefault(); signIn(); });
     } catch (err) {
       btn.disabled = false; btn.textContent = "Email me a sign-in link";
@@ -331,6 +347,7 @@ function dashHtml() {
       <p>${esc(D.customer)} · ${plural(act.length, "active project")} with OnPoint Installers</p></div>
       <button type="button" class="pd-btn" id="cpxRefresh" title="Load the latest">Refresh</button></div>
     ${waitingHtml()}
+    ${isPreview() ? "" : homeIconStrip()}
     <div id="cpxMsgs"></div>
     ${newsHtml()}
     <div class="cpx-kpis" id="cpxKpis">${kpis()}</div>

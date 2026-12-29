@@ -335,6 +335,10 @@ def practice_for(city: str, state: str, work: list, cold: bool, skip: Optional[s
             c = [r["extra"] for r in rows if r["cold"]]
             if len(c) >= 5:
                 out["adder"] += f" The {len(c)} freezer jobs ran from {_g(min(c))}% to {_g(max(c))}%, on top of the freezer's own factor."
+    small = [r["extra"] for r in rows if 0 < r["days"] <= 1]
+    if len(small) >= 5:
+        out["adder_small"] = (f"On {len(small)} past jobs of a day or less, OPI used 5% or less on "
+                              f"{sum(1 for x in small if x <= 5)}. Go higher for a live building, a tight site or unknowns.")
     return out
 
 

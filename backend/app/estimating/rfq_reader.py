@@ -93,7 +93,7 @@ SCHEMA = {
                 "type": "object", "additionalProperties": False,
                 "properties": {
                     "name": _s("Short name, e.g. 'Main distribution area' or 'Freezer'."),
-                    "environment": _enum(ENVIRONMENTS, "Freezer 20-32F, blast freezer -20 to 20F, ambient otherwise."),
+                    "environment": _enum(ENVIRONMENTS, "freezer = a cooler or freezer from 20 to 45F, blast_freezer = colder than 20F, ambient otherwise."),
                 },
                 "required": ["name", "environment"],
             },
@@ -181,7 +181,11 @@ def _system_prompt(catalog: list[dict]) -> str:
         "- Anchors: record the line even when the size isn't given (id 0). Never pick a size that isn't stated.\n"
         "- A line the RFQ calls an option, alternate or add-on has optional true, so it stays out of the base price. "
         "When two ways of doing the job are asked for, the first is the base and the second is the option.\n"
-        "- Beams removed and beams re-set at new heights are separate lines (action remove / reposition).\n\n"
+        "- Beams removed and beams re-set at new heights are separate lines (action remove / reposition).\n"
+        "- Material that comes down and goes back up somewhere else needs two lines each: one to remove, one to "
+        "install. Anchors go only on the install side.\n"
+        "- In a teardown, frames are counted but never priced, and wire decks and row spacers get their own lines.\n"
+        "- A cooler (33 to 45F) counts as 'freezer'; anything at or below 20F is 'blast_freezer'.\n\n"
         "OPI productivity catalog (id, category, item, unit):\n" + "\n".join(lines)
     )
 

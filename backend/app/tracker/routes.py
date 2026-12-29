@@ -305,7 +305,7 @@ def _row(eid, proj, sched, pms, est_dates, comp, today, life=None, dc=None, pkg=
         "entity_id": eid, "qc_id": proj.get("qc_id"), "name": name, "number": num, "customer": proj.get("customer"),
         "status": status, "status_why": (life or {}).get("why") or "", "past": past, "relevant": relevant,
         # Days = crew-days from the PM's work-day calendar (pm/workdays.py
-        # day_counts, 2026-11-30), the same count as the PM Portal and Running Jobs.
+        # day_counts, 2026-11-30), the same count as the Projects Dashboard.
         "pms": pms, "start": start, "end": end,
         "days": (dc or {}).get("planned") or None, "days_used": (dc or {}).get("used") or 0,
         "contract": contract, "invoiced": invoiced, "collected": collected, "open_ar": open_ar,

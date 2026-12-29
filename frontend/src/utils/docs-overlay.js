@@ -1,7 +1,7 @@
 // A job's Documents folders in a right-side panel over the current page (12/9):
 // the same folders view as the Projects Dashboard's Documents tab (browse, open a
 // file in the viewer, drop files on a folder to upload). Used by Project Setup and
-// Project Closeout, so neither sends people to the All Projects workspace.
+// Project Closeout, so neither sends people to the project record.
 import { escapeHtml as esc } from "./html.js";
 import "./project-drawer.js";          // the right-side panel styles (.pd-backdrop, .pd-panel, …)
 import { mountPmDocuments } from "../pages/pm.js";

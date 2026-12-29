@@ -228,7 +228,7 @@ export async function mountPmFinancialsTab(container, qboId, switchTab) {
   const collected = Number(inv.paid_qbo || 0);
   const invKpis = `
     <div class="pm-fin-kpis mb-2">
-      <div><div class="pm-fin-kpi-l">Contract (All Projects)</div><div class="pm-fin-kpi-v">${fmtMoney(contract)}</div></div>
+      <div><div class="pm-fin-kpi-l">Contract</div><div class="pm-fin-kpi-v">${fmtMoney(contract)}</div></div>
       <div><div class="pm-fin-kpi-l">Billing schedule</div><div class="pm-fin-kpi-v">${fmtMoney(schedTotal)}</div></div>
       <div><div class="pm-fin-kpi-l">Invoiced to date</div><div class="pm-fin-kpi-v">${fmtMoney(invoicedToDate)}</div></div>
       <div><div class="pm-fin-kpi-l">Collected</div><div class="pm-fin-kpi-v" style="color:#047857">${fmtMoney(collected)}</div></div>
@@ -1972,7 +1972,7 @@ function openPmReceiptModal(qboId, onSaved) {
   });
 }
 
-// "My work": the PM's own slice of Setup, Closeout, past-due dates and issues
+// "My work": the PM's own slice of Setup, Closeout and past-due dates
 // (GET /api/pm/my-work). Each job opens its PM project page.
 export async function mountMyWork(el, pmName) {
   if (!el) return;
@@ -1985,7 +1985,7 @@ export async function mountMyWork(el, pmName) {
     <div class="grid gap-3 sm:grid-cols-2">${d.sections.map((s) => `
       <div class="card p-4">
         <div class="flex items-baseline justify-between gap-2"><div class="font-bold text-ink-900">${escapeHtml(s.label)}</div>
-          <div class="text-xl font-extrabold tabular-nums ${s.count && (s.key === "dates" || s.key === "issues") ? "text-rose-700" : "text-ink-900"}">${s.count}</div></div>
+          <div class="text-xl font-extrabold tabular-nums ${s.count && s.key === "dates" ? "text-rose-700" : "text-ink-900"}">${s.count}</div></div>
         ${s.items.length ? `<div class="mt-2 grid gap-1">${s.items.map((i) => `<a href="${i.id ? `#/pm/project/${encodeURIComponent(i.id)}` : s.href}" class="block rounded-lg px-2 py-1 hover:bg-slate-50">
             <div class="text-sm font-semibold text-ink-900 truncate">${escapeHtml(i.name || "")}</div><div class="text-[11px] text-black/50 truncate">${escapeHtml(i.note || "")}</div></a>`).join("")}</div>`
           : `<div class="text-sm text-black/45 mt-1">Nothing here.</div>`}

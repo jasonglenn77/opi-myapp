@@ -26,20 +26,20 @@ export const TOURS = {
       { title: "Welcome to the OPI app", body: "One place for every job, from the RFQ to the last crew payment.\nEvery night it reads QuickBooks, the B151 (into the Pipeline) and the Job Schedule (into Assignments). Other Drive sheets, like crew payment schedules, PO PDFs and completion forms, are read so you can see them, but they never change the app's schedules or amounts. The menu (on the left, or More at the bottom of a phone) follows a job's life from top to bottom: sell it, set it up, run it, close it, and get paid." },
       { el: navGroup("#/pipeline"), title: "Sales: before a job is won", body: "• Pipeline: the B151. Every RFQ and quote from received to quoting, sent, won or lost.\n• Customers and Contacts: who we quote for, with their projects and history.\n• Customer Portal: a private link a customer opens to see their projects and approve change orders.\nGo here for: \"Where is quote 7766?\" or \"What have we quoted this customer?\"" },
       { el: navGroup("#/setup"), title: "Start projects: from won to ready", body: "• Project Setup: the checklist for every new job (QuickBooks project and estimate, first invoice, PM, crew, dates and schedules).\n• Assignments and Schedules: who is on which job, and when.\n• Crew Operations: crew pay coming up and jobs that still need a crew.\nGo here for: \"What's left to set up?\" or \"Who's free next week?\"" },
-      { el: navItem("#/running"), title: "Running Jobs: every job under way", body: "How each job is going: how far along it is against its days, costs against plan, checkpoints and sign-offs, invoices and crew pay, its problems, and the customer and crew updates the PM owes.\nGo here for: \"How is the Amazon job going?\" or \"Which jobs are over budget?\"" },
-      { el: navGroup("#/projects"), title: "Run projects: the rest", body: "• All Projects: every project. Click one to open its workspace.\n• PM Portal: the PMs' own page for their jobs, crew forms and receipts.\n• Ashley's Tracker: invoices to send, late and paid.\n• Issues: every problem the app finds, in one list.\n• Project Closeout: finished jobs until they're billed, paid, paid out and closed.\n• Change Orders: every change order from sent to invoiced." },
-      { el: navGroup("#/crew-payments"), title: "Bill & pay", body: "• Contractor Payments: each crew's pay schedule against what QuickBooks shows was paid.\n• Invoices: open A/R, overdue invoices, invoice schedules to review, planned invoices behind or coming up.\n• Invoice & Pay Dates: every invoice, crew payment and planned expense across all jobs, by date. Change a date here and the job's schedule changes too.\n• Project Money: money in and out per job, by week.\nGo here for: \"What do we owe crews?\" or \"Which invoices are late?\"" },
+      { el: navItem("#/pm"), title: "Projects Dashboard: every job", body: "Jobs on site, starting soon, in setup, and every project there's ever been. Open one for its timeline, costs against the estimate, invoices, crew pay, forms, issues and messages.\nGo here for: \"How is the Amazon job going?\" or \"Which jobs are over budget?\"" },
+      { el: navGroup("#/pm"), title: "Run projects: the rest", body: "• Project Map: every project as a pin, with the same filters.\n• Ashley's Tracker: invoices to send, late and paid.\n• Project Closeout: finished jobs until they're billed, paid, paid out and closed.\n• Change Orders: every change order from sent to invoiced." },
+      { el: navGroup("#/crew-payments"), title: "Bill & pay", body: "• Contractor Payments: each crew's pay schedule against what QuickBooks shows was paid.\n• Invoices: open A/R, overdue invoices, invoice schedules to review, planned invoices behind or coming up.\n• Invoice & Pay Dates: everything due in and out, by date: invoices, open QuickBooks bills, crew pay, planned expenses and overhead, with what's overdue first.\n• Job costs to tag: bills and charges with no job.\nGo here for: \"What do we owe, and what's late?\" or \"Which invoices are late?\"" },
       { el: navGroup("#/financials"), title: "Finance: the company view", body: "• Financials: the owners' page. Today (results and queues), Margins & job cost (by PM and month, cost against estimate), and the Projects ledger (every project's numbers).\n• Cash Flow and Cash Plan: the weeks ahead. Cash Plan adds won jobs not yet scheduled, the weighted pipeline and payroll, prints an owner report, and has a Monthly P&L tab.\n• Assumptions: the averages behind every date and amount." },
       { el: navGroup("#/review"), title: "Data: keeping the numbers honest", body: "• Data Review: every place OPI's sheets, QuickBooks and the app disagree, to fix or set aside.\n• QuickBooks: the connection and the nightly sync.\n• Lookup Values and Rate Tables: the numbers quoting uses." },
       { el: navGroup("#/users"), title: "People & access", body: "Users and their roles, PMs and work crews (with crew passcodes), and the feedback people send from the Help menu.", optional: true },
-      { title: "Where to go when you want to know…", body: "• A quote's status → Pipeline\n• What's left to set up on a new job → Project Setup\n• Who's free, PM or crew → Schedules, or the PM and crew cards in Project Setup\n• How a running job is doing → Running Jobs\n• Invoices to send or late → Ashley's Tracker or Invoice & Pay Dates\n• What needs attention anywhere → Issues\n• What we owe crews → Contractor Payments\n• Cash for the next 13 weeks → Cash Plan\n• How profitable jobs were → Margins by PM" },
+      { title: "Where to go when you want to know…", body: "• A quote's status → Pipeline\n• What's left to set up on a new job → Project Setup\n• Who's free, PM or crew → Schedules, or the PM and crew cards in Project Setup\n• How a job is doing → Projects Dashboard\n• Invoices to send or late → Ashley's Tracker or Invoice & Pay Dates\n• What we owe vendors, and what's overdue → Invoice & Pay Dates\n• What we owe crews → Contractor Payments\n• Cash for the next 13 weeks → Cash Plan\n• How profitable jobs were → Margins by PM" },
       { title: "Every job has a workspace", body: "Click a project's name almost anywhere to open its workspace. Its tabs hold that one job's overview, assignment, documents, kickoff, change orders, billing and schedules, and financials." },
       { el: "#msgBtn", title: "Messages", body: "The envelope is for writing to each other: one person, several, or everyone. A red number means something new for you.", optional: true },
       { el: "#notifBtn", title: "Alerts", body: "The bell lists changes to your jobs (dates, crew, invoice or crew pay schedules), customer answers to change orders, and replies to your feedback. Its settings choose what you're told about." },
       { el: "#helpBtn", title: "Help, any time", body: "• Tour this page: what the page is for and how to use it.\n• Tour the app: this tour.\n• Explain a control: click anything to see what it does.\n• What's new, and Send feedback (bug, idea or question). Every message is read." },
       { el: "#accountBtn", title: "Your account", body: "Change your password or sign out." },
       { el: "#mobileNav", title: "On a phone", body: "The bar at the bottom has the main pages. More opens the full menu.", optional: true },
-      { title: "How a job moves through the app", body: "Pipeline (won) → Project Setup → Running Jobs → Project Closeout → done.\nThe money follows along: Ashley's Tracker and Invoice & Pay Dates for invoices, Contractor Payments for crews, Cash Plan for the whole company. Issues collects anything that's off along the way.\nOpen any page and choose Help → Tour this page to learn it." },
+      { title: "How a job moves through the app", body: "Pipeline (won) → Project Setup → Projects Dashboard → Project Closeout → done.\nThe money follows along: Ashley's Tracker and Invoice & Pay Dates for invoices, Contractor Payments for crews, Cash Plan for the whole company.\nOpen any page and choose Help → Tour this page to learn it." },
     ],
   },
 
@@ -71,7 +71,7 @@ export const TOURS = {
       { el: "#cpaQ", title: "Make a link", body: "Pick the customer, who it's for and how long it works, then Create link. The link is shown once: copy it and send it (the app doesn't email yet)." },
       { el: "#cpaRoot", title: "Links already out", body: "Every link with when it was last used. Revoke stops a link working at once." },
       { el: "#cpaView", title: "View as customer", body: "See the portal exactly as that customer does, in a new tab: pick a customer, or use View as customer on a link. It's read-only (Approve/Decline is off), lasts 2 hours and doesn't touch the customer's link." },
-      { title: "When a customer answers", body: "Approvals and declines show in the bell for the PM and owners, and Issues lists an approved change order until its estimate is marked Accepted in QuickBooks." },
+      { title: "When a customer answers", body: "Approvals and declines show in the bell for the PM and owners, and Change Orders lists an approved one until its estimate is marked Accepted in QuickBooks." },
     ],
   },
 
@@ -96,7 +96,7 @@ export const TOURS = {
   "#/assignment": {
     title: "Assignments",
     steps: [
-      { title: "Assignments has moved", body: "This page is retired. Set up and update jobs on Project Setup (To do for new and changed jobs, All active for any live job), finish them on Project Closeout, and look up a project's history on All Projects (its Assignment tab)." },
+      { title: "Assignments has moved", body: "This page is retired. Set up and update jobs on Project Setup (To do for new and changed jobs, All active for any live job), finish them on Project Closeout, and look up a project's history from the Projects Dashboard (All projects, then Project record, Assignment tab)." },
     ],
   },
   "#/schedule": {
@@ -111,28 +111,6 @@ export const TOURS = {
     ],
   },
   // ───────────────────────────────────────────────────────────── Run projects
-  "#/running": {
-    title: "Running Jobs",
-    steps: [
-      { title: "Running Jobs: how every job is going", body: "Every job under way, and the ones about to start, in one place: how far along it is against its days, costs against plan, checkpoints and sign-offs (this page took over Progress Checks), invoices and crew pay, the job's problems, and the customer and crew updates the PM owes.\nThe numbers come from QuickBooks, the schedules and the app." },
-      { el: "#rjRoot .su-kpis", title: "What needs attention", body: "Jobs running now and starting soon, jobs with costs off plan, sign-offs due, jobs with problems, and customer or crew updates due. Click a tile to show only those jobs." },
-      { el: "#rjRoot .su-bar-row .tabs", title: "Views", body: "Running now, starting soon, past their end date, or all. Search and the PM filter sit beside them." },
-      { el: "#rjList", title: "The jobs", body: "Pick a job. Its line shows the PM, how far along it is, and chips for what's off." },
-      { el: "#rjDetail", title: "The job", body: "At the top: day X of Y, how much is billed, cost spent and labor paid against time, and the projected margin.\nBelow, step cards (click to open): costs against plan, the 25/50/75/100% checkpoints with sign-off, invoices and crew pay, the job's problems, and the customer and crew emails." },
-      { title: "Checkpoints and sign-offs", body: "At 25, 50, 75 and 100% of the job's days the app checks whether billing, crew pay and costs kept pace. Jobs of $500,000 or more (or any switched on) need an owner to sign off or hold each checkpoint, with a note." },
-      { title: "Customer and crew updates", body: "The PM's emails from OPI's templates (kickoff call, kickoff recaps, Day 1, daily updates, completion) come filled in with the job's details. \"Open in email\" starts it in your own email app (attach files there), then \"Mark sent\" records it. Daily updates start from your last one, so you only change what's new." },
-      { title: "Next", body: "• When the work is done → Project Closeout\n• Problems across all jobs → Issues\n• Each crew's pay in detail → Contractor Payments" },
-    ],
-  },
-  "#/projects": {
-    title: "All Projects",
-    steps: [
-      { title: "All Projects", body: "Every QuickBooks project, whatever its stage. The status is worked out from the job:\n• Setup: setup steps still open (or a change reopened one).\n• Ready: set up, start date ahead.\n• In progress: between its start and last day.\n• Closing: past its last day, Closeout not finished.\n• Closed: closed out.\n• On hold and Canceled are set by a person, with a reason." },
-      { el: "#phFilters", title: "Status and search", body: "Filter by status (the counts show how many) and search by name. A red Re-review chip means a change sent the job back to Project Setup." },
-      { el: "#phList", title: "Projects", body: "Flags show what's off (no crew, offer waiting, invoice overdue, missing kickoff). Click a project to open its workspace." },
-      { title: "The workspace", body: "A project's own page: overview, assignment, documents, kickoff, change orders, billing and schedules, and financials. Help → Tour this page there explains each tab." },
-    ],
-  },
   "#/entity/project": {
     title: "Project workspace",
     steps: [
@@ -162,7 +140,7 @@ export const TOURS = {
       { el: "#pmFilters", title: "Filters", body: "Search, or filter by stage, dates on site, PM, crew, customer, state and contract value. Filters add up: pick a PM and a crew to see the jobs they share." },
       { el: "[data-ptab=jobs]", title: "The same jobs as a list", body: "Click a job to find it on the map. Tick \"Only what's on screen\" to list what you've zoomed to. Jobs whose address needs a check are at the bottom." },
       { el: "#pmSum", title: "What's showing", body: "How many jobs match and what they're worth. Each filter you've set is a chip beside it: click one to remove it." },
-      { el: "#pmLeaf", title: "Pins and rings", body: "Click a pin for the job's card, then open the job or its address in Google Maps. A ring with a number is several jobs close together: click it to zoom in. Pins sit in the middle of the site's ZIP code, not on the building." },
+      { el: "#pmLeaf", title: "Pins and rings", body: "Click a pin for the job's card, then open the job or its address in Google Maps. A ring with a number is several jobs close together: click it to zoom in. Solid pins are at the job's street address. A dashed pin is approximate: the street, the ZIP code or the city." },
       { title: "Share a view", body: "The filters are part of the page's address, so you can copy the link from the browser and send it to someone who can see the Projects Dashboard." },
     ],
   },
@@ -184,25 +162,15 @@ export const TOURS = {
     steps: [
       { title: "Ashley's invoicing tracker", body: "Ashley's invoicing sheet, rebuilt from QuickBooks and the billing schedules: what to invoice next, what's past its send date, what's late to be paid, and retainage held. Accounting uses it every day." },
             { el: "#atBody", title: "Totals and the list", body: "The tiles count projects, what's left to bill, invoices due in 14 days, past their send date, and payments past due; click one to filter. Each row is a project with its next action. Click a project to open its billing." },
-      { title: "Next", body: "• Every invoice date across jobs, editable → Invoice & Pay Dates\n• Billing problems in one list → Issues (Invoices tab)" },
+      { title: "Next", body: "• Every invoice date across jobs, editable → Invoice & Pay Dates\n• Everything about invoices, overdue first → Invoices" },
     ],
   },
   "#/progress": {
     title: "Job costs to tag",
     steps: [
-      { title: "Job costs to tag", body: "Costs the app knows about before QuickBooks does, and charges QuickBooks has with no job. Anything here counts toward the job right away and clears by itself when QuickBooks has it, so nothing is counted twice.\nThe 25 / 50 / 75 / 100% progress checks are on Running Jobs." },
+      { title: "Job costs to tag", body: "Costs the app knows about before QuickBooks does, and charges QuickBooks has with no job. Anything here counts toward the job right away and clears by itself when QuickBooks has it, so nothing is counted twice." },
       { el: "#prAdd", title: "Add a cost", body: "A lift booked, a hotel block, a material order: pick the job, the type and the amount. Crews and PMs add receipts with a photo from their portals." },
       { title: "Charges with no job", body: "Bills and card charges from the last 90 days that look like job costs but have no job in QuickBooks. Pick the job and it counts right away. QuickBooks isn't changed; tag it there too." },
-    ],
-  },
-  "#/issues": {
-    title: "Issues",
-    steps: [
-      { title: "Issues: every problem in one list", body: "Everything the app finds wrong, from every page: invoices overdue to send, change orders not billed or not re-offered to the crew, crew paid over or under schedule, costs over the estimate, unpaid bills, sign-offs due, schedule gaps, and data that disagrees.\nEach item says what's wrong, on which job, and where to fix it." },
-      { el: "#isCats", title: "Areas", body: "One tab per area; the number is how many are open." },
-      { el: "#isFilters", title: "Narrow it", body: "Search, a PM, or how serious. The chips under the tabs split an area by kind." },
-      { el: "#isList", title: "Each issue", body: "Open takes you to the page where it's fixed. Decisions made there (fixed, ignored, noted) carry over, so the list shrinks as work gets done." },
-      { el: "#isRefresh", title: "Refresh", body: "The list rebuilds every few minutes; Refresh does it now." },
     ],
   },
   "#/closeout": {
@@ -254,12 +222,13 @@ export const TOURS = {
   "#/pay-dates": {
     title: "Invoice & Pay Dates",
     steps: [
-      { title: "Every money date, all jobs", body: "Every invoice to send, payment to collect, crew payment and planned expense across all projects, so nothing slips. The same rows as each project's Billing & Schedule tab." },
-      { el: "#ipdTiles", title: "What's late and what's coming", body: "Invoices to send in the next 14 days, invoices overdue to send, payments late, crew pay on the next pay run, crew pay past due, and lines with no date. Click a tile to show only those; click it again to clear." },
-      { el: "#ipdStrip", title: "Week by week", body: "Invoices (money in) against crew pay (money out) each week, with paydays marked. Click a week, or Overdue, late or no date, to show only it. The date range and Show past weeks are here too." },
-      { el: "#ipdTb", title: "Views and filters", body: "• By job: one row per job; click it to open its lines.\n• By week: every line by week, overdue first.\nSearch, a PM, a crew, or what to show (invoices, crew pay, planned expenses)." },
-      { el: "#ipdBody", title: "Read only: fix dates in Assignment & schedule", body: "Open a job to see every line. To change a date, press Assignment & schedule (or click the job name in By week): it opens the job's work dates, PM, crew and schedules, the same editors as Project Setup, with the whole schedule in view. Close it and this page updates." },
-      { title: "Next", body: "• Invoicing day to day → Ashley's Tracker\n• What it does to cash → Cash Plan" },
+      { title: "Everything due, in and out", body: "One place for every dollar that's due: invoices to send, payments to collect, open QuickBooks bills, crew pay, planned expenses, and (for people who see Cash Flow) overhead and payroll. All projects, plus bills with no project." },
+      { el: "#ipdDue", title: "What's overdue and what's coming", body: "A row for each kind of money, a column for when it's due: overdue, the next 14 days, after that, or no date. Click any amount to list what's behind it; click it again to clear. Overdue amounts are red." },
+      { el: "#ipdStrip", title: "Week by week", body: "Money in against money out each week, with crew paydays marked. Click a week, or Overdue or no date, to show only it. The date range is here too." },
+      { el: "#ipdTb", title: "Views and filters", body: "• By job: one row per job; click it to open its lines.\n• By week: every line by week, overdue first.\n• Bills: every open QuickBooks bill, overdue first, by due date, vendor or job.\nSearch, a PM, a crew, or what to show." },
+      { el: "#ipdBody", title: "Changing or paying something", body: "Dates change in the job's Assignment & schedule (press the button, or a job's name). Bills are paid in QuickBooks: the bill number opens it there. Once QuickBooks has the payment, the bill leaves this page after the next sync." },
+      { title: "Nothing is counted twice", body: "A crew payment whose bill is already in QuickBooks shows as that bill, not as crew pay. Planned expenses drop as the real charges arrive." },
+      { title: "Next", body: "• Invoices in detail → Invoices\n• Crew pay to approve → Crews, Pay runs\n• What it does to cash → Cash Flow" },
     ],
   },
   "#/money": {
@@ -278,7 +247,7 @@ export const TOURS = {
       { title: "Financials", body: "The owners' money page, in four tabs: Today, Margins & job cost, the Projects ledger, and Bookings & revenue." },
       { el: "#finTabs", title: "Tabs", body: "Today is the one glance. Margins & job cost shows how finished jobs did. The Projects ledger lists every project's numbers. Bookings & revenue compares this year's sales and collections with last year's." },
       { el: "#ovResults", title: "Results", body: "Finished jobs in the last 12 months: revenue, cost, profit and margin, against the margin the estimates planned. Jobs with nothing billed or no costs yet aren't counted." },
-      { el: "#ovToday", title: "Today", body: "Lowest cash ahead, new jobs to set up, invoices overdue to send, finished jobs not closed, and open problems. Each tile opens its page." },
+      { el: "#ovToday", title: "Today", body: "Lowest cash ahead, new jobs to set up, invoices overdue to send, finished jobs not closed, and vendor bills past due. Each tile opens its page." },
       { el: "#ovMoney", title: "Money coming in and going out", body: "Customers past due, the next crew payday, crew pay and expenses coming due, and Data Review items. Each tile opens its page." },
     ],
   },
@@ -364,7 +333,7 @@ export const TOURS = {
       { el: '#rvRoot [data-cat="schedule"]', title: "Job Schedule: phases and overage days", body: "Under Schedules, every phase on Ashley's Job Schedule is checked against the app's dates:\n• Phase dates / overage days differ: the start, quoted end (the green cell) or overage days (orange days worked past it, weekends included) don't match.\n• Phase on the sheet, not in the app: no app line covers those dates.\n• Overage unclear on the sheet: no green cell, two green cells, crews going orange on different days, or days off inside the overage.\nRecent phases are corrected by the nightly import; finished ones wait for you to review." },
       { el: '#rvRoot [data-cat="payments"]', title: "Crew payment schedules", body: "The crew Payment Schedule sheets in Drive are still read every night, for reference. Where one differs from the app's crew pay schedule it's listed here; the app's schedule is never changed by the sheet." },
       { title: "Decide", body: "Mark an item Fixed or Ignore, with a note. It comes back only if the data changes again. Refresh from Google pulls the sheets now." },
-      { title: "Next", body: "Problems across the business (not just data) → Issues." },
+      { title: "Next", body: "What's owed and overdue → Invoice & Pay Dates. A job's own problems → its Issues tab on the Projects Dashboard." },
     ],
   },
   "#/quickbooks": {

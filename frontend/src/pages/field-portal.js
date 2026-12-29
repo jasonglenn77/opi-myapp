@@ -9,6 +9,7 @@
 import { escapeHtml as esc } from "../utils/html.js";
 import { FORM_SHORT } from "../utils/form-render.js";
 import { chatHtml } from "../utils/portal-chat.js";
+import { homeIconStrip } from "../utils/home-icon.js";
 
 const DAY = 864e5;
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -104,6 +105,7 @@ export function dashHtml(D, st) {
         <p>${esc(fdw(today))} · ${esc(who)}: ${esc(D.label || "")}</p></div>
       <div class="crx-tools"><button type="button" class="crx-dk" id="crxRefresh">Refresh</button><button type="button" class="crx-dk" id="ffSwitch">Switch code</button></div>
     </div>${st.nav || ""}
+    ${homeIconStrip()}
     <div id="crxMsgs"></div>
     <div class="crx-kpis">${kpis(D, st)}</div>
     <div class="crx-r2${D.offers && D.offers.length ? "" : " one"}">

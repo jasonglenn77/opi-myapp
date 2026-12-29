@@ -60,7 +60,7 @@ const opStatusBadge = (s) => {
 // scoped to this exact entity so we send the user back where they came from,
 // preserving that page's remembered view.
 const BACK_LABELS = {
-  "#/projects": "All Projects", "#/tracker": "Ashley's Tracker", "#/customers": "Customers",
+  "#/tracker": "Ashley's Tracker", "#/customers": "Customers",
   "#/pipeline": "Pipeline", "#/schedule": "Schedules", "#/assignment": "Assignments",
   "#/financials": "Financials", "#/cashflow": "Cash Flow",
   "#/pm": "Projects Dashboard",
@@ -80,7 +80,7 @@ function resolveBackLink(entityType, entityId) {
       return { hash: b.hash, label: b.label };
     }
   } catch (_) {}
-  return entityType === "project" ? { hash: "#/projects", label: "All Projects" } : { hash: "#/pm", label: "Projects Dashboard" };   // Customers retired 12/9
+  return { hash: "#/pm", label: "Projects Dashboard" };   // Customers retired 12/9, All Projects 12/29
 }
 
 export async function entityDetailPage(routeFn, { entityType, entityId }) {
@@ -397,7 +397,7 @@ export async function entityDetailPage(routeFn, { entityType, entityId }) {
         return;
       }
       // 2026-12-02 (page review step 3): read-only here. Project Setup is where
-      // dates, PMs and crews are edited (same editor), so All Projects doesn't
+      // dates, PMs and crews are edited (same editor), so this page doesn't
       // become a second place to change them. `inert` keeps every control
       // visible but not clickable or focusable.
       body.innerHTML = `

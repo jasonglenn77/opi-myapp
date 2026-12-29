@@ -1,9 +1,9 @@
 """Today tiles (Financials > Today), served from a background-refreshed cache.
 
-  GET /api/today/{tile}   tile = cash | setup | dates | closeout | issues | pastdue
+  GET /api/today/{tile}   tile = cash | setup | dates | closeout | bills | pastdue
 
 Each tile used to load its page's FULL list in the browser (the Setup queue, Pay
-Dates, Closeout, Issues, the Cash Flow forecast, the past-dues list) just to show
+Dates, Closeout, the open bills, the Cash Flow forecast, the past-dues list) just to show
 one number: about 50 seconds of server work per visit on prod, holding up every
 other page (2026-12-08). Now the server keeps each tile's few numbers, at most
 5 minutes old, and rebuilds them in the background (app/swr.py). The numbers are
@@ -48,7 +48,7 @@ def _setup():
 
 def _dates():
     from app.paydates.routes import pay_dates
-    s = pay_dates(start=None, end=None, user=_SYS)["summary"]
+    s = pay_dates(only="invoice")["summary"]
     return {k: s[k] for k in ("overdue_send", "overdue_send_n", "late_paid", "late_paid_n")}
 
 
@@ -59,13 +59,13 @@ def _closeout():
             "unbilled": round(sum(float(j["money"]["unbilled"] or 0) for j in d["jobs"]), 2)}
 
 
-def _issues():
-    from app.issues.routes import issues
-    d = issues(fresh=False, user=_SYS)
-    areas = d.get("areas") or []
-    top = sorted((a for a in areas if a.get("key") != "data"), key=lambda a: -a.get("bad", 0))
-    return {"bad": sum(a.get("bad", 0) for a in areas),
-            "top": {"label": top[0]["label"], "bad": top[0]["bad"]} if top else None}
+def _bills():
+    # 12/29: the open QuickBooks bills Invoice & Pay Dates lists (the same as Cash Flow's)
+    from app.paydates.bills import open_bills
+    rows = open_bills()
+    late = [r for r in rows if r["state"] == "overdue"]
+    return {"open": round(sum(r["left"] for r in rows), 2), "open_n": len(rows),
+            "late": round(sum(r["left"] for r in late), 2), "late_n": len(late)}
 
 
 def _pastdue():
@@ -79,7 +79,7 @@ TILES = {
     "setup": ("page.assignment", _setup),
     "dates": ("page.pay_dates", _dates),
     "closeout": ("page.closeout", _closeout),
-    "issues": ("page.issues", _issues),
+    "bills": ("page.pay_dates", _bills),
     "pastdue": ("page.financials", _pastdue),
 }
 
