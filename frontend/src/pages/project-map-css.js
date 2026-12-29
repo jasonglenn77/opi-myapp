@@ -100,6 +100,8 @@ html.pmap-on{overflow:hidden}
 .pjm-card h3{font-size:16px;font-weight:800;margin:7px 0 0;line-height:1.25;color:#111827}
 .pjm-card p{margin:2px 0 0}
 .pjm-card .cu{color:#475569}
+.pjm-card .ad{margin-top:7px;font-weight:650;color:#111827;overflow-wrap:anywhere}
+.pjm-card .ad .mut,.pjm-card .ad a{font-weight:400}
 .pjm-stg{display:inline-block;background:var(--c);color:#fff;font-size:12px;font-weight:700;border-radius:6px;padding:2px 8px}
 .pjm-card dl{display:grid;grid-template-columns:62px minmax(0,1fr);gap:3px 8px;margin:10px 0 0}
 .pjm-card dt{color:#64748b}

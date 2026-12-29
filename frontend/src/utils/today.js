@@ -4,7 +4,7 @@
 import { api, hasCapability } from "../api.js";
 import { money0 } from "./ui.js";
 // Tiles open the page that owns them: Cash Flow, Project Setup, Invoice & Pay Dates,
-// Project Closeout, Issues. 12/8 perf: each tile reads /api/today/<tile>, a few
+// Project Closeout. 12/8 perf: each tile reads /api/today/<tile>, a few
 // numbers the server keeps (at most 5 minutes old) instead of the page's full list.
 
 const TILES = [
@@ -29,10 +29,10 @@ const TILES = [
       const d = await api("/today/closeout");
       return { value: d.n, caption: `${d.recent} ended since Oct 1 · ${money0(d.unbilled)} still to bill`, bad: d.unbilled > 0, at: d.as_of };
     } },
-  { key: "issues", cap: "page.issues", href: "#/issues", label: "Open problems", load: async () => {
-      const d = await api("/today/issues");
-      const top = d.top;
-      return { value: d.bad, caption: top ? `Most in ${top.label.toLowerCase()} (${top.bad})` : "", bad: d.bad > 0, at: d.as_of };
+  // 12/29: took the place of "Open problems" when the Issues page was retired
+  { key: "bills", cap: "page.pay_dates", href: "#/pay-dates?v=bills", label: "Vendor bills past due", load: async () => {
+      const d = await api("/today/bills");
+      return { value: money0(d.late), caption: `${d.late_n} bill${d.late_n === 1 ? "" : "s"} · ${money0(d.open)} open in all (${d.open_n})`, bad: d.late_n > 0, at: d.as_of };
     } },
 ];
 

@@ -4,8 +4,8 @@
 // then clear by themselves.
 //
 // 2026-12-02 (page review step 3): this was Progress Checks' second tab. The Jobs
-// tab (25 / 50 / 75 / 100% checkpoints and sign-offs) is on Running Jobs, the 100%
-// sign-off on Closeout, and the Excel export on Contractor Payments.
+// tab (25 / 50 / 75 / 100% checkpoints and sign-offs) was retired with Running Jobs
+// on 12/29 (never used); the 100% sign-off is on Closeout, and the Excel export on Contractor Payments.
 import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { fmtMoney } from "../utils/format.js";

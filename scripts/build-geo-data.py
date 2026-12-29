@@ -3,8 +3,11 @@
 Source: US Census Bureau 2024 Gazetteer files (public domain):
   https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/
   2024_Gaz_zcta_national.zip, 2024_Gaz_place_national.zip, 2024_Gaz_cousubs_national.zip
+and which counties each ZIP code is in:
+  https://www2.census.gov/geo/docs/maps-data/data/rel2020/zcta520/tab20_zcta520_county20_natl.txt
 Download and unzip them into a folder, then:  python scripts/build-geo-data.py <folder>
-Only needed when the Census adds ZIPs worth having; the app never downloads anything.
+Only needed when the Census adds ZIPs worth having. (site_points_seed.tsv.gz, the exact
+points, is not made here: see app/pm/streets.py.)
 """
 import csv, gzip, importlib.util, os, sys
 
@@ -34,6 +37,12 @@ def write(name, lines):
 
 pt = lambda r: f"{float(r['INTPTLAT']):.3f}\t{float(r['INTPTLONG']):.3f}"
 write("us_zips.tsv.gz", sorted(f"{r['GEOID']}\t{pt(r)}" for r in rows("2024_Gaz_zcta_national.txt")))
+cty = {}
+with open(os.path.join(src, "tab20_zcta520_county20_natl.txt"), encoding="utf-8-sig") as f:
+    for r in csv.DictReader(f, delimiter="|"):
+        if r["GEOID_ZCTA5_20"] and int(r["AREALAND_PART"]):
+            cty.setdefault(r["GEOID_ZCTA5_20"], []).append((int(r["AREALAND_PART"]), r["GEOID_COUNTY_20"]))
+write("us_zip_counties.tsv.gz", [f"{z}\t{' '.join(c for _, c in sorted(v, reverse=True))}" for z, v in sorted(cty.items())])
 places = {}
 for name, keep in (("2024_Gaz_place_national.txt", None), ("2024_Gaz_cousubs_national.txt", TOWN_STATES)):
     batch = {}

@@ -19,6 +19,7 @@ import {
   SETS, MON, wireTips, swap, lazyImages, miniSteps, openUpdates, staffToken, sapi, startPreview,
 } from "./client-ui.js";
 import { projectHtml, wireProject, clearProjectCache } from "./client-project.js";
+import { homeIconStrip, homeIconLink, fromIcon } from "../utils/home-icon.js";
 
 let D = null, loadedAt = 0, loadedFor = null, loading = null;
 let lastMode = null;
@@ -57,7 +58,7 @@ function frame(inner, d) {
       ${d && !isPreview() ? `<button type="button" class="cpx-out" id="cpxOut">Sign out</button>` : ""}
     </div></header>
     <main class="cpx-main">${inner}</main>
-    <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers</footer>
+    <footer class="cpx-foot">Questions? Contact your OnPoint Installers project manager. · © ${new Date().getFullYear()} OnPoint Installers${isPreview() ? "" : homeIconLink()}</footer>
   </div>`;
 }
 
@@ -152,15 +153,29 @@ function setUnread(n) {
 // 12/15 (owner): one login page for staff, customers and crews (#/login, which
 // asks for the email and sends a customer a sign-in link: authhub/routes.py).
 // The portal's own email box is retired; with no session it sends people there.
+// From an iPhone home screen icon, the emailed link opens in Safari, which doesn't
+// share its sign-in with the icon: paste the link here instead (12/29).
+const pasteHtml = () => (fromIcon() ? `<form id="cpxPaste" novalidate><label for="cpxPasteIn">Have a sign-in link? Copy it and paste it here</label>
+        <div class="cpx-si-row"><input id="cpxPasteIn" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the link"><button type="submit">Sign in</button></div></form>` : "");
+function wirePaste(el) {
+  el.querySelector("#cpxPaste")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = el.querySelector("#cpxPasteIn"), m = inp.value.match(/#\/client[^\s]*[?&]([ks]=[^&\s]+)/);
+    if (!m) { inp.setAttribute("aria-invalid", "true"); inp.value = ""; inp.placeholder = "That isn't a sign-in link"; inp.focus(); return; }
+    location.hash = `#/client?${m[1]}`;
+  });
+}
 function signIn(note = "") {
-  if (!note) { location.replace("#/login"); return; }
+  if (!note && !fromIcon()) { location.replace("#/login"); return; }
   const r = root();
   r.innerHTML = frame(`<div class="card cpx-c cpx-msg cpx-signin">
       <h1>Your projects with OnPoint Installers</h1>
-      <p class="cpx-si-note bad" role="alert">${esc(note)}</p>
-      <p><a href="#/login" class="cpx-si-go">Sign in again</a></p>
+      ${note ? `<p class="cpx-si-note bad" role="alert">${esc(note)}</p>` : ""}
+      <p><a href="#/login" class="cpx-si-go">${note ? "Sign in again" : "Sign in"}</a></p>
+      ${pasteHtml()}
       <p class="cpx-si-help">Use the email OnPoint Installers has for you. Questions? Ask your project manager or email mason@onpointinstallers.com.</p>
     </div>`);
+  wirePaste(r);
 }
 
 function message(title, text, tone2 = "") {
@@ -307,6 +322,7 @@ function dashHtml() {
       <p>${esc(D.customer)} · ${plural(act.length, "active project")} with OnPoint Installers</p></div>
       <button type="button" class="pd-btn" id="cpxRefresh" title="Load the latest">Refresh</button></div>
     ${waitingHtml()}
+    ${isPreview() ? "" : homeIconStrip()}
     <div id="cpxMsgs"></div>
     ${newsHtml()}
     <div class="cpx-kpis" id="cpxKpis">${kpis()}</div>

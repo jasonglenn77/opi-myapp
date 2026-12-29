@@ -279,7 +279,7 @@ def visibility(ctx):
                 {"type": "tiles", "col": 1, "tiles": tiles, "cols": 2},
             ], "grid": "split",
             "source": "The app's own tables (audit log, schedules, documents, forms, reviews) and the QuickBooks sync log. Change history starts when the audit log did.",
-            "links": [_link("Projects", "#/projects"), _link("QuickBooks sync", "#/quickbooks")]}
+            "links": [_link("Projects", "#/pm"), _link("QuickBooks sync", "#/quickbooks")]}
 
 
 def questions(ctx):
@@ -1006,7 +1006,7 @@ def outcomes(ctx, base):
                                        ("Jobs 10%+ over estimate", T(_pct(base["over_share"])), "#/closeout"),
                                        ("Job costs not tagged to a job", T(_m(ctx.get("untagged26", 0))), "#/quickbooks")]),
         ("Reporting & controls", [("Month-end close (days)", N("close checklist"), "#/quickbooks"),
-                                  ("Changes logged, who and when", T(f"{base['audit_n']:,}"), "#/projects")]),
+                                  ("Changes logged, who and when", T(f"{base['audit_n']:,}"), "#/pm")]),
         ("Budget & forecast", [("13-week cash forecast", T("Live, weekly"), "#/cashflow"), ("2027 budget vs actual", N("monthly"), "#/cashflow-plan")]),
         ("Growth & sales", [("Win rate (decided quotes)", T(_pct(base["win"])), "#/pipeline"), ("RFQ to award", T(f"{base['cycle_days']} days"), "#/pipeline"),
                             ("Orders booked", T(_m(base["orders_booked"])), "#/pipeline"), ("Top 5 customers' share", T(_pct(base["top5"])), "#/contacts")]),
@@ -1039,7 +1039,7 @@ def outcomes(ctx, base):
 PAGES = {"#/quickbooks": "QuickBooks", "#/cashflow": "Cash Flow", "#/financials?tab=margins": "Margins",
          "#/cashflow-plan": "Cash Plan", "#/closeout": "Closeout", "#/invoices": "Invoices", "#/crew-payments": "Crews",
          "#/settings": "Roles & permissions", "#/recap": "This recap", "#/pipeline": "Pipeline", "#/contacts": "Contacts",
-         "#/pm": "PM Portal", "#/setup": "Project Setup", "#/projects": "Projects", "#/customer-portal": "Customer portal"}
+         "#/pm": "Projects Dashboard", "#/setup": "Project Setup", "#/customer-portal": "Customer portal"}
 
 
 def _page(h):

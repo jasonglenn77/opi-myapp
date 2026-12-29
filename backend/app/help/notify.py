@@ -68,7 +68,7 @@ def notify(user_ids: Iterable[int], kind: str, title: str, body: Optional[str] =
         for uid, addr, by_email, nid in made:
             if not by_email or not addr:
                 continue
-            url = mailer.app_base_url() + "/" + (link or "#/projects")
+            url = mailer.app_base_url() + "/" + (link or "#/pm")
             html = mailer._shell(title, (body or "").replace("\n", "<br>"), "Open in the app", url)
             if mailer.send_email(addr, title, html, f"{title}\n\n{body or ''}\n\n{url}\n"):
                 with engine.begin() as conn:

@@ -30,6 +30,7 @@ import { createFormRenderer, FORM_SHORT } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs, fillMarkedThumbs } from "../utils/drawing-markup.js";
 import { dashHtml, jobHtml, railHtml, dayPanelHtml } from "./field-portal.js";
 import { mountChat } from "../utils/portal-chat.js";
+import { homeIconLink } from "../utils/home-icon.js";
 import { previewBarHtml, bossNav, payHtml, leadsHtml } from "./crew-boss.js";
 
 const TOKEN_KEY = "opi_crew_session";      // {token, crew, role, label}
@@ -272,11 +273,11 @@ function renderShell(inner, wide = false) {
   if (pv) inner = pv + inner;
   _state.root.innerHTML = wide
     ? `<div class="crx" id="crx"><div class="crx-brand">${brandHeader()}</div>${inner}
-         <div class="crx-foot">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal</div></div>`
+         <div class="crx-foot">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal${isPmView() ? "" : homeIconLink()}</div></div>`
     : `<div class="ff-wrap px-1">
       <div class="mb-4 flex justify-center">${brandHeader()}</div>
       ${inner}
-      <div class="mt-4 text-center text-xs text-white/50">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal</div>
+      <div class="mt-4 text-center text-xs text-white/50">© ${new Date().getFullYear()} OnPoint Installers · Crew Portal${isPmView() ? "" : homeIconLink()}</div>
     </div>`;
   if (!wide) C.view = "form";
   if (pv) {

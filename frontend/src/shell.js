@@ -1,6 +1,7 @@
 // Shell management: showing/hiding auth vs main UI, setting page title/subtitle/body, binding global handlers, etc.
 import { clearToken, getMe, api } from "./api.js";
 import { initHelp } from "./utils/help.js";
+import { isPhone, fromIcon } from "./utils/home-icon.js";
 
 /**
  * Show/hide nav (and any other tagged element) based on the current user's
@@ -136,6 +137,8 @@ function bindAccountMenu() {
     document.addEventListener("click", (e) => {
       if (!dropdown.contains(e.target) && e.target !== btn) close();
     });
+    const home = document.getElementById("homeIconBtn");      // phones only (utils/home-icon.js opens the steps)
+    if (home && isPhone() && !fromIcon()) { home.classList.remove("hidden"); home.addEventListener("click", close); }
     document.getElementById("changePwBtn")?.addEventListener("click", () => {
       close();
       openPasswordModal();

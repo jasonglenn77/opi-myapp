@@ -305,7 +305,7 @@ export function openFormsPanel(entityId, name) {
   const onKey = (e) => { if (e.key === "Escape" && document.body.lastElementChild === wrap) close(); };
   document.addEventListener("keydown", onKey);
   wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]")) close(); });
-  // 2026-12-07: the job's Documents open right here (no trip to the old All Projects workspace)
+  // 2026-12-07: the job's Documents open right here (no trip to the project record)
   let formsHtml = null;
   wrap.addEventListener("click", (e) => {
     const b = e.target.closest("[data-folderlink]"); if (!b) return;

@@ -393,7 +393,7 @@ function questionCtx() {
     lines: (W.q?.lines || []).filter(l => l.line_kind === "productivity"),
     worked: ex && W.sess.data.scope_applied ? (ex.scope_items || []).filter(i => i.quantity_basis === "calculated" && i.quantity > 0) : [],
     travelHint: pr.travel || "", priceKey: String(Math.round(r?.price || 0)),
-    adderHint: pr.adder || "The standard is 5%. Go higher for teardowns, live buildings, tight sites and unknowns.",
+    adderHint: (r && r.laborDays > 0 && r.laborDays <= 1 && pr.adder_small) || pr.adder || "The standard is 5%. Go higher for teardowns, live buildings, tight sites and unknowns.",
     priceHint: m && each ? `This quote is ${m$(each)} per labor day. Similar ${W.similar.median_basis === "won" ? "won " : ""}jobs ran about ${m$(m)}.` : "No similar jobs to compare with yet, so check the parts of the price below.",
     setF, patchEstimate, patchSet, ...ACTIONS,
   };
@@ -500,9 +500,19 @@ const ACTIONS = {
     setF("anchors_by_customer", v);
     const set = baseSet();
     if (v === "no" && set && !materialLine(set, /^anchors\b/i)) {
-      const qty = (W.q?.lines || []).filter(l => l.section_code === "anchors").reduce((s, l) => s + num(l.qty), 0);
-      await saveMaterial(set, null, { label: "Anchors", qty, unit_price: 0 });
+      const mine = (W.q?.lines || []).filter(l => l.section_code === "anchors"), qty = mine.reduce((s, l) => s + num(l.qty), 0);
+      const size = mine.map(l => itemOf(l)?.item_name || "").join(" "), sells = /3\/4/.test(size) ? 3.5 : /5\/8/.test(size) ? 2.85 : 1.75;
+      const margin = num(W.q?.row?.rack_install_profit_target) / 100;
+      await saveMaterial(set, null, { label: "Anchors", qty, unit_price: Math.round(sells * (1 - margin) * 100) / 100 });
     }
+  },
+  async setOldAnchors(v) {
+    setF("old_anchors", v);
+    const item = (W.q?.prodRates || []).find(p => /^epoxied anchors$/i.test(p.item_name || ""));
+    const mine = (d) => d.part === "epoxy";
+    if (v === "fill" && item && !W.draftRows.some(mine) && !(W.q.lines || []).some(l => l.productivity_rate_id === item.id))
+      setDrafts([...W.draftRows, { key: Math.random().toString(36).slice(2), setId: baseSet().id, category: item.category, itemId: item.id, qty: "", hint: "Holes to fill with epoxy", part: "epoxy" }]);
+    else if (v !== "fill" && W.draftRows.some(mine)) setDrafts(W.draftRows.filter(d => !mine(d)));
   },
   async setHaul(v) {
     setF("haul_answer", v.answer);
@@ -548,6 +558,7 @@ const ACTIONS = {
   async setDayRate(v) {
     setF("day_rate_days", num(v.days)); setF("day_rate_price", num(v.price));
     await patchSet(baseSet(), { rack_install_labor_day_override: num(v.days) || null });
+    if (num(W.q.row.one_way_travel_hrs) > 1 && W.q.row.breaking_out_mobilization !== "Yes") await patchEstimate({ breaking_out_mobilization: "Yes" });
     await syncDayRate();
   },
   async setAdder(v) { setF("time_adder_ok", true); await patchEstimate({ project_time_budget_adder: num(v) > 0 ? "Yes" : "No", project_time_budget_pct: num(v) }); },
@@ -582,15 +593,15 @@ function questionControl({ q, value }, c) {
   if (q.kind === "dayrate") return `<div class="etx-row"><input type="number" min="0" step="0.5" class="input etx-n" data-q1 value="${esc(c.f.day_rate_days || "")}" placeholder="days" aria-label="Days"> <span class="etx-mut">days at $</span> <input type="number" min="0" step="50" class="input etx-n" data-q2 value="${esc(c.f.day_rate_price || (num(c.row?.one_way_travel_hrs) > 1 ? 3500 : 3000))}" placeholder="per day" aria-label="Price per day"> <button type="button" class="pd-btn" data-qset>Set</button></div>`;
   if (q.kind === "anchors") {
     const d = c.drafts.find(x => x.part === "anchor" && x.action !== "remove"), l = c.lines.find(x => x.section_code === "anchors");
-    return `<div class="etx-row"><select class="input etx-sel" data-q1 aria-label="Anchor size">${itemOptions("Anchors", l?.productivity_rate_id)}</select>
-      <input type="number" min="0" step="1" class="input etx-n" data-q2 value="${esc(num(l?.qty) || d?.qty || "")}" placeholder="how many" aria-label="How many anchors">
+    return `<div class="etx-row"><select class="input etx-sel" data-q1 aria-label="Anchor size">${itemOptions("Anchors", l?.productivity_rate_id || (catalogFor("Anchors").find(p => /1\/2", L: 5-1\/2/.test(p.item_name || "")) || {}).id)}</select>
+      <input type="number" min="0" step="1" class="input etx-n" data-q2 value="${esc(num(l?.qty) || d?.qty || num(c.f.frame_count) * 2 || "")}" placeholder="how many" aria-label="How many anchors">
       <button type="button" class="pd-btn" data-qset>Add them</button><button type="button" class="pd-btn" data-qnone>Not in our scope</button></div>`;
   }
   if (q.kind === "haul") {
     const l = linesOf(c.base).find(x => /dumpster/i.test(x.label || ""));
     return `<div class="etx-row"><button type="button" class="pd-btn" data-qnone>Stacked on site</button><span class="etx-mut">or OPI hauls it off:</span>
-      <input type="number" min="0" step="1" class="input etx-n" data-q1 value="${esc(num(l?.qty) || "")}" placeholder="loads" aria-label="Dumpsters or truckloads"> <span class="etx-mut">loads at $</span>
-      <input type="number" min="0" step="50" class="input etx-n" data-q2 value="${esc(num(l?.unit_price) || "")}" placeholder="each" aria-label="Price for each load"> <button type="button" class="pd-btn" data-qset>Set</button></div>`;
+      <input type="number" min="0" step="1" class="input etx-n" data-q1 value="${esc(num(l?.qty) || "")}" placeholder="loads" aria-label="Dumpsters or truckloads"> <span class="etx-mut">loads at a cost of $</span>
+      <input type="number" min="0" step="50" class="input etx-n" data-q2 value="${esc(num(l?.unit_price) || 630)}" placeholder="each" aria-label="Price for each load"> <button type="button" class="pd-btn" data-qset>Set</button></div>`;
   }
   return "";
 }

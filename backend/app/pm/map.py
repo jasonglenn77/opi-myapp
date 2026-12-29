@@ -3,13 +3,18 @@
 GET /api/pm/map returns one row per project: the All projects list's stage, PMs,
 crews, dates and contract value (portfolio.py, so the numbers agree with the
 Projects dashboard) plus the site: the address on the PO line of its estimates
-(the same one the job page shows, brief.py) and a point worked out in geo.py from
-its ZIP code or city. No address is ever sent to a mapping service.
+(the same one the job page shows, brief.py) and a point worked out from it on our own
+server: the house number on its street (streets.py), else the ZIP code or city (geo.py).
+No address is ever sent to a mapping service.
 
-"by" says how exact the point is: zip (middle of the ZIP area), city (middle of the
-city) or name (no address: the city in the project's name). Jobs with none of them
-have no lat/lon. One cached payload serves everyone; ?fresh=1 rebuilds it.
+"by" says how exact the point is: address (the house number, estimated along its
+block), street (the right street, not the number), zip (middle of the ZIP area), city
+(middle of the city) or name (no address: the city in the project's name). Jobs with
+none of them have no lat/lon. An address seen for the first time shows by its ZIP code
+until the lookup finishes in the background, usually within a minute or two.
+One cached payload serves everyone; ?fresh=1 rebuilds it.
 """
+import logging
 import re
 import threading
 import time
@@ -22,10 +27,11 @@ from sqlalchemy import text
 from app.auth import require_capability
 from app.db import engine
 from app.permissions import PAGE_PM_PORTAL
-from app.pm import geo, portfolio
+from app.pm import geo, portfolio, streets
 from app.pm.brief import parse_po
 from app.pm.dashboard import _cached
 
+log = logging.getLogger("pm.map")
 router = APIRouter(prefix="/api/pm", tags=["pm-map"])
 
 _cache = {"at": 0.0, "data": None}
@@ -54,11 +60,19 @@ def _sites(c):
     return {e: acc.get(e) or other.get(e) or [] for e in {*acc, *other}}
 
 
-def place(name, addresses):
+def _at(address, named, exact):
+    """geo.locate's point, moved to the street address when that was found nearby."""
+    p, x = geo.locate(address, near=named), exact.get(address)
+    if p and x:
+        p = {**p, "lat": x["lat"], "lon": x["lon"], "by": x["level"]}
+    return p
+
+
+def place(name, addresses, exact=None):
     """Where the job goes on the map, and anything about it worth checking."""
     out = {"addr": addresses[0] if addresses else None}
     named = geo.from_name(name)
-    spots = [(a, p) for a in addresses for p in [geo.locate(a, near=named)] if p]
+    spots = [(a, p) for a in addresses for p in [_at(a, named, exact or {})] if p]
     if spots:
         if named:       # two addresses: the one by the city in the job's name comes first
             spots.sort(key=lambda s: geo.miles((s[1]["lat"], s[1]["lon"]), (named["lat"], named["lon"])) > FAR)
@@ -72,11 +86,31 @@ def place(name, addresses):
             out["more"] = [a2 for a2, _ in more]
         if named:
             d = min(geo.miles((q["lat"], q["lon"]), (named["lat"], named["lon"])) for q in [p, *(m[1] for m in more)])
-            if d > FAR:
+            same = {geo.split_address(q)[:2] for q, _ in spots} & {(named["city"], named["state"])}     # two towns share the name
+            if d > FAR and not same:
                 out["warn"] = f"The address on the estimate is about {round(d, -1):.0f} miles from {named['city']}, {named['state']}, the city in the job's name."
     elif named:
         out.update(lat=named["lat"], lon=named["lon"], by="name", st=named["state"])
     return out
+
+
+def _exact(sites):
+    """Street-level points for every site address; starts the lookup for new ones."""
+    every = sorted({a for s in sites.values() for a in s})
+    try:
+        with engine.connect() as c:
+            exact, missing = streets.points(c, every)
+        if missing:
+            with engine.begin() as c:
+                missing = streets.from_seed(c, missing)
+            with engine.connect() as c:
+                exact, _ = streets.points(c, every)
+        if missing:
+            streets.fill_missing(then=lambda: _cache.update(at=0.0))
+        return exact
+    except Exception as e:  # noqa: BLE001 - the map still works from the ZIP codes
+        log.warning("site points: %s", type(e).__name__)
+        return {}
 
 
 def build():
@@ -93,13 +127,13 @@ def build():
             r = [str(s), str(x + timedelta(days=int(ov or 0)))]
             if r not in rng[str(e)]:
                 rng[str(e)].append(r)
-    out = []
+    exact, out = _exact(sites), []
     for j in all_["jobs"]:
         if re.match(r"\s*1000 -", j["name"]):      # unassigned costs, not a job (as on the dashboard)
             continue
         r = {"id": j["id"], "name": j["name"], "cust": j["cust"], "status": j["status"], "label": j["label"], "why": j["why"],
              "s": j["s"], "e": j["e"], "r": rng.get(j["id"]), "pms": j["pms"], "crews": j["crews"], "val": j["val"],
-             **place(j["name"], sites.get(j["id"], []))}
+             **place(j["name"], sites.get(j["id"], []), exact)}
         out.append({k: v for k, v in r.items() if v not in (None, "", [])})
     return {"today": all_["today"], "jobs": out, "built_at": time.time()}
 

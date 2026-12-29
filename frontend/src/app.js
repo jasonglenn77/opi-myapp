@@ -1,9 +1,9 @@
 import { getToken, setToken, clearToken, fetchMe, getMe, hasCapability } from "./api.js";
 import { setShell, applyNavPermissions } from "./shell.js";
 import { loginPage } from "./pages/login.js";
+import { initHomeIcon, setManifest } from "./utils/home-icon.js";
 import { setPasswordPage } from "./pages/set-password.js";
 import { dashboardPage } from "./pages/dashboard.js";
-import { projectsHubPage } from "./pages/projects-hub.js";
 import { projectsPage } from "./pages/projects.js";
 import { finLedgerPage } from "./pages/fin-ledger.js";
 import { schedulePage } from "./pages/schedule.js";
@@ -26,10 +26,9 @@ import { assumptionsPage } from "./pages/assumptions.js";
 import { crewPaymentsPage } from "./pages/crew-payments.js";
 import { crewPayPage } from "./pages/crew-pay.js";
 import { progressPage } from "./pages/progress.js";
-import { runningPage } from "./pages/running.js";
 import { moneyPage } from "./pages/money.js";
 import { overviewPage } from "./pages/overview.js";
-import { projectsDashboardPage } from "./pages/projects-dashboard.js";
+import { projectsDashboardPage, showAllProjects } from "./pages/projects-dashboard.js";
 // Customers page retired 12/9 (owner): #/customers redirects to Contacts (pages/customers.js kept, unused)
 import { contactsPage } from "./pages/contacts.js";
 import { marketingPage } from "./pages/marketing.js";
@@ -40,7 +39,6 @@ import { entityDetailPage } from "./pages/entity-detail.js";
 import { setupPage } from "./pages/setup.js";
 import { helpMinePage, helpAdminPage } from "./pages/help.js";
 import { closeoutPage } from "./pages/closeout.js";
-import { issuesPage } from "./pages/issues.js";
 import { changeOrdersRegisterPage } from "./pages/change-orders-register.js";
 import { payDatesPage } from "./pages/pay-dates.js";
 import { invoicesHubPage } from "./pages/invoices-hub.js";
@@ -70,8 +68,8 @@ const ROUTE_CAPS = {
   "#/setup": "page.assignment", "#/assignment": "page.assignment",
   "#/schedule": "page.schedule", "#/schedule2": "page.schedule",
   // Run projects
-  "#/running": "page.running", "#/projects": "page.dashboard", "#/pm": "page.pm_portal", "#/map": "page.pm_portal", "#/tracker": "page.tracker",
-  "#/issues": "page.issues", "#/closeout": "page.closeout", "#/change-orders": "page.change_orders",
+  "#/pm": "page.pm_portal", "#/map": "page.pm_portal", "#/tracker": "page.tracker",
+  "#/closeout": "page.closeout", "#/change-orders": "page.change_orders",
   // Bill & pay
   "#/crew-payments": "page.crew_pay", "#/crew-payments/checks": "page.crew_pay", "#/crew-ops": "page.crew_pay",
   "#/invoices": "page.invoices", "#/pay-dates": "page.pay_dates", "#/progress": "page.cost_tags",
@@ -90,8 +88,8 @@ const can = (cap) => !cap || (cap === ADMIN ? getMe()?.role === "admin" : hasCap
 
 // Preference order for choosing a landing page the user is actually allowed to see.
 const ROUTE_ORDER = [
-  "#/pm", "#/projects", "#/running", "#/setup", "#/schedule", "#/pipeline", "#/financials", "#/cashflow", "#/crew-payments",
-  "#/invoices", "#/closeout", "#/contacts", "#/marketing", "#/crew", "#/teams", "#/review", "#/quickbooks",
+  "#/pm", "#/setup", "#/schedule", "#/pipeline", "#/financials", "#/cashflow", "#/crew-payments",
+  "#/invoices", "#/pay-dates", "#/closeout", "#/contacts", "#/marketing", "#/crew", "#/teams", "#/review", "#/quickbooks",
 ];
 
 function requiredCapForHash(hash) {
@@ -100,6 +98,20 @@ function requiredCapForHash(hash) {
   if (hash.startsWith("#/crew/")) return "page.crew_portal";
   if (hash.startsWith("#/pm/")) return "page.pm_portal";
   return ROUTE_CAPS[hash.split("?")[0]] || null;
+}
+
+// Pages retired 12/29 (owner). Old bookmarks and links land on the page that took
+// over, before the permission check; a ?job= is carried along.
+//   Running Jobs, All Projects   the Projects Dashboard (All Projects: its list of every project)
+//   Issues                       unpaid bills on Invoice & Pay Dates (else the dashboard)
+function retiredRoute(hash) {
+  const [base, qs] = hash.split("?");
+  if (!["#/running", "#/projects", "#/dashboard", "#/issues"].includes(base)) return null;
+  const job = new URLSearchParams(qs || "").get("job");
+  if (job) return `#/pm/project/${encodeURIComponent(job)}`;
+  if (base === "#/issues" && can(ROUTE_CAPS["#/pay-dates"])) return "#/pay-dates?v=bills";
+  if (base === "#/projects" || base === "#/dashboard") showAllProjects();
+  return "#/pm";
 }
 
 function firstAllowedRoute() {
@@ -194,6 +206,7 @@ async function route() {
 async function routePage() {
   const hash = location.hash || "#/start";
   trackPreviousRoute(hash);
+  setManifest();
 
   // PUBLIC route: crew field forms (#/field) are passcode-gated inside the
   // page itself (crew tokens, not user tokens) — same pattern as #/set-password.
@@ -251,7 +264,7 @@ async function routePage() {
     // 12/7 (owner): the app opens on the Projects Dashboard (#/pm) for anyone who can see it;
     // others land on the first page they're allowed. "#/start" = "where you land".
     if (hash === "#/start" || hash === "#/" || hash === "#") {
-      const dest = (!getMe() || hasCapability("page.pm_portal")) ? "#/pm" : (firstAllowedRoute() || "#/projects");
+      const dest = (!getMe() || hasCapability("page.pm_portal")) ? "#/pm" : (firstAllowedRoute() || "#/pm");
       history.replaceState(null, "", location.pathname + dest);
       return route();
     }
@@ -261,6 +274,9 @@ async function routePage() {
     // 12/16: admin-only links (the 2026 recap): shown for the admin role only
     document.querySelectorAll("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", getMe()?.role !== "admin"));
 
+    const moved = retiredRoute(hash);
+    if (moved) { location.replace(moved); return; }
+
     // Route guard (UI only; the backend enforces too). A page they can't open says
     // so. (It used to jump to another page without a word: Shanna, 12/22.)
     if (getMe() && !can(requiredCapForHash(hash))) return renderNoAccess();
@@ -268,7 +284,6 @@ async function routePage() {
 
   if (hash.startsWith("#/login")) return loginPage(route);
   if (hash.startsWith("#/set-password")) return setPasswordPage(route);
-  if (hash === "#/projects") return projectsHubPage(route);
   if (hash.split("?")[0] === "#/financials") {
     // One exec Financials page, three tabs (utils/fin-tabs.js), 2026-12-01.
     const t = finTab(hash);
@@ -309,16 +324,13 @@ async function routePage() {
     if (cm) return crewPortalPage(route, { childId: decodeURIComponent(cm[1]), projectId: cm[2] ? decodeURIComponent(cm[2]) : null });
     return crewPortalPage(route, null);
   }
-  // Backward-compat redirects for any old bookmarks; remove after a grace period.
-  if (hash === "#/dashboard") { location.hash = "#/projects"; return; }
   if (hash === "#/schedule") return schedulePage(route);
   if (hash === "#/schedule2") return schedule2Page(route);
-  if (hash === "#/assignment") return assignmentRetiredPage(route);   // retired: points to Project Setup / All Projects
+  if (hash === "#/assignment") return assignmentRetiredPage(route);   // retired: points to Project Setup / the Projects Dashboard
   if (hash.split("?")[0] === "#/setup") return setupPage(route);   // #/setup?job=<key> opens that job (bell alerts)
   if (hash.split("?")[0] === "#/closeout") return closeoutPage(route);   // ?job=<id> opens that job (12/8 cost alerts)
-  if (hash === "#/issues") return issuesPage(route);
   if (hash === "#/change-orders") return changeOrdersRegisterPage(route);
-  if (hash === "#/pay-dates") return payDatesPage(route);
+  if (hash.split("?")[0] === "#/pay-dates") return payDatesPage(route);   // ?v=bills opens the open bills
   if (hash.split("?")[0] === "#/invoices") return invoicesHubPage(route);
   if (hash.split("?")[0] === "#/recap") return recapPage(route);   // admin only (page + API check the role)
   if (hash.split("?")[0] === "#/cashflow-plan") return cashPlanTab(hash) === "pnl" ? revenuePage(route) : cashPlanPage(route);
@@ -335,7 +347,6 @@ async function routePage() {
   if (hash.split("?")[0] === "#/crew-payments") return crewPayPage(route);            // ?job= opens a job
   if (hash.split("?")[0] === "#/crew-payments/checks") return crewPaymentsPage(route);  // ?tab=issues|runs|forms
   if (hash === "#/progress") return progressPage(route);
-  if (hash === "#/running") return runningPage(route);
   if (hash === "#/money") return moneyPage(route);
   if (hash === "#/overview") { location.replace("#/financials?tab=today"); return; }
   if (hash === "#/users") return usersPage(route);
@@ -353,5 +364,6 @@ async function routePage() {
 }
 
 window.addEventListener("hashchange", route);
+initHomeIcon();
 initSandbox();   // amber banner + Practice QuickBooks on the sandbox copy; no-op on the real app
 route();

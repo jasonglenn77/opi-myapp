@@ -266,7 +266,7 @@ def day_counts(conn, eids, today=None):
     """The one job day count (2026-11-30): crew-days from the PM's work-day
     calendar (Setup's dates per crew, weekends, days off, the PM's confirmed
     days). {eid: {planned, used, left, unconfirmed}}; a job with no crew on a
-    dated line has planned 0. Ashley's Tracker, Running Jobs and the PM Portal
+    dated line has planned 0. Ashley's Tracker and the Projects Dashboard
     all show these."""
     eids = [str(e) for e in eids]
     if not eids:

@@ -20,7 +20,7 @@ import hashlib
 from . import mailer
 from .auth import create_access_token, get_current_user, require_admin, require_any_capability, require_capability, renewed_token, RENEW_HEADER
 from .permissions import (
-    valid_roles, filter_visible, permission_snapshot, ALL_CAPABILITIES, ADMIN_ONLY, catalog as permission_catalog,
+    valid_roles, filter_visible, permission_snapshot, ALL_CAPABILITIES, ADMIN_ONLY, RETIRED_CAPS, catalog as permission_catalog,
     get_role_defaults, bump_roles_cache, BUILTIN_ROLE_META, ADMIN_ROLE,
 )
 
@@ -81,15 +81,12 @@ from app.jobcost.routes import router as jobcost_router
 from app.jobtrack.routes import router as jobtrack_router
 from app.marketing.routes import router as marketing_router
 from app.crewpay.routes import router as crewpay_router
-from app.progress.routes import router as progress_router
 from app.reports.routes import router as reports_router
 from app.setup.routes import router as setup_router
 from app.help.routes import router as help_router, notif_router
 from app.messages.routes import router as messages_router
 from app.messages.portal import router as portal_messages_router
 from app.closeout.routes import router as closeout_router
-from app.issues.routes import router as issues_router
-from app.running.routes import router as running_router
 from app.paydates.routes import router as paydates_router
 from app.msauth.routes import router as msauth_router
 from app.authhub.routes import router as authhub_router
@@ -164,7 +161,6 @@ app.include_router(jobcost_router)
 app.include_router(jobtrack_router)
 app.include_router(marketing_router)
 app.include_router(crewpay_router)
-app.include_router(progress_router)
 app.include_router(reports_router)
 app.include_router(setup_router)
 app.include_router(help_router)
@@ -172,8 +168,6 @@ app.include_router(notif_router)
 app.include_router(messages_router)
 app.include_router(portal_messages_router)
 app.include_router(closeout_router)
-app.include_router(issues_router)
-app.include_router(running_router)
 app.include_router(paydates_router)
 app.include_router(msauth_router)
 app.include_router(authhub_router)
@@ -821,6 +815,8 @@ def set_user_permissions(user_id: int, req: PermissionsUpdateRequest, _admin=Dep
     for item in req.overrides:
         cap = (item.capability or "").strip()
         effect = (item.effect or "").strip().lower()
+        if cap in RETIRED_CAPS:
+            continue
         if cap not in valid_caps:
             raise HTTPException(status_code=400, detail=f"Unknown capability: {cap}")
         if cap in ADMIN_ONLY:
@@ -863,6 +859,8 @@ def _validate_caps(caps):
     cleaned = []
     for c in caps or []:
         c = (c or "").strip()
+        if c in RETIRED_CAPS:
+            continue
         if c not in valid:
             raise HTTPException(status_code=400, detail=f"Unknown capability: {c}")
         if c not in cleaned:
@@ -1718,11 +1716,6 @@ def _warm_page_snapshots():
         try:
             from app.tracker.routes import refresh_snapshot
             refresh_snapshot()
-        except Exception:
-            pass
-        try:   # Issues feeds Running Jobs too: have it ready in this worker
-            from app.running.routes import _issues
-            _issues()
         except Exception:
             pass
     threading.Thread(target=run, daemon=True).start()

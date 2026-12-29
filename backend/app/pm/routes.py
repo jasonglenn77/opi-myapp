@@ -508,7 +508,7 @@ def pm_set_crew_lead(qbo_id: str, req: CrewLeadRequest,
 @router.get("/my-work")
 def my_work(pm: Optional[str] = None, user=Depends(require_capability("page.pm_portal"))):
     """Counts and short lists for one PM: jobs still being set up, finished jobs
-    not closed, invoices / crew pay past due, open issues on their jobs. A PM sees
+    not closed, invoices / crew pay past due. A PM sees
     their own; someone without a PM link (office, owners) can pass ?pm=Name."""
     with engine.connect() as conn:
         mine = None
@@ -537,16 +537,9 @@ def my_work(pm: Optional[str] = None, user=Depends(require_capability("page.pm_p
         pass
     try:
         from app.paydates.routes import pay_dates
-        items = [i for i in pay_dates(None, None, user=user)["items"] if has(i.get("pm")) and i["state"] in ("overdue", "late")]
+        items = [i for i in pay_dates(None, None, user=user)["items"] if i["type"] in ("invoice", "crew") and has(i.get("pm")) and i["state"] in ("overdue", "late")]
         out.append({"key": "dates", "label": "Invoices and crew pay past due", "href": "#/pay-dates", "count": len(items),
                     "items": [{"id": i["entity_id"], "name": i["job"], "note": f"{i['what']} · ${i['amount']:,.0f} · {i['date'] or 'no date'}"} for i in items[:6]]})
-    except Exception:
-        pass
-    try:
-        from app.issues.routes import issues as all_issues
-        items = [i for i in all_issues(False, user=user)["items"] if has(i.get("pm")) and i["sev"] == "bad"]
-        out.append({"key": "issues", "label": "Problems on my jobs", "href": "#/issues", "count": len(items),
-                    "items": [{"id": i["entity_id"], "name": i["job"] or i["title"], "note": i["title"]} for i in items[:6]]})
     except Exception:
         pass
     return {"pm": name, "sections": out}

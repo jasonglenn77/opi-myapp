@@ -67,7 +67,7 @@ USERS_MANAGE        = "users.manage"          # create/edit users & permissions
 TEAMS_MANAGE        = "teams.manage"          # create/edit PMs & work crews
 QBO_SYNC            = "qbo.sync"              # run QuickBooks syncs
 PROJECTS_ADMIN      = "projects.admin_tools"  # refresh financials, reset statuses, etc.
-FINANCIAL_SIGNOFF   = "financial.signoff"     # approve/hold crew payments, sign off progress checks
+FINANCIAL_SIGNOFF   = "financial.signoff"     # approve/hold crew payments, close a job's books
 JOBS_MONEY          = "jobs.money"            # contract, cost and profit figures on the project pages
 
 # ---------------------------------------------------------------------------
@@ -90,11 +90,8 @@ CATALOG = [
         (PAGE_SCHEDULE, "Schedules", "The crew calendar and Schedule2."),
     ]),
     ("Run projects", [
-        (PAGE_RUNNING, "Running Jobs", "Jobs underway: cost, progress and what needs attention."),
-        (PAGE_DASHBOARD, "All Projects", "Every project and its record."),
         (PAGE_PM_PORTAL, "Projects Dashboard", "The dashboard and each job's working page."),
         (PAGE_TRACKER, "Ashley's Tracker", "The tracker and progress sheet."),
-        (PAGE_ISSUES, "Issues", "What needs fixing across jobs."),
         (PAGE_CLOSEOUT, "Project Closeout", "Finished jobs and closing their books."),
         (PAGE_CHANGE_ORDERS, "Change Orders", "The change order register."),
     ]),
@@ -126,7 +123,7 @@ CATALOG = [
         (ASSIGNMENT_EDIT_ANY, "Edit any project's assignment", "Dates, PM and crews on every job."),
         (ASSIGNMENT_EDIT_OWN, "Edit their own projects' assignment", "Dates, PM and crews on jobs they're assigned to."),
         (JOBS_MONEY, "See money on project pages", "Contract, cost and profit on the dashboard and job pages."),
-        (FINANCIAL_SIGNOFF, "Approve and sign off", "Approve or hold crew payments, sign off progress checks, close a job's books."),
+        (FINANCIAL_SIGNOFF, "Approve and sign off", "Approve or hold crew payments, close a job's books."),
         (TEAMS_MANAGE, "Edit PMs and crews", "Add and change people on Team Management."),
         (QBO_SYNC, "Run QuickBooks syncs", "Also opens the QuickBooks page. Connecting QuickBooks stays with administrators."),
         (PROJECTS_ADMIN, "Project repair tools", "Recalculate project financials and reset statuses."),
@@ -138,6 +135,12 @@ CATALOG = [
 ADMIN_ONLY = {PAGE_USERS}      # Users, Roles & Permissions, 2026 Recap: administrators only
 
 ALL_CAPABILITIES: List[str] = [c for _s, items in CATALOG for c, _l, _d in items]
+
+# 12/29 (owner): the pages behind these are gone (Running Jobs, All Projects,
+# Issues); the Projects Dashboard and Invoice & Pay Dates took over. Roles that
+# still list one keep it: nothing checks them, and saving a role that names one
+# just drops it.
+RETIRED_CAPS = {PAGE_RUNNING, PAGE_DASHBOARD, PAGE_ISSUES}
 
 # Having the first opens the second too, unless it's denied for that person:
 # running a sync happens on the QuickBooks page (Shanna, 12/22).
@@ -167,9 +170,9 @@ FALLBACK_ROLE_DEFAULTS: Dict[str, Set[str]] = {
     "admin": set(ALL_CAPABILITIES),
 
     "user": {  # office staff
-        PAGE_DASHBOARD, PAGE_FINANCIALS, PAGE_ESTIMATE, PAGE_SCHEDULE,
+        PAGE_PM_PORTAL, PAGE_FINANCIALS, PAGE_ESTIMATE, PAGE_SCHEDULE,
         PAGE_ASSIGNMENT, PAGE_TEAMS, PAGE_CASHFLOW, PAGE_CUSTOMERS,
-        PAGE_CONTACTS, PAGE_CUSTOMER_PORTAL, PAGE_MARKETING, PAGE_RUNNING, PAGE_TRACKER, PAGE_ISSUES,
+        PAGE_CONTACTS, PAGE_CUSTOMER_PORTAL, PAGE_MARKETING, PAGE_TRACKER,
         PAGE_CLOSEOUT, PAGE_CHANGE_ORDERS, PAGE_CREW_PAY, PAGE_INVOICES, PAGE_PAY_DATES, PAGE_COST_TAGS,
         PAGE_CASH_PLAN, PAGE_ASSUMPTIONS, PAGE_DATA_REVIEW, JOBS_MONEY,
         PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY, TEAMS_MANAGE, PROJECTS_ADMIN,
@@ -179,7 +182,7 @@ FALLBACK_ROLE_DEFAULTS: Dict[str, Set[str]] = {
              # nothing in Bill & pay, Finance, Data or People & access; sees and edits every project
         PAGE_ESTIMATE, PAGE_CONTACTS, PAGE_CUSTOMER_PORTAL, PAGE_MARKETING,
         PAGE_ASSIGNMENT, PAGE_SCHEDULE,
-        PAGE_RUNNING, PAGE_DASHBOARD, PAGE_PM_PORTAL, PAGE_TRACKER, PAGE_ISSUES, PAGE_CLOSEOUT, PAGE_CHANGE_ORDERS,
+        PAGE_PM_PORTAL, PAGE_TRACKER, PAGE_CLOSEOUT, PAGE_CHANGE_ORDERS,
         PAGE_CUSTOMERS, PROJECT_VIEW_ALL, ASSIGNMENT_EDIT_ANY, JOBS_MONEY,
     },
 
