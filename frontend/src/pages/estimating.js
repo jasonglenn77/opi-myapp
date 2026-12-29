@@ -379,6 +379,8 @@ const inPrice = (s) => Number(s.is_enabled) === 1;
 const curSet = () => setsList().find(s => s.id === W.areaId) || baseSet();
 const setName = (s) => (s.kind === "base" ? (F().base_area_name || "Main area") : (s.label || "Option"));
 const linesOf = (s) => (W.q?.lines || []).filter(l => s && l.metric_set_id === s.id);
+// Lines that are part of the job itself; answers about it leave priced options alone.
+const jobLines = () => { const ids = new Set(setsList().filter(inPrice).map(s => s.id)); return (W.q?.lines || []).filter(l => ids.has(l.metric_set_id)); };
 const itemOf = (l) => (W.q?.prodRates || []).find(p => p.id === l.productivity_rate_id);
 const isFrameLine = (l) => /^upright assembly$/i.test(itemOf(l)?.item_name || "");
 const ENV_NAME = { ambient: "Ambient", freezer: "Freezer Temp 20-32 Degrees", blast_freezer: "Blast Freezer Temp -20 to 20 Degrees" };
@@ -392,7 +394,7 @@ function questionCtx() {
   const pr = W.practice || {};
   return {
     f, row, sets, base: baseSet(), areas, r, existing, practice: pr, drafts: W.draftRows, isFrameLine, itemOf,
-    lines: (W.q?.lines || []).filter(l => l.line_kind === "productivity"),
+    lines: jobLines().filter(l => l.line_kind === "productivity"),
     worked: ex && W.sess.data.scope_applied ? (ex.scope_items || []).filter(i => i.quantity_basis === "calculated" && i.quantity > 0) : [],
     assumed: ex && W.sess.data.scope_applied ? (ex.scope_items || []).filter(i => i.assumption && i.productivity_item_id) : [],
     scoped: !!W.q && (!ex || !!W.sess.data.scope_applied),
@@ -485,14 +487,14 @@ const ACTIONS = {
   async setFrames(v, count) {
     setF("frames_arrive", v);
     if (count) setF("frame_count", count);
-    const have = (W.q?.lines || []).filter(isFrameLine), item = (W.q?.prodRates || []).find(p => /^upright assembly$/i.test(p.item_name || ""));
+    const have = jobLines().filter(isFrameLine), item = (W.q?.prodRates || []).find(p => /^upright assembly$/i.test(p.item_name || ""));
     if (v !== "knocked_down") return dropLines(have);
     if (W.q && item && !have.length && num(F().frame_count) > 0) await addScope(baseSet(), item, num(F().frame_count), "Frames our crew assembles");
   },
   async setAnchors(v) {
     const mine = (d) => d.part === "anchor" && d.action !== "remove" && !d.itemId;
     const set = setsList().find(s => W.draftRows.some(d => mine(d) && d.setId === s.id)) || curSet();
-    const have = (W.q?.lines || []).filter(l => l.section_code === "anchors");
+    const have = jobLines().filter(l => l.section_code === "anchors");
     if (W.draftRows.some(mine)) setDrafts(W.draftRows.filter(d => !mine(d)));
     if (v.scope === "none") { setF("anchor_scope", "none"); await dropLines(have); return syncDrillBits(); }
     setF("anchor_scope", "yes");
@@ -504,8 +506,7 @@ const ACTIONS = {
     setF("anchors_by_customer", v);
     const set = baseSet();
     if (v === "no" && set && !materialLine(set, /^anchors\b/i)) {
-      const priced = new Set(setsList().filter(inPrice).map(s => s.id));
-      const mine = (W.q?.lines || []).filter(l => l.section_code === "anchors" && priced.has(l.metric_set_id)), qty = mine.reduce((s, l) => s + num(l.qty), 0);
+      const mine = jobLines().filter(l => l.section_code === "anchors"), qty = mine.reduce((s, l) => s + num(l.qty), 0);
       const each = (l) => { const s = itemOf(l)?.item_name || ""; return /3\/4/.test(s) ? 3.5 : /5\/8/.test(s) ? 2.85 : 1.75; };
       const sells = qty ? mine.reduce((t, l) => t + num(l.qty) * each(l), 0) / qty : 1.75;
       const margin = num(W.q?.row?.rack_install_profit_target) / 100;
