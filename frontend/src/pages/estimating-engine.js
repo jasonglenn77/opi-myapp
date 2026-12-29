@@ -266,7 +266,10 @@ export function buildPdfModel(q, dfl = {}, { bom = "", dayRate = null } = {}) {
   for (const p of r.perSet) {
     if (p.en || p.set.kind !== "option") continue;
     const price = BUNDLE_ORDER.reduce((s, bk) => s + (Number(p.bundles[bk]?.total) || 0), 0);
-    if (price > 0) lines.push({ label: "Option (not in the total)", description: `${String(p.set.label || "Option").replace(/^option:\s*/i, "")}: add $${Math.round(price).toLocaleString("en-US")} if you want it included.`, qty: 0, rate: price, amount: 0 });
+    if (price <= 0) continue;
+    const name = String(p.set.label || "Option"), what = name.replace(/^(option|instead):\s*/i, ""), amt = Math.round(price).toLocaleString("en-US");
+    lines.push({ label: "Option (not in the total)", qty: 0, rate: price, amount: 0,
+      description: /^instead:/i.test(name) ? `${what}, in place of the work above: \$${amt}.` : `${what}: add \$${amt} if you want it included.` });
   }
   lines.push({ label: "Dumpster & Porta Potty Rental", description: dfl.dumpster_note || "", qty: 0, rate: 1000, amount: 0 });
   lines.push({ label: "Payment Terms", description: dfl.payment_terms || "", qty: 1, rate: 0, amount: 0 });

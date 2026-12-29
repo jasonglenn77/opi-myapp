@@ -115,6 +115,7 @@ SCHEMA = {
                     "action": _enum(ACTIONS, "What OPI does with it."),
                     "optional": {"type": "boolean", "description": "True only when the RFQ asks for it as an option or alternate, priced apart from the main work."},
                     "option_name": _s("Short name of the option, or empty."),
+                    "option_type": _enum(["add_on", "instead", "none"], "add_on = extra work on top of the main job; instead = another way of doing the whole job, priced on its own; none when not optional."),
                     "quantity": {"type": "number", "description": "Pieces, counted in the catalog item's unit. 0 if it can't be known."},
                     "quantity_basis": _enum(QTY_BASIS, "stated = the RFQ gives the count; calculated = worked out from other numbers in the RFQ."),
                     "quantity_note": _s("For calculated counts, the arithmetic in one short line. Otherwise empty."),
@@ -124,7 +125,7 @@ SCHEMA = {
                     "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                 },
                 "required": ["productivity_item_id", "category", "description", "area", "part", "action", "optional",
-                             "option_name", "quantity", "quantity_basis", "quantity_note", "assumption", "opi_supplies", "unit", "confidence"],
+                             "option_name", "option_type", "quantity", "quantity_basis", "quantity_note", "assumption", "opi_supplies", "unit", "confidence"],
             },
         },
         "pricing_basis": _enum(["fixed", "budgetary", "day_rate", "unknown"], "Day rate only when the customer asks for a daily price or a crew by the day."),
@@ -173,15 +174,16 @@ def _system_prompt(catalog: list[dict]) -> str:
         "anchors on diameter (T) and length (L). Teardrop (roll-formed) and bolted (structural) beams are different "
         "categories. Quantity is the piece count in the catalog unit (beams and decks are counted each; "
         "beam pairs count as 2). Mark a line low confidence when the match or the count is uncertain.\n"
-        "- Work counts out when the RFQ gives enough to do it (bays x levels x 2 beams, feet of row / (beam length + 3 in of upright) rounded down for bays, "
+        "- Work counts out when the RFQ gives enough to do it (bays x levels x 2 beams, feet of row / (beam length + 3 in of upright) to the nearest whole bay, "
         "feet of decking / deck width, 'the same again in the freezer'), set quantity_basis to 'calculated' and show "
         "the arithmetic in quantity_note. A usual bay has 2 decks per beam level when beams are 8 to 12 ft long. "
         "If a needed number is missing, leave 0 and 'not_stated'.\n"
         "- When areas differ in temperature or building, list each in `areas` and give every line its own area; "
-        "repeat the lines when an area is described as identical to another.\n"
+        "repeat the lines when an area is described as identical to another. But when it's a small job with only a few "
+        "pieces in each temperature, use one area at the coldest temperature involved.\n"
         "- Uprights/frames: record them with part 'frame' and the count, but id 0. They normally arrive already "
         "assembled and OPI prices no separate labor for them. Use the Upright Assembly item only when the RFQ says "
-        "the frames arrive knocked down or asks OPI to assemble them.\n"
+        "the frames arrive knocked down or asks OPI to assemble them, including as an option.\n"
         "- When a size isn't given, use what OPI's estimators usually assume, still give the catalog id, and say so in "
         "`assumption`: teardrop rack unless the RFQ says structural, bolted or C-channel; beam face height 4\"-5\"; beam "
         "length 96\"; wire decks as deep as the frames and half the beam length wide; frame anchors 1/2\" x 5-1/2\"; anchors "
@@ -405,7 +407,8 @@ def normalize(raw: dict, catalog_ids: set[int], frame_ids: frozenset | set = fro
         part = _pick(it.get("part"), PARTS, "other")
         if pid in frame_ids:
             part = "frame"
-        if part == "frame" and (out["frames_arrive"] != "knocked_down" or it.get("action") == "remove"):
+        asked = out["frames_arrive"] == "knocked_down" or it.get("optional") is True
+        if part == "frame" and (not asked or it.get("action") == "remove"):
             pid = 0                                # no labor line unless OPI assembles them
         items.append({
             "area": by_name.get(_str(it.get("area"), 60).lower(), areas[0]["name"] if areas else ""),
@@ -413,6 +416,7 @@ def normalize(raw: dict, catalog_ids: set[int], frame_ids: frozenset | set = fro
             "action": _pick(it.get("action"), ACTIONS, "unknown"),
             "optional": it.get("optional") is True,
             "option_name": _str(it.get("option_name"), 60),
+            "option_type": _pick(it.get("option_type"), ["add_on", "instead", "none"], "add_on" if it.get("optional") is True else "none"),
             "quantity_basis": _pick(it.get("quantity_basis"), QTY_BASIS, "not_stated" if not qty else "stated"),
             "quantity_note": _str(it.get("quantity_note"), 200),
             "assumption": _str(it.get("assumption"), 160),
