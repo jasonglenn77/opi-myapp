@@ -8,6 +8,7 @@
 // OPI's contract value, invoices, costs or margins.
 import { escapeHtml as esc } from "../utils/html.js";
 import { FORM_SHORT } from "../utils/form-render.js";
+import { chatHtml } from "../utils/portal-chat.js";
 
 const DAY = 864e5;
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -103,6 +104,7 @@ export function dashHtml(D, st) {
         <p>${esc(fdw(today))} · ${esc(who)}: ${esc(D.label || "")}</p></div>
       <div class="crx-tools"><button type="button" class="crx-dk" id="crxRefresh">Refresh</button><button type="button" class="crx-dk" id="ffSwitch">Switch code</button></div>
     </div>${st.nav || ""}
+    <div id="crxMsgs"></div>
     <div class="crx-kpis">${kpis(D, st)}</div>
     <div class="crx-r2${D.offers && D.offers.length ? "" : " one"}">
       <section class="card crx-c" id="crxToday"><div class="crx-hd"><h2>Today</h2><span class="crx-sub">${esc(fdw(today))}: jobs you're on site at</span></div>${todayPanel(D)}</section>
@@ -272,7 +274,7 @@ export function jobHtml(J, ctx) {
         <div class="meta">${J.site ? `${esc(J.site)} · ` : ""}${J.start ? `${esc(fd(J.start))} – ${esc(fd(J.end))}` : "dates not set yet"}</div>
         <div class="crx-chiprow">${stChip}${J.role === "user" ? chip("PM view", "info") : ""}</div></div>
       ${pm ? `<div class="crx-pm"><div><small>Your OPI PM</small><b>${esc(pm.name)}</b>${J.pms.length > 1 ? `<small>also ${esc(J.pms.slice(1).map((p) => p.name).join(", "))}</small>` : ""}</div>
-        ${pm.phone ? `<div class="crx-pma"><a class="crx-btn" href="tel:${esc(tel(pm.phone))}">Call ${esc(pm.phone)}</a><a class="crx-btn2" href="sms:${esc(tel(pm.phone))}">Text</a></div>` : ""}</div>` : `<div class="crx-pm"><div><small>Your OPI PM</small><b>Not set yet</b></div></div>`}
+        ${pm.phone || J.role !== "user" ? `<div class="crx-pma">${pm.phone ? `<a class="crx-btn" href="tel:${esc(tel(pm.phone))}">Call ${esc(pm.phone)}</a><a class="crx-btn2" href="sms:${esc(tel(pm.phone))}">Text</a>` : ""}${J.role !== "user" ? `<button type="button" class="crx-btn2" data-chat>Message</button>` : ""}</div>` : ""}</div>` : `<div class="crx-pm"><div><small>Your OPI PM</small><b>Not set yet</b></div>${J.role !== "user" ? `<div class="crx-pma"><button type="button" class="crx-btn2" data-chat>Message the office</button></div>` : ""}</div>`}
     </section>
     <div class="crx-meters">
       ${meter("Work days", `${tot.w}`, `of ${tot.p} planned`, pct(tot.w, tot.p), "#0d9488", `${tot.left} planned days left${J.lines.length > 1 ? ` · ${J.lines.length} crews` : ""}`)}
@@ -286,6 +288,7 @@ export function jobHtml(J, ctx) {
         <section class="card crx-c"><div class="crx-hd"><h2>Work days</h2><span class="crx-sub">set by your PM; tap a day to see it</span></div>${calendar(J)}</section>
       </div>
       <div class="crx-ws">
+        ${J.role === "user" ? "" : `<section class="card crx-c">${chatHtml("crxChat", pm?.name)}</section>`}
         ${J.pay ? `<section class="card crx-c"><div class="crx-hd"><h2>Pay schedule</h2><span class="crx-sub">your company, this job</span></div>${payTable(J.pay, today)}</section>` : ""}
         <section class="card crx-c"><div class="crx-hd"><h2>Documents</h2><span class="crx-sub">shared by your PM</span></div><div id="ffDocs"><p class="crx-sub">Loading documents…</p></div></section>
         <section class="card crx-c"><div class="crx-hd"><h2>Receipts</h2><span class="crx-sub">travel, materials, propane/fuel: snap it when you buy</span></div>

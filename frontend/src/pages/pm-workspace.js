@@ -34,6 +34,7 @@ import { openDocViewer } from "../utils/doc-viewer.js";
 import { costCardHtml } from "../utils/jt-view.js";
 import { loadBrief, scopeLine } from "../utils/job-brief.js";
 import { mountReadyBox } from "../utils/closeout-ready.js";
+import { composePortal } from "../utils/messages.js";
 import { mountPmStartup } from "./pm-startup.js";
 import { mountKickoffPanel } from "./kickoff.js";
 import { daysMeter, spendMeter, jobCardHtml, openCompleteModal, UPLOADS, mountPmSchedule, openChecklistPdf, openEmailComposer } from "./pm-lifecycle.js";
@@ -700,7 +701,7 @@ export function mountPmWorkspace(host, id, opts = {}) {
     }
     for (const m of (L && L.messages) || []) log.push({ at: m.at, k: "email", what: "Email", text: `${m.subject || m.label}${m.to_addr ? ` (to ${m.to_addr})` : ""}${m.status !== "sent" ? " · marked not needed" : ""}`, who: m.by_email });
     // messages with this job attached (utils/messages.js)
-    for (const m of (ms && ms.items) || []) log.push({ at: m.at, k: "msg", what: m.reply ? "Reply" : "Message", text: `${m.subject}: ${m.body}`, who: `${m.sender} to ${m.to}`, link: m.mine ? `#/messages?id=${m.thread}` : null });
+    for (const m of (ms && ms.items) || []) log.push({ at: m.at, k: "msg", what: m.portal ? (m.from_portal ? `From the ${m.portal}` : `To the ${m.portal}`) : m.reply ? "Reply" : "Message", text: m.portal ? m.body : `${m.subject}: ${m.body}`, who: `${m.sender} to ${m.to || "the office"}`, link: m.mine ? `#/messages?id=${m.thread}` : null });
     log.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
     const a = job && job.assignment;
     const su0 = L && L.setup;
@@ -714,7 +715,7 @@ export function mountPmWorkspace(host, id, opts = {}) {
           ${su0.flags.filter((x) => x.tone !== "info" && !/^Dates set/.test(x.text)).map((x) => `<div class="text-[11px] ${x.tone === "bad" ? "text-rose-700" : "text-amber-800"} mt-0.5">⚑ ${esc(x.text)}</div>`).join("")}
           ${L.ready && L.ready.needs_review ? `<div class="text-[11px] text-sky-800 mt-1">The office is re-checking part of the setup after a change.</div>` : ""}</div>` : ""}
         ${a && a.notes ? `<div class="pml-card mb-3"><div class="pml-card-h">The office's notes on the schedule</div><div class="text-xs text-black/70 whitespace-pre-wrap">${esc(a.notes)}</div></div>` : ""}
-        <div class="pw-filters" role="group" aria-label="Show">${KIND.map(([k, l]) => `<button type="button" class="pw-fil" data-pw-fil="${k}" aria-pressed="${k === f}">${l} <small>${k === "all" ? log.length : log.filter((x) => x.k === k).length}</small></button>`).join("")}</div>
+        <div class="pw-filters" role="group" aria-label="Show">${KIND.map(([k, l]) => `<button type="button" class="pw-fil" data-pw-fil="${k}" aria-pressed="${k === f}">${l} <small>${k === "all" ? log.length : log.filter((x) => x.k === k).length}</small></button>`).join("")}<button type="button" class="pd-btn ml-auto" data-pw-write>Message the customer or a crew</button></div>
         ${ch.error ? `<div class="text-xs text-red-700 my-2">Couldn't load the office changes: ${esc(ch.error)}</div>` : ""}
         ${ms ? "" : `<div class="text-xs text-red-700 my-2">Couldn't load the messages. Open this tab again to retry.</div>`}
         <div class="pw-log">${xs.length ? xs.slice(0, 150).map((x) => `<div class="pml-msg"><span class="text-[11px] text-black/45 tabular-nums w-16 shrink-0">${md(x.at)}</span>
@@ -723,6 +724,7 @@ export function mountPmWorkspace(host, id, opts = {}) {
           : `<div class="text-xs text-black/45 py-2">Nothing here yet.</div>`}</div>
         <div class="text-[11px] text-black/45 mt-2">Office changes cover the last 60 days (dates, crews, PM, schedules and setup; not your own). Notes come from steps, crew days and flags; messages are the ones sent with this job attached; emails you record are filed to "7 Notes" in Documents.</div></div>`;
       el.querySelectorAll("[data-pw-fil]").forEach((b) => b.addEventListener("click", () => { f = b.dataset.pwFil; draw(); }));
+      el.querySelector("[data-pw-write]")?.addEventListener("click", () => composePortal(id, () => viewNotes(el)));
     };
     draw();
   }

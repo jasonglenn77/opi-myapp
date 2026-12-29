@@ -63,12 +63,13 @@ export async function messagesPage(routeFn) {
         <button type="button" class="hp-link msg-back" id="msgBack">← Back to the list</button>
         <h2 class="msg-title">${esc(t.subject)}</h2>
         <div class="msg-with" title="${esc(t.people.join(", "))}">${t.reply_only_to ? `From ${esc(t.reply_only_to)} to everyone` : `With ${esc(toLine(t))}`}</div>
+        ${t.portal ? `<div class="msg-out">${esc(t.portal.name)} reads this conversation in the ${t.portal.kind === "crew" ? "crew" : "customer"} portal. Keep internal notes out of it.</div>` : ""}
         ${t.project ? `<a class="hp-link" href="${projectHref(t.project.qbo_id)}">${esc(t.project.name)}</a>${t.on_job ? `<span class="msg-with"> · also kept in the job's notes, replies too</span>` : ""}` : ""}
       </div>
       <div class="msg-thread" id="msgThread">${t.messages.map((x) => `
         <div class="msg-one ${x.mine ? "msg-mine" : ""}"><div class="msg-meta">${x.mine ? "You" : esc(x.sender)} · ${new Date(x.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</div><div class="msg-text">${esc(x.body)}</div></div>`).join("")}</div>
       <form class="msg-reply" id="msgReply">
-        <label class="msg-lab" for="msgReplyBody">${t.reply_only_to ? `Reply (only ${esc(t.reply_only_to)} sees it)` : t.everyone ? "Write to everyone again" : t.people.length > 1 ? `Reply to all ${t.people.length}` : "Reply"}</label>
+        <label class="msg-lab" for="msgReplyBody">${t.portal ? `Reply to ${esc(t.portal.name)} (${t.portal.kind})` : t.reply_only_to ? `Reply (only ${esc(t.reply_only_to)} sees it)` : t.everyone ? "Write to everyone again" : t.people.length > 1 ? `Reply to all ${t.people.length}` : "Reply"}</label>
         <textarea id="msgReplyBody" class="input w-full" rows="3" maxlength="${MAX_BODY}"></textarea>
         <div class="flex items-center justify-between gap-3 mt-2"><span id="msgReplyErr" class="text-sm text-rose-600" role="alert"></span><button class="btn-primary">Send</button></div>
       </form>`;

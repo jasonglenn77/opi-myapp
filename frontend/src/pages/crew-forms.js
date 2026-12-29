@@ -29,6 +29,7 @@ import { escapeHtml } from "../utils/html.js";
 import { createFormRenderer, FORM_SHORT } from "../utils/form-render.js";
 import { openMarkupViewer, fillDrawingThumbs, fillMarkedThumbs } from "../utils/drawing-markup.js";
 import { dashHtml, jobHtml, railHtml, dayPanelHtml } from "./field-portal.js";
+import { mountChat } from "../utils/portal-chat.js";
 import { previewBarHtml, bossNav, payHtml, leadsHtml } from "./crew-boss.js";
 
 const TOKEN_KEY = "opi_crew_session";      // {token, crew, role, label}
@@ -447,8 +448,19 @@ async function renderBoss(v, fresh = false) {
   });
 }
 
+// 12/29: answers from OPI that haven't been read yet, one line per job
+async function newMessages() {
+  let m;
+  try { m = await crewApi("/crew-portal/messages"); } catch (_) { return; }
+  const box = document.getElementById("crxMsgs");
+  if (!box || !m.total) return;
+  box.innerHTML = m.jobs.slice(0, 5).map((j) => `<a class="cpx-waitrow msg" href="#/field?p=${encodeURIComponent(j.id)}&msg=1"><span class="ic">${j.n}</span>
+    <span class="t"><b>${j.n === 1 ? "New message" : `${j.n} new messages`} from OPI</b><small>${escapeHtml(j.name)}</small></span><span class="go">Read ›</span></a>`).join("");
+}
+
 function wireDash(D) {
   bindSwitch();
+  newMessages();
   const root = document.getElementById("crx");
   if (!root) return;
   document.getElementById("crxRefresh")?.addEventListener("click", async (e) => {
@@ -566,6 +578,13 @@ function wireJob(J) {
   document.getElementById("crxRail")?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   loadCrewDocuments(J.id);
   loadCrewReceipts(J.id);
+  const chat = document.getElementById("crxChat");
+  if (chat) {
+    const u = `/crew-portal/messages/${encodeURIComponent(J.id)}`;
+    mountChat(chat, { key: `f${J.id}`, pm: J.pms[0]?.name, phone: !!J.pms[0]?.phone, focus: new URLSearchParams(location.hash.split("?")[1] || "").get("msg") === "1",
+      load: () => crewApi(u), send: (body) => crewApi(u, { method: "POST", body: JSON.stringify({ body }) }) });
+    root.querySelectorAll("[data-chat]").forEach((b) => b.addEventListener("click", () => { chat.scrollIntoView({ block: "center", behavior: reduced() ? "auto" : "smooth" }); chat.querySelector("textarea").focus({ preventScroll: true }); }));
+  }
 }
 
 /** The form screen's back button: where it goes (see backTo). */

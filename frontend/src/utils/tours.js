@@ -154,6 +154,18 @@ export const TOURS = {
       { title: "Working on a job", body: "A job opens with the other jobs listed on the left, so you can move between them. Its timeline shows the five stages (get ready, pre-construction, Day 1, running, completion) with the one you're in open, and its tabs hold the job's things: Project, Customer, Crew, Money, Issues, Notes & office changes. Esc or Dashboard goes back; Alt+↑/↓ moves between jobs.\nA job still being got ready shows \"Start-up 5/8\" on its row (red when a step is late)." },
     ],
   },
+  // 12/29: every project on a map (pages/project-map.js)
+  "#/map": {
+    title: "Project map",
+    steps: [
+      { title: "Project map", body: "Every project as a pin, coloured by stage. A bigger pin is a bigger contract. It opens on the jobs that are still open." },
+      { el: "#pmFilters", title: "Filters", body: "Search, or filter by stage, dates on site, PM, crew, customer, state and contract value. Filters add up: pick a PM and a crew to see the jobs they share." },
+      { el: "[data-ptab=jobs]", title: "The same jobs as a list", body: "Click a job to find it on the map. Tick \"Only what's on screen\" to list what you've zoomed to. Jobs whose address needs a check are at the bottom." },
+      { el: "#pmSum", title: "What's showing", body: "How many jobs match and what they're worth. Each filter you've set is a chip beside it: click one to remove it." },
+      { el: "#pmLeaf", title: "Pins and rings", body: "Click a pin for the job's card, then open the job or its address in Google Maps. A ring with a number is several jobs close together: click it to zoom in. Pins sit in the middle of the site's ZIP code, not on the building." },
+      { title: "Share a view", body: "The filters are part of the page's address, so you can copy the link from the browser and send it to someone who can see the Projects Dashboard." },
+    ],
+  },
   // 12/14: one job's working page (pages/projects-dashboard.js working mode + pages/pm-startup.js)
   "#/pm/project": {
     title: "Working on a job",

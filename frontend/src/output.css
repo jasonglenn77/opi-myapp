@@ -26229,6 +26229,392 @@ html.cpx-noscroll{
   margin:6px 0;
 }
 
+/* Messages in the customer and crew portals (utils/portal-chat.js, 12/29) */
+
+.pc-h {
+  display:flex;
+  align-items:baseline;
+  gap:8px;
+  margin-bottom:8px;
+}
+
+.pc-h span, .pc-note {
+  font-size:13px;
+  color:#5b6472;
+}
+
+.pc-note.bad {
+  color:#be123c;
+}
+
+.pc-list {
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  max-height:340px;
+  overflow-y:auto;
+}
+
+.pc-m {
+  max-width:min(85%,560px);
+  align-self:flex-start;
+}
+
+.pc-m.mine {
+  align-self:flex-end;
+}
+
+.pc-m small {
+  display:block;
+  font-size:11.5px;
+  color:#5b6472;
+  margin-bottom:2px;
+}
+
+.pc-m.mine small {
+  text-align:right;
+}
+
+.pc-m > div {
+  background:#f1f5f9;
+  border-radius:12px;
+  padding:9px 13px;
+  font-size:14.5px;
+  line-height:1.45;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+
+.pc-m.mine > div {
+  background:#e3eee7;
+}
+
+.pc-form {
+  margin-top:12px;
+}
+
+.pc-form label {
+  display:block;
+  font-size:13px;
+  font-weight:700;
+  margin-bottom:4px;
+}
+
+.pc-form textarea {
+  width:100%;
+  border:1px solid #cbd5e1;
+  border-radius:10px;
+  padding:9px 12px;
+  font-size:16px;
+  line-height:1.4;
+  resize:vertical;
+  color:#111827;
+  background:#fff;
+}
+
+.pc-form textarea:disabled {
+  background:#f8fafc;
+}
+
+.pc-foot {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  margin-top:6px;
+}
+
+.pc-send {
+  flex:none;
+  background:#4f7f61;
+  color:#fff;
+  font-weight:750;
+  font-size:14px;
+  border-radius:10px;
+  min-height:40px;
+  padding:8px 20px;
+}
+
+.pc-send:hover {
+  background:#3f6a50;
+}
+
+.pc-send:disabled {
+  background:#a7c2b1;
+}
+
+.pc-send:focus-visible, .pc-form textarea:focus-visible {
+  outline:2px solid #2563eb;
+  outline-offset:2px;
+}
+
+.cpx-waitrow.msg {
+  background:#ecf5ef;
+  border-color:#a9cdb7;
+  color:#1f3d2c;
+}
+
+.cpx-waitrow.msg:hover {
+  background:#e0eee5;
+}
+
+.cpx-waitrow.msg .ic {
+  background:#4f7f61;
+}
+
+.cpx-waitrow.msg .t small {
+  color:#3f6a50;
+}
+
+#crxMsgs {
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+
+#crxMsgs:empty {
+  display:none;
+}
+
+.msg-out {
+  font-size:12.5px;
+  line-height:1.45;
+  color:#7c2d12;
+  background:#fff7ed;
+  border-radius:8px;
+  padding:7px 11px;
+  margin-top:8px;
+}
+
+.msg-tag {
+  background:#fff7ed;
+  color:#9a3412;
+}
+
+.msg-opts {
+  display:grid;
+  gap:6px;
+}
+
+.msg-opts label {
+  display:flex;
+  gap:9px;
+  align-items:flex-start;
+  font-size:14px;
+  padding:7px 10px;
+  border:1px solid #e2e8f0;
+  border-radius:9px;
+  cursor:pointer;
+}
+
+.msg-opts label.off {
+  color:#64748b;
+  background:#f8fafc;
+  cursor:default;
+}
+
+.msg-opts small {
+  display:block;
+  font-size:12.5px;
+}
+
+.msg-opts input {
+  margin-top:3px;
+}
+
+/* Year-over-year lines (utils/year-lines.js, 12/29 feedback #62) */
+
+.yl {
+  padding:16px 18px 12px;
+  color:#111827;
+}
+
+.yl-h {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px 16px;
+}
+
+.yl-h h2 {
+  font-size:16px;
+  font-weight:800;
+  margin-right:auto;
+}
+
+.yl-seg {
+  display:inline-flex;
+  background:#eef2f6;
+  border-radius:9px;
+  padding:3px;
+}
+
+.yl-seg button {
+  font-size:12.5px;
+  font-weight:650;
+  color:#475569;
+  padding:4px 11px;
+  border-radius:7px;
+}
+
+.yl-seg button[aria-pressed=true] {
+  background:#fff;
+  color:#111827;
+  box-shadow:0 1px 2px rgba(15,23,42,.18);
+}
+
+.yl-yrs {
+  display:inline-flex;
+  flex-wrap:wrap;
+  gap:6px;
+}
+
+.yl-yrs button {
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  font-size:12.5px;
+  font-weight:650;
+  padding:4px 10px;
+  border:1px solid #cbd5e1;
+  border-radius:8px;
+  color:#111827;
+  background:#fff;
+  font-variant-numeric:tabular-nums;
+}
+
+.yl-yrs button i, .yl-tip i {
+  width:14px;
+  height:3px;
+  border-radius:2px;
+  flex:none;
+}
+
+.yl-yrs button[aria-pressed=false] {
+  color:#64748b;
+  background:#f8fafc;
+}
+
+.yl-yrs button[aria-pressed=false] i {
+  opacity:.3;
+}
+
+.yl button:focus-visible, .yl svg:focus-visible {
+  outline:2px solid #2563eb;
+  outline-offset:2px;
+  border-radius:7px;
+}
+
+.yl-two {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));
+  gap:18px 28px;
+  margin-top:12px;
+}
+
+.yl-c {
+  min-width:0;
+}
+
+.yl-c h3 {
+  font-size:14px;
+  font-weight:750;
+}
+
+.yl-c h3 span {
+  font-weight:450;
+  color:#64748b;
+  font-size:12.5px;
+  margin-left:4px;
+}
+
+.yl-c p {
+  font-size:12.5px;
+  color:#475569;
+  font-variant-numeric:tabular-nums;
+  margin:2px 0 6px;
+}
+
+.yl-c p b {
+  color:#111827;
+}
+
+.yl-plot {
+  position:relative;
+}
+
+.yl-plot svg {
+  display:block;
+  max-width:100%;
+  cursor:pointer;
+  touch-action:pan-y;
+}
+
+.yl-grid {
+  stroke:#e5e9ee;
+}
+
+.yl-cross {
+  stroke:#94a3b8;
+}
+
+.yl-ax {
+  font-size:11px;
+  fill:#64748b;
+  font-variant-numeric:tabular-nums;
+}
+
+.yl-end {
+  font-size:12px;
+  font-weight:750;
+}
+
+.yl svg circle.on {
+  r:5px;
+}
+
+.yl-tip {
+  position:absolute;
+  top:4px;
+  pointer-events:none;
+  background:#fff;
+  border:1px solid #cbd5e1;
+  border-radius:9px;
+  box-shadow:0 8px 22px rgba(15,23,42,.16);
+  padding:8px 11px;
+  font-size:12.5px;
+  min-width:172px;
+  z-index:2;
+}
+
+.yl-tip div {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  margin-top:3px;
+}
+
+.yl-tip span {
+  margin-left:auto;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+}
+
+.yl-tip em {
+  display:block;
+  font-style:normal;
+  color:#475569;
+  margin-top:5px;
+  border-top:1px solid #e5e9ee;
+  padding-top:5px;
+}
+
+.yl-foot {
+  font-size:12px;
+  color:#64748b;
+  margin-top:8px;
+}
+
 /* Financials > Bookings & revenue (pages/bookings.js, 12/8) */
 
 .bkr .num {
