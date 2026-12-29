@@ -974,8 +974,10 @@ export async function setupPage(routeFn, embed = null) {
     const cats = (b.expenses && b.expenses.by_category) || [];
     const planned = cats.reduce((s, c) => s + (c.weekly || []).reduce((x, w) => x + (Number(w.amount) || 0), 0), 0);
     const actual = cats.reduce((s, c) => s + (Number(c.actual) || 0), 0);
-    D.extra.expense_schedule = planned > 0.5 || actual > 0.5 ? row(bar([[Math.min(actual, planned), "g", "spent"], [Math.max(0, planned - actual), "l", "planned, not spent"], [Math.max(0, actual - planned), "r", "over the plan"]], Math.max(planned, actual)),
-      `planned <b>${money0(planned)}</b> · actual ${money0(actual)}`) : "";
+    // 12/28 (owner): against the accepted estimates, like Cash Flow
+    const estAll = cats.reduce((s, c) => s + (Number(c.estimated) || 0), 0), base = estAll || planned;
+    D.extra.expense_schedule = base > 0.5 || actual > 0.5 ? row(bar([[Math.min(actual, base), "g", "spent"], [Math.max(0, base - actual), "l", "estimated, not spent"], [Math.max(0, actual - base), "r", "over the estimate"]], Math.max(base, actual)),
+      `estimate <b>${money0(estAll)}</b> · scheduled ${money0(planned)} · actual ${money0(actual)}`) : "";
     for (const k of ["dates", ...SCHED_STEPS]) { const s = D.j.steps.find((x) => x.key === k); if (s) D.cards.setHead(k, secParts(D.j, s)); }
     if (box) wireMarks(D.j, box);
   }

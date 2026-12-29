@@ -274,16 +274,23 @@ def _group(conn, inst_id):
 
 
 def _group_target(conn, entity_id, category, q):
-    """What the estimate has for this item (per estimate; a plan made for the
-    whole project before 2026-11-18 uses the project's item total)."""
+    """What the accepted estimates have for this item today (per estimate). A plan
+    made for the whole project before 2026-11-18 covers every accepted estimate
+    without a plan of its own. 12/28 (owner, 5323): it used the total saved when the
+    plan was made, so a change order's costs never showed as missing."""
+    per = _estimate_costs_by_estimate(conn, entity_id) or {}
     if q:
-        return float((_estimate_costs_by_estimate(conn, entity_id).get(str(q)) or {}).get(category) or 0)
-    t = float(conn.execute(text("SELECT COALESCE(SUM(amount), 0) FROM project_expense_items WHERE entity_id = :e AND category = :c"),
-                           {"e": entity_id, "c": category}).scalar() or 0)
-    if category == "Lodging" and t > 0:
-        # 2026-12-04 (#32): a whole-project Lodging plan, less the housing paid with crews
-        t = max(0.0, t - sum(housing_by_estimate(conn, entity_id).values()))
-    return t
+        return float((per.get(str(q)) or {}).get(category) or 0)
+    own = {str(x) for x in conn.execute(text("""SELECT DISTINCT estimate_qbo_id FROM project_expense_installments
+                                                WHERE entity_id = :e AND category = :c AND estimate_qbo_id IS NOT NULL"""),
+                                        {"e": entity_id, "c": category}).scalars()}
+    return whole_project_target(per, category, own)
+
+
+def whole_project_target(per_estimate, category, own):
+    """A whole-project plan's target: the accepted estimates' cost for the item,
+    less the estimates (own) planned on their own rows."""
+    return round(sum(float(c.get(category) or 0) for k, c in per_estimate.items() if str(k) not in own), 2)
 
 
 def rebalance_group(conn, entity_id, category, q):

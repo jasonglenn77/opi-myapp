@@ -1990,7 +1990,14 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
         SELECT id, category, description, amount, expense_date, status, note, sort_order, edited
         FROM project_expense_items WHERE entity_id = :e ORDER BY sort_order, expense_date, id
     """), {"e": entity_id}).mappings().all()
-    estimate_total = round(sum(float(i["amount"] or 0) for i in items), 2)
+    # 12/28 (owner, 5323): the estimate is what the accepted estimates have today,
+    # change orders included, like Cash Flow. The items are what the estimates had
+    # when the schedule was first made; they're only the fallback.
+    try:
+        est_cost = {k: float(v or 0) for k, v in (_estimate_costs_by_category(conn, entity_id) or {}).items()}
+    except Exception:  # noqa: BLE001
+        est_cost = None
+    estimate_total = round(sum(est_cost.values()) if est_cost is not None else sum(float(i["amount"] or 0) for i in items), 2)
     actuals = _actual_expenses(conn, entity_id)
     # Spend = the real (non-crew) QBO bills/purchases we actually list as actuals,
     # so the bar and the drill-down always reconcile to the same number.
@@ -2024,7 +2031,8 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
         bar_allocated = round(max(0.0, estimate_total - spent), 2)
 
     # Per-category estimated-vs-actual, so the UI can lay the two side by side.
-    # Estimated = the expense schedule rows; actual = the categorized QBO bills.
+    # Estimated = the accepted estimates' cost; actual = the categorized QBO bills.
+    # Every type the schedule was made with stays listed, even at $0.
     cat_est, cat_act = {}, {}
     for i in items:
         c = i["category"] or "Other"
@@ -2034,6 +2042,8 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
         c = a["category"] or "Other"
         cat_act[c] = round(cat_act.get(c, 0.0) + a["amount"], 2)
         cat_acts.setdefault(c, []).append(a)
+    if est_cost is not None:
+        cat_est = {c: round(est_cost.get(c, 0.0), 2) for c in set(cat_est) | set(cat_act)}
     # per-category schedule mode override (weekly spread | lump at project end)
     # Stored, editable weekly schedule per category (like invoices / crew). Each
     # category's actual bills tier off it (earliest weeks fill first → Paid), so
@@ -2049,11 +2059,7 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
 
     # 12/22 (owner): once a type's spend passes its estimate, rows still ahead count
     # in full (crewlines.service._burn_dated); rows whose date passed are covered as before.
-    try:
-        from app.expenses.routes import _estimate_costs_by_category as _ecc0
-        _est_by_cat = _ecc0(conn, entity_id) or {}
-    except Exception:  # noqa: BLE001
-        _est_by_cat = {}
+    _est_by_cat = est_cost or {}
 
     def _covered_dated(cat):
         from app.crewlines.service import _burn_dated
@@ -2101,7 +2107,7 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
 
     # 2026-11-19 (owner): each plan (item x estimate) should add up to what the
     # estimate has for it; when it doesn't, the card says so (Re-balance / Keep it).
-    from app.expenses.routes import _estimate_costs_by_estimate
+    from app.expenses.routes import _estimate_costs_by_estimate, whole_project_target
     per_est = _estimate_costs_by_estimate(conn, entity_id) or {}
     kept = {(r[0], r[1] or ""): float(r[2]) for r in conn.execute(text(
         "SELECT category, estimate_qbo_id, total FROM project_expense_sum_ok WHERE entity_id = :e"), {"e": entity_id}).all()}
@@ -2113,7 +2119,7 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
             tot[k] = tot.get(k, 0.0) + float(r["amount"] or 0)
         out = []
         for k, v in tot.items():
-            target = (float((per_est.get(k) or {}).get(cat) or 0) if k else float(cat_est.get(cat, 0.0)))
+            target = (float((per_est.get(k) or {}).get(cat) or 0) if k else whole_project_target(per_est, cat, set(tot)))
             out.append({"estimate_qbo_id": k or None, "doc": est_doc.get(k) if k else None, "planned": round(v, 2),
                         "target": round(target, 2), "kept_total": kept.get((cat, k)),
                         "rows": sum(1 for r in inst_by_cat.get(cat, []) if (str(r["estimate_qbo_id"] or "")) == k)})
@@ -2142,11 +2148,7 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
     # 12/18 (owner, 6304): what Cash Flow shows as Not scheduled for each type, the
     # same sum: the accepted estimates' cost for it, less QuickBooks, less what's
     # still planned on a date. Display only (the forecast computes its own).
-    try:
-        from app.expenses.routes import _estimate_costs_by_category as _ecc
-        est_cost = _ecc(conn, entity_id) or {}
-    except Exception:  # noqa: BLE001
-        est_cost = {}
+    est_cost = est_cost or {}
     for x in by_category:
         owed = 0.0
         for w in x.get("weekly") or []:
@@ -2160,8 +2162,8 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
     have = {x["category"] for x in by_category}
     for c, base in sorted(est_cost.items()):
         if c not in have and float(base or 0) > EPS:
-            by_category.append({"category": c, "estimated": 0.0, "timing_note": None, "actual": 0.0, "variance": 0.0,
-                                "remaining": 0.0, "weekly": [], "by_estimate": [], "actuals": [],
+            by_category.append({"category": c, "estimated": round(float(base), 2), "timing_note": None, "actual": 0.0,
+                                "variance": round(-float(base), 2), "remaining": round(float(base), 2), "weekly": [], "by_estimate": [], "actuals": [],
                                 "estimate_cost": round(float(base), 2), "not_scheduled": round(float(base), 2)})
     # 12/11 (owner + Ashley): housing paid to crews comes out of the one Lodging
     # budget. The planned rows above stay the hotel plan (budget less the crew
@@ -2176,7 +2178,6 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
         hz_sched = 0.0
     hz_paid = round(sum(float(a.get("crew_housing") or 0) for a in actuals), 2)
     if lod is not None and (hz_sched > EPS or hz_paid > EPS):
-        from app.expenses.routes import _estimate_costs_by_category
         full = round(float((_estimate_costs_by_category(conn, entity_id, net_housing=False) or {}).get("Lodging") or 0), 2)
         hotel = round(float(lod["actual"] or 0), 2)
         crew_part = max(hz_sched, hz_paid)
