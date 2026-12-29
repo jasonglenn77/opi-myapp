@@ -77,6 +77,8 @@ To expect a past-due plan again, give it a new date in Project Setup.
 - Card and check spend has already left the bank. A bill also shows as an open bill
   until it's paid.
 - Over the type's estimate, rows still ahead count in full.
+- The estimate is always what the accepted estimates have today, change orders
+  included. Project Setup's expense cards compare the schedule with the same amount.
 
 ## Opening cash
 

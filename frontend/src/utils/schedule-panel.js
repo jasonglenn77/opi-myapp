@@ -935,7 +935,9 @@ function render(container, qboId, D, parts, ui, opts) {
     const acts = expActs(c, recs);
     const recSum = r2(acts.filter((x) => x.rec).reduce((s, x) => s + x.amount, 0));
     const spent = r2((Number(c.actual) || 0) + recSum);
-    const target = planned || Number(c.estimated) || 0;
+    // 12/28 (owner, 5323): spend is measured against the accepted estimates (change
+    // orders included), like Cash Flow, not against what's been put on the schedule
+    const est = Number(c.estimated) || 0, target = est || planned, of = est ? "estimated" : "planned";
     const bad = rows.some((r) => r.check && r.check.includes("sp-bad"));
     const open = secOpen(key, nCats <= 3 || bad || rows.some((r) => r.cells.some((x) => !x.paid)));
     // 12/11 (owner + Ashley): Lodging is one budget. Housing paid to the crews
@@ -954,15 +956,15 @@ function render(container, qboId, D, parts, ui, opts) {
       <span class="m">${hzMeter}<span class="sp-hint">hotels <b style="color:#111827">${money(spent)}</b> · housing paid to crews <b style="color:#111827">${money(H.crew_paid)}</b>${Number(H.crew_committed) > 0.5 ? ` · committed to crews ${money(H.crew_committed)}` : ""} · ${Number(H.over) > 0.5 ? `<span style="color:#be123c;font-weight:700">${money(H.over)} over</span>` : `${money(H.left)} left`}</span>${rows.map((r) => r.check || "").join("")}</span>`,
       open ? "Fold this expense type away" : "Open its planned rows and what QuickBooks has")
       : secHead(key, open, `<span class="t">${esc(c.category)}</span>
-      <span class="sp-hint">est. ${money(c.estimate_cost != null && Math.abs((c.estimate_cost || 0) - (c.estimated || 0)) > 0.5 && !c.estimated ? c.estimate_cost : c.estimated)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>${nsChip}
-      <span class="m">${miniMeter(spent, target, `${money(spent)} spent of ${money(target)} planned`)}<span class="sp-hint"><b style="color:#111827">${money(spent)}</b> spent of ${money(target)} planned${spent > target + 0.5 && target ? ` · <span style="color:#be123c;font-weight:700">${money(spent - target)} over</span>` : ""}</span>${rows.map((r) => r.check || "").join("")}</span>`,
+      <span class="sp-hint">est. ${money(est)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}</span>${nsChip}
+      <span class="m">${miniMeter(spent, target, `${money(spent)} spent of ${money(target)} ${of}`)}<span class="sp-hint"><b style="color:#111827">${money(spent)}</b> spent${target ? ` of ${money(target)} ${of}` : spent > 0.5 ? ", none estimated" : ""}${spent > target + 0.5 && target ? ` · <span style="color:#be123c;font-weight:700">${money(spent - target)} over</span>` : ""}</span>${rows.map((r) => r.check || "").join("")}</span>`,
       open ? "Fold this expense type away" : "Open its planned rows and what QuickBooks has");
     if (!open) return `<div class="sp-es">${head}</div>`;
     const cells = [];
     for (const r of rows) for (const x of r.cells) cells.push({ r, c: x });
     cells.sort((x, y) => (x.c.date || "9999").localeCompare(y.c.date || "9999"));
     const multi = rows.length > 1 || rows.some((r) => r.eq);
-    const st = (x) => (x.paid ? chip("paid", "good") : x.hand ? chip("changed by hand", "warn") : chip("planned", "info"));
+    const st = (x) => (x.paid ? chip("paid", "good") : Number(x.w.paid) > 0.5 ? chip(`${money(x.w.paid)} spent, ${money(x.amount - x.w.paid)} left`, "info") : x.hand ? chip("changed by hand", "warn") : chip("planned", "info"));
     const many = cells.length > 8, allKey = `${key}:plan`, showAll = !!ui.all[allKey];
     const plan = cells.length ? `<div class="sp-win" style="max-height:${showAll || !many ? "none" : "260px"}"><table class="sp-tbl"><thead><tr><th>Date</th>${multi ? "<th>For</th>" : ""}<th class="n">Amount</th><th>Expected paid</th><th>Basis</th><th>Status</th><th></th></tr></thead><tbody>
         ${cells.map(({ r, c: x }) => `<tr data-sp-row="expinst:${x.id}"><td>${ieDate("exp", x.id, "week_of", x.date)}</td>${multi ? `<td>${r.eq ? `<button type="button" class="sp-est" data-est-pane="${esc(r.eq)}">#${esc((r.label.match(/#([^<]+)<\/button>/) || [])[1] || "")}</button>` : "Whole job"}</td>` : ""}<td class="n"><input class="sp-ie n" data-ie="amount" data-k="exp" data-id="${x.id}" data-num inputmode="decimal" value="${num2(x.amount)}" ${closed || x.paid ? "disabled" : ""}></td><td>${ieDate("exp", x.id, "expected_paid_date", x.w.expected_paid_date)}</td><td>${esc(x.sub || "")}</td><td>${st(x)}</td><td class="n">${closed || x.paid ? "" : `<button type="button" class="sp-delb" data-sp-delexp="${x.id}" title="Remove this row">✕</button>`}</td></tr>`).join("")}
@@ -1023,11 +1025,20 @@ function render(container, qboId, D, parts, ui, opts) {
         const off = r2(tot - tgt), kept = g.kept_total != null && Math.abs(Number(g.kept_total) - tot) < 0.5;
         const qs = g.estimate_qbo_id ? `?estimate_qbo_id=${encodeURIComponent(g.estimate_qbo_id)}` : "";
         const base = `/expenses/project/${encodeURIComponent(qboId)}/category/${encodeURIComponent(c.category)}`;
+        // 12/28: against the accepted estimates as they are today. Short with nothing
+        // left to schedule (it's already spent), or on a closed job, isn't a to-do.
+        const word = `Schedule ${off > 0 ? "over" : "short"} ${money(Math.abs(off))}`;
+        const why = `The accepted estimates have ${money(tgt)} of ${c.category}${g.doc ? ` on #${g.doc}` : ""}. The rows come to ${money(tot)}.`;
+        const part = off < 0 ? r2(-off - (Number(c.not_scheduled) || 0)) : 0;   // the part of the gap QuickBooks already covers
+        const done = closed || (off < 0 && !(Number(c.not_scheduled) > 0.5));
         rows.push({ key: `exp:${c.category}:${g.estimate_qbo_id || ""}`, eq: g.estimate_qbo_id || null, cells, total: tot,
           label: `<b>${esc(c.category)}</b>${g.doc ? ` · <button type="button" class="sp-est" data-est-pane="${esc(g.estimate_qbo_id)}">#${esc(g.doc)}</button>` : ""}`,
           sub: `est. ${money(c.estimated)} · spent ${money(c.actual)}${c.timing_note ? ` · ${esc(c.timing_note)}` : ""}`,
-          check: Math.abs(off) <= 1 || !tgt ? chip("Adds up", "good") : kept ? chip(`${off > 0 ? "Over" : "Short"} ${money(Math.abs(off))}, kept`, "quiet")
-            : chip(`${off > 0 ? "Over" : "Short"} ${money(Math.abs(off))}`, "bad") + (closed ? "" : ` <button type="button" class="sp-link" style="font-size:11px" data-sp-post="${base}/rebalance${qs}">Re-balance</button> <button type="button" class="sp-link" style="font-size:11px" data-sp-post="${base}/keep${qs}">Keep it</button>`),
+          check: !tgt ? (tot > 1 ? chip("Not on the accepted estimates", "warn") : "")
+            : Math.abs(off) <= 1 ? chip("Adds up", "good", `title="${esc(why)}"`)
+            : kept ? chip(`${word}, kept`, "quiet", `title="${esc(why)}"`)
+            : done ? chip(closed ? word : `${word}, already spent`, "quiet", `title="${esc(why)}"`)
+            : chip(part > 1 && groups.length === 1 ? `${word}, ${money(part)} of it spent` : word, "bad", `title="${esc(why)}"`) + (closed ? "" : ` <button type="button" class="sp-link" style="font-size:11px" data-sp-post="${base}/rebalance${qs}">Re-balance</button> <button type="button" class="sp-link" style="font-size:11px" data-sp-post="${base}/keep${qs}">Keep it</button>`),
           add: closed ? "" : `<button type="button" class="sp-link" style="font-size:11.5px" data-sp-post="${base}/installment${qs}">+ row</button>` });
       }
     }
