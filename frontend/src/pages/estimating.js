@@ -392,8 +392,10 @@ function questionCtx() {
     f, row, sets, base: baseSet(), areas, r, existing, practice: pr, drafts: W.draftRows, isFrameLine, itemOf,
     lines: (W.q?.lines || []).filter(l => l.line_kind === "productivity"),
     worked: ex && W.sess.data.scope_applied ? (ex.scope_items || []).filter(i => i.quantity_basis === "calculated" && i.quantity > 0) : [],
+    assumed: ex && W.sess.data.scope_applied ? (ex.scope_items || []).filter(i => i.assumption && i.productivity_item_id) : [],
+    scoped: !!W.q && (!ex || !!W.sess.data.scope_applied),
     travelHint: pr.travel || "", priceKey: String(Math.round(r?.price || 0)),
-    adderHint: (r && r.laborDays > 0 && r.laborDays <= 1 && pr.adder_small) || pr.adder || "The standard is 5%. Go higher for teardowns, live buildings, tight sites and unknowns.",
+    adderHint: pr.adder || "The standard is 5%. Go higher for teardowns, live buildings, tight sites and unknowns.",
     priceHint: m && each ? `This quote is ${m$(each)} per labor day. Similar ${W.similar.median_basis === "won" ? "won " : ""}jobs ran about ${m$(m)}.` : "No similar jobs to compare with yet, so check the parts of the price below.",
     setF, patchEstimate, patchSet, ...ACTIONS,
   };
@@ -486,7 +488,7 @@ const ACTIONS = {
     if (W.q && item && !have.length && num(F().frame_count) > 0) await addScope(baseSet(), item, num(F().frame_count), "Frames our crew assembles");
   },
   async setAnchors(v) {
-    const mine = (d) => d.part === "anchor" && d.action !== "remove";
+    const mine = (d) => d.part === "anchor" && d.action !== "remove" && !d.itemId;
     const set = setsList().find(s => W.draftRows.some(d => mine(d) && d.setId === s.id)) || curSet();
     const have = (W.q?.lines || []).filter(l => l.section_code === "anchors");
     if (W.draftRows.some(mine)) setDrafts(W.draftRows.filter(d => !mine(d)));
@@ -501,7 +503,8 @@ const ACTIONS = {
     const set = baseSet();
     if (v === "no" && set && !materialLine(set, /^anchors\b/i)) {
       const mine = (W.q?.lines || []).filter(l => l.section_code === "anchors"), qty = mine.reduce((s, l) => s + num(l.qty), 0);
-      const size = mine.map(l => itemOf(l)?.item_name || "").join(" "), sells = /3\/4/.test(size) ? 3.5 : /5\/8/.test(size) ? 2.85 : 1.75;
+      const each = (l) => { const s = itemOf(l)?.item_name || ""; return /3\/4/.test(s) ? 3.5 : /5\/8/.test(s) ? 2.85 : 1.75; };
+      const sells = qty ? mine.reduce((t, l) => t + num(l.qty) * each(l), 0) / qty : 1.75;
       const margin = num(W.q?.row?.rack_install_profit_target) / 100;
       await saveMaterial(set, null, { label: "Anchors", qty, unit_price: Math.round(sells * (1 - margin) * 100) / 100 });
     }
@@ -693,7 +696,7 @@ function goStep(n) {
   if (n === W.step) return;
   if (n === 5 && !W.sess.data.price_reviewed && W.q) { W.sess.data.price_reviewed = true; saveSession({ price_reviewed: true }); }
   W.step = n; W.nudged = null; W.reopen.clear();
-  saveSession({});
+  saveSession({}); loadPractice(400);
   renderRail(); renderMain(); renderNav(); renderPanel();
   const top = $("#etx"); if (top) top.scrollIntoView({ block: "start", behavior: "smooth" });
 }
@@ -902,7 +905,7 @@ function loadPractice(ms = 0) {
     const f = F(), row = W.q?.row || {}, sid = W.sid, p = new URLSearchParams();
     const add = (k, v) => { if (v) p.set(k, v); };
     add("city", row.project_city || f.city); add("state", row.project_state || f.state); add("work", (f.work_types || []).join(","));
-    add("cold", setsList().some(s => /freezer/i.test(s.installation_environment || "")) || /freezer/.test(f.environment || "") ? "1" : ""); add("tall", f.rack_tall === "yes" ? "1" : "");
+    add("cold", setsList().some(s => /freezer/i.test(s.installation_environment || "")) || /freezer/.test(f.environment || "") ? "1" : ""); add("days", W.r?.laborDays || "");
     let r = null; try { r = await api(`/estimating/practice?${p}`); } catch (_) { /* the questions still show */ }
     if (!W || W.sid !== sid || !onPage()) return;
     const was = JSON.stringify(W.practice); W.practice = r;
@@ -1022,6 +1025,7 @@ function scopeLines(b = baseSet()) {
   return (W.q?.lines || []).filter(l => b && l.metric_set_id === b.id && l.line_kind === "productivity" && SECTION_CATEGORY[l.section_code])
     .sort((x, y) => (x.sort_order ?? 0) - (y.sort_order ?? 0) || x.id - y.id);
 }
+const OWN = `<option value="own">Not on the list: use my own rate</option>`;
 function itemOptions(cat, cur) {
   const list = catalogFor(cat);
   return `<option value="">Pick the item…</option>` + list.map(p => `<option value="${p.id}" ${String(p.id) === String(cur) ? "selected" : ""}>${esc(p.item_name)}${p.unit ? " (" + esc(p.unit) + ")" : ""}</option>`).join("");
@@ -1047,7 +1051,7 @@ function step3() {
   const lineRow = (l) => `
     <tr data-line="${l.id}">
       <td><select class="input etx-sel" data-lcat data-guard aria-label="Category">${CATS.map(c => `<option ${c === SECTION_CATEGORY[l.section_code] ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-      <td><select class="input etx-sel" data-litem data-guard aria-label="Item">${itemOptions(SECTION_CATEGORY[l.section_code], l.productivity_rate_id)}</select>${l.notes && !String(l.notes).startsWith("auto:") ? `<div class="etx-hint">${esc(l.notes)}</div>` : ""}</td>
+      <td><select class="input etx-sel" data-litem data-guard aria-label="Item">${l.productivity_rate_id ? itemOptions(SECTION_CATEGORY[l.section_code], l.productivity_rate_id) : `<option value="own" selected>${esc(l.label || "Own rate")} (${d1(l.custom_std_per_day)} a day)</option>` + itemOptions(SECTION_CATEGORY[l.section_code], null).replace("Pick the item…", "Switch to a listed item…")}</select>${l.notes && !String(l.notes).startsWith("auto:") ? `<div class="etx-hint">${esc(l.notes)}</div>` : ""}</td>
       <td><input type="number" min="0" step="any" class="input etx-n" data-lqty value="${esc(l.qty ?? "")}" aria-label="Quantity"></td>
       <td class="etx-num" data-line-days="${l.id}">${lineDaysHtml(l)}</td>
       <td><button type="button" class="etx-x" data-ldel="${l.id}" data-guard aria-label="Remove line">×</button></td>
@@ -1055,9 +1059,9 @@ function step3() {
   const draftRow = (d) => `
     <tr data-draft="${d.key}" class="etx-draft">
       <td><select class="input etx-sel" data-dcat data-guard aria-label="Category">${CATS.map(c => `<option ${c === d.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-      <td><select class="input etx-sel" data-ditem data-guard aria-label="Item">${itemOptions(d.category, d.itemId)}</select>${d.hint ? `<div class="etx-hint">RFQ: ${esc(d.hint)}</div>` : ""}</td>
+      <td><select class="input etx-sel" data-ditem data-guard aria-label="Item">${itemOptions(d.category, d.itemId)}${d.itemId === "own" ? OWN.replace("<option", "<option selected") : OWN}</select>${d.itemId === "own" ? `<div class="etx-row" style="margin-top:4px"><input type="number" min="0" step="any" class="input etx-n" data-drate value="${esc(d.rate || "")}" placeholder="how many a day" aria-label="How many a crew does in a day"><span class="etx-mut">a day for one crew</span></div>` : ""}${d.hint ? `<div class="etx-hint">RFQ: ${esc(d.hint)}</div>` : ""}</td>
       <td><input type="number" min="0" step="any" class="input etx-n" data-dqty value="${esc(d.qty ?? "")}" placeholder="count" aria-label="Quantity"></td>
-      <td class="etx-num etx-mut">${d.itemId ? "needs a count" : "pick an item"}</td>
+      <td class="etx-num etx-mut">${d.itemId === "own" ? "needs a rate and a count" : d.itemId ? "needs a count" : "pick an item"}</td>
       <td><button type="button" class="etx-x" data-ddel="${d.key}" aria-label="Remove line">×</button></td>
     </tr>`;
   const mats = linesOf(set).filter(l => l.section_code === "materials_rack_install");
@@ -1083,6 +1087,7 @@ function step3() {
         <td class="etx-num"><b>${d1(days.s)}</b> / <b>${d1(days.a)}</b></td><td></td></tr></tfoot>
     </table></div>
     ${frames ? `<div class="etx-mut">${d1(frames)} frames in the RFQ${f.frames_arrive === "knocked_down" ? "." : ", with no labor line because they come assembled."}</div>` : ""}
+    ${(f.no_labor || []).length ? `<div class="etx-mut">No separate labor for: ${esc(f.no_labor.join(", "))}.</div>` : ""}
     <label class="etx-f wide"><span>Scope of work for the PDF (BOM summary)</span><textarea class="input" rows="4" data-f="bom" placeholder="e.g. 400 × 96in x 4in teardrop beams, 120 frames 42x288, 400 wire decks">${esc(f.bom || "")}</textarea></label>
 
     <div class="etx-sub"><div class="etx-k">Equipment and materials${setsList().length > 1 ? `: ${esc(setName(set))}` : ""}</div>
@@ -1124,7 +1129,7 @@ async function applyScope(skip = false) {
     if (areas.length > 1) setF("base_area_name", areas[0].name);
     for (const a of areas.slice(1)) setOf.set(a.name, await newArea(a.name, { env: ENV_NAME[a.environment], sameTrip: F().same_trip !== "no" }));
     const drafts = [...W.draftRows];
-    let frames = 0;
+    let frames = 0; const small = [];
     for (const it of ex.scope_items || []) {
       if (it.part === "frame" && !it.productivity_item_id) { if (!it.optional && it.action !== "remove") frames += num(it.quantity); continue; }
       if (it.part === "anchor" && it.action === "remove") continue;      // the "old floor anchors" question covers these
@@ -1134,6 +1139,11 @@ async function applyScope(skip = false) {
         if (!setOf.has(nm)) setOf.set(nm, await newArea(nm, { option: true, env: set.installation_environment }));
         set = setOf.get(nm);
       }
+      if (it.part === "hardware" && !it.productivity_item_id) {
+        if (it.opi_supplies) await saveMaterial(set, null, { label: String(it.description || "Hardware").slice(0, 120), qty: num(it.quantity) || null, unit_price: 0 });
+        small.push(`${it.quantity ? d1(it.quantity) + " × " : ""}${it.description}`);
+        continue;
+      }
       const cat = CATEGORY_SECTION[it.category] ? it.category : null;
       const item = it.productivity_item_id ? (W.q.prodRates || []).find(p => p.id === it.productivity_item_id) : null;
       if (item && num(it.quantity) > 0) { await addScope(set, item, num(it.quantity), it.description || null); continue; }
@@ -1141,6 +1151,9 @@ async function applyScope(skip = false) {
                     qty: it.quantity || "", hint: it.description || "", part: it.part || "", action: it.action || "" });
     }
     if (frames) setF("frame_count", frames);
+    if (small.length) setF("no_labor", small);
+    const own = (ex.scope_items || []).filter(i => i.part === "anchor" && i.action !== "remove" && i.productivity_item_id && num(i.quantity) > 0);
+    if (own.length) { setF("anchor_scope", "rfq"); if (own.some(i => i.opi_supplies)) await ACTIONS.setAnchorSupply("no"); }
     setDrafts(drafts);
     if (ex.frames_arrive === "knocked_down" && frames) await ACTIONS.setFrames("knocked_down");
     await syncDrillBits();
@@ -1585,6 +1598,12 @@ function wireStep() {
     cat.addEventListener("change", () => { item.innerHTML = itemOptions(cat.value, null); });
     const save = async () => {
       const l = line(); if (!l || !item.value) return;
+      if (item.value === "own") {
+        await saveLine({ metric_set_id: l.metric_set_id, section_code: l.section_code, line_kind: "productivity", sort_order: l.sort_order ?? 0, productivity_rate_id: null,
+          custom_std_per_day: num(l.custom_std_per_day), custom_agg_per_day: num(l.custom_agg_per_day), qty: qty.value === "" ? null : Number(qty.value), label: l.label, notes: l.notes, qty_formula: null }, id);
+        refreshLive();
+        return;
+      }
       const p = (W.q.prodRates || []).find(x => String(x.id) === item.value);
       await saveLine({ metric_set_id: l.metric_set_id, section_code: CATEGORY_SECTION[p.category], line_kind: "productivity",
         sort_order: l.sort_order ?? 0, productivity_rate_id: p.id, qty: qty.value === "" ? null : Number(qty.value),
@@ -1601,12 +1620,23 @@ function wireStep() {
     const key = tr.getAttribute("data-draft");
     const d = () => W.draftRows.find(x => x.key === key);
     const cat = $("[data-dcat]", tr), item = $("[data-ditem]", tr), qty = $("[data-dqty]", tr);
-    cat.addEventListener("change", () => { d().category = cat.value; d().itemId = null; item.innerHTML = itemOptions(cat.value, null); });
+    cat.addEventListener("change", () => { d().category = cat.value; d().itemId = null; item.innerHTML = itemOptions(cat.value, null) + OWN; });
     qty.addEventListener("input", () => { d().qty = qty.value; });
     const commit = async () => {
       const dr = d(); if (!dr) return;
       dr.qty = qty.value; dr.itemId = item.value || null;
       setDrafts([...W.draftRows]);
+      const rate = $("[data-drate]", tr);
+      if (rate) dr.rate = rate.value;
+      if (dr.itemId === "own") {
+        if (!rate) { renderMain(); $(`tr[data-draft="${key}"] [data-drate]`)?.focus(); return; }
+        if (!(num(dr.qty) > 0) || !(num(dr.rate) > 0)) return;
+        setDrafts(W.draftRows.filter(x => x.key !== key));
+        await saveLine({ metric_set_id: curSet().id, section_code: CATEGORY_SECTION[cat.value] || "miscellaneous", line_kind: "productivity", sort_order: scopeLines().length, productivity_rate_id: null,
+          custom_std_per_day: num(dr.rate), custom_agg_per_day: Math.round(num(dr.rate) * 115) / 100, qty: num(dr.qty), label: (dr.hint || "Own rate").slice(0, 120), notes: null });
+        rerender();
+        return;
+      }
       if (!dr.itemId || !(num(dr.qty) > 0)) return;
       const p = (W.q.prodRates || []).find(x => String(x.id) === dr.itemId);
       setDrafts(W.draftRows.filter(x => x.key !== key));
@@ -1616,6 +1646,7 @@ function wireStep() {
     };
     item.addEventListener("change", commit);
     qty.addEventListener("change", commit);
+    $("[data-drate]", tr)?.addEventListener("change", commit);
   });
   $$("[data-ddel]", main).forEach(b => b.addEventListener("click", () => { setDrafts(W.draftRows.filter(x => x.key !== b.getAttribute("data-ddel"))); rerender(); }));
   // base-set attributes (lifts, labor-day override, trips, downtime, WG feet)
