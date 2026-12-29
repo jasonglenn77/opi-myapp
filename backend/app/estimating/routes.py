@@ -302,7 +302,7 @@ def _g(v: float) -> str:
     return f"{v:.2f}".rstrip("0").rstrip(".")
 
 
-def practice_for(city: str, state: str, work: list, cold: bool, skip: Optional[str] = None) -> dict:
+def practice_for(city: str, state: str, work: list, cold: bool, days: float = 0, skip: Optional[str] = None) -> dict:
     """Travel hours and extra time OPI used before, in words an estimator can act on.
     `skip` leaves one quote out (used when testing the tool against that quote)."""
     rows = [r for r in _practice_rows() if r["quote"] != str(skip or "")]
@@ -324,28 +324,33 @@ def practice_for(city: str, state: str, work: list, cold: bool, skip: Optional[s
     kind = ("relocation" if w & {"relocation", "reconfiguration"} or {"removal", "new_install"} <= w
             else "teardown" if "removal" in w else "install")
     label = {"relocation": "teardown-and-install and relocation", "teardown": "teardown", "install": "install"}[kind]
-    pool = [r["extra"] for r in rows if r["kind"] == kind]
+    same = [r for r in rows if r["kind"] == kind]
+    # Bigger jobs carry more extra time than one-day jobs, so compare with jobs of a similar size.
+    for lo, hi, size in ((0, 1, "of a day or less"), (1, 3, "of 1 to 3 days"), (3, 15, "of 3 to 15 days"), (15, 1e9, "over 15 days")):
+        near = [r for r in same if lo < r["days"] <= hi]
+        if lo < (days or 0) <= hi and len(near) >= 8:
+            same, label = near, f"{label} quotes {size}".replace("quotes quotes", "quotes")
+            break
+    else:
+        label += " quotes"
+    pool = [r["extra"] for r in same]
     if len(pool) >= 5:
         n, mid = len(pool), _mid(pool)
         low, high = sum(1 for x in pool if x <= 5), sum(1 for x in pool if x >= 20)
         out["adder_pct"] = mid
-        out["adder"] = (f"On {n} past {label} quotes the middle was {_g(mid)}%: {low} used 5% or less, {n - low - high} between, "
+        out["adder"] = (f"On {n} past {label}, the middle was {_g(mid)}%: {low} used 5% or less, {n - low - high} between, "
                         f"and {high} used 20% or more. Go higher for a live building, a tight site or unknowns.")
         if cold:
             c = [r["extra"] for r in rows if r["cold"]]
             if len(c) >= 5:
                 out["adder"] += f" The {len(c)} freezer jobs ran from {_g(min(c))}% to {_g(max(c))}%, on top of the freezer's own factor."
-    small = [r["extra"] for r in rows if 0 < r["days"] <= 1]
-    if len(small) >= 5:
-        out["adder_small"] = (f"On {len(small)} past jobs of a day or less, OPI used 5% or less on "
-                              f"{sum(1 for x in small if x <= 5)}. Go higher for a live building, a tight site or unknowns.")
     return out
 
 
 @router.get("/practice")
-def practice(city: str = "", state: str = "", work: str = "", cold: str = "",
+def practice(city: str = "", state: str = "", work: str = "", cold: str = "", days: float = 0,
              _user=Depends(require_capability(CAP))):
-    return practice_for(city, state, [w for w in work.split(",") if w], cold == "1")
+    return practice_for(city, state, [w for w in work.split(",") if w], cold == "1", days)
 
 
 # ── Similar past jobs (Pipeline history) ─────────────────────────────────────

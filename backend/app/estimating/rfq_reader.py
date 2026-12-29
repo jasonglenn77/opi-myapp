@@ -30,6 +30,8 @@ log = logging.getLogger("estimating.rfq")
 
 MODEL = "claude-opus-5-5"
 MAX_FILE_BYTES = 20 * 1024 * 1024      # per attachment
+MAX_EMAIL_BYTES = 45 * 1024 * 1024     # a whole .msg / .eml with its attachments inside
+PHOTO_SIDE = 1800                      # phone photos are shrunk to this before they're read
 MAX_TOTAL_BYTES = 28 * 1024 * 1024     # request cap is 32 MB once base64'd text is added
 MAX_TEXT_CHARS = 200_000               # pasted text / extracted spreadsheet text
 
@@ -43,7 +45,7 @@ CATEGORIES = ["Teardrop Racking", "Bolted Racking", "Wire Decking", "Anchors",
               "Wire Guidance", "Other"]
 WORK_TYPES = ["new_install", "removal", "relocation", "reconfiguration", "repair", "other"]
 ENVIRONMENTS = ["ambient", "freezer", "blast_freezer", "unknown"]
-PARTS = ["beam", "frame", "wire_deck", "anchor", "other"]
+PARTS = ["beam", "frame", "wire_deck", "anchor", "hardware", "other"]
 ACTIONS = ["install", "remove", "reposition", "relocate", "unknown"]
 QTY_BASIS = ["stated", "calculated", "not_stated"]
 FRAME_ITEMS = {"upright assembly"}     # catalog rows only for frames that arrive in pieces
@@ -109,18 +111,20 @@ SCHEMA = {
                     "category": {"type": "string", "enum": CATEGORIES},
                     "description": _s("The line as written in the RFQ/BOM, e.g. '96in x 4in step beams'."),
                     "area": _s("Name of the area this line belongs to, exactly as in `areas`."),
-                    "part": _enum(PARTS, "What the line is. Uprights and frames are 'frame'."),
+                    "part": _enum(PARTS, "What the line is. Uprights and frames are 'frame'; shims, bolts, clips, pins and tags with no labor item are 'hardware'."),
                     "action": _enum(ACTIONS, "What OPI does with it."),
                     "optional": {"type": "boolean", "description": "True only when the RFQ asks for it as an option or alternate, priced apart from the main work."},
                     "option_name": _s("Short name of the option, or empty."),
                     "quantity": {"type": "number", "description": "Pieces, counted in the catalog item's unit. 0 if it can't be known."},
                     "quantity_basis": _enum(QTY_BASIS, "stated = the RFQ gives the count; calculated = worked out from other numbers in the RFQ."),
                     "quantity_note": _s("For calculated counts, the arithmetic in one short line. Otherwise empty."),
+                    "assumption": _s("When the size or count wasn't given and you used OPI's usual one, say so in a few words, e.g. 'face height not given, used 4-5 in'. Otherwise empty."),
+                    "opi_supplies": {"type": "boolean", "description": "True only when the RFQ asks OPI to supply this material."},
                     "unit": _s("Unit as stated (each, pairs, bays, SF, LF ...)."),
                     "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                 },
                 "required": ["productivity_item_id", "category", "description", "area", "part", "action", "optional",
-                             "option_name", "quantity", "quantity_basis", "quantity_note", "unit", "confidence"],
+                             "option_name", "quantity", "quantity_basis", "quantity_note", "assumption", "opi_supplies", "unit", "confidence"],
             },
         },
         "pricing_basis": _enum(["fixed", "budgetary", "day_rate", "unknown"], "Day rate only when the customer asks for a daily price or a crew by the day."),
@@ -169,7 +173,7 @@ def _system_prompt(catalog: list[dict]) -> str:
         "anchors on diameter (T) and length (L). Teardrop (roll-formed) and bolted (structural) beams are different "
         "categories. Quantity is the piece count in the catalog unit (beams and decks are counted each; "
         "beam pairs count as 2). Mark a line low confidence when the match or the count is uncertain.\n"
-        "- Work counts out when the RFQ gives enough to do it (bays x levels x 2 beams, feet of row / bay width, "
+        "- Work counts out when the RFQ gives enough to do it (bays x levels x 2 beams, feet of row / (beam length + 3 in of upright) rounded down for bays, "
         "feet of decking / deck width, 'the same again in the freezer'), set quantity_basis to 'calculated' and show "
         "the arithmetic in quantity_note. A usual bay has 2 decks per beam level when beams are 8 to 12 ft long. "
         "If a needed number is missing, leave 0 and 'not_stated'.\n"
@@ -178,7 +182,17 @@ def _system_prompt(catalog: list[dict]) -> str:
         "- Uprights/frames: record them with part 'frame' and the count, but id 0. They normally arrive already "
         "assembled and OPI prices no separate labor for them. Use the Upright Assembly item only when the RFQ says "
         "the frames arrive knocked down or asks OPI to assemble them.\n"
-        "- Anchors: record the line even when the size isn't given (id 0). Never pick a size that isn't stated.\n"
+        "- When a size isn't given, use what OPI's estimators usually assume, still give the catalog id, and say so in "
+        "`assumption`: teardrop rack unless the RFQ says structural, bolted or C-channel; beam face height 4\"-5\"; beam "
+        "length 96\"; wire decks as deep as the frames and half the beam length wide; frame anchors 1/2\" x 5-1/2\"; anchors "
+        "for guards, column and post protectors 3/4\" x 4-1/2\". When the RFQ clearly includes anchors but gives no count, "
+        "use 2 per frame for teardrop and 4 for structural, basis 'calculated', and say so in `assumption`. When a teardown "
+        "or beam move gives pallet positions only, work the beams out from them.\n"
+        "- Never leave a beam, deck, anchor or spacer line without a catalog id just because a size is missing. Leave id 0 "
+        "only when no catalog item is that kind of product.\n"
+        "- Shims, bolts, sign clips, safety pins and similar small parts are part 'hardware', id 0, unless the catalog "
+        "has an item for them.\n"
+        "- Two separate quotes asked for in one email are separate areas, not options.\n"
         "- A line the RFQ calls an option, alternate or add-on has optional true, so it stays out of the base price. "
         "When two ways of doing the job are asked for, the first is the base and the second is the option.\n"
         "- Beams removed and beams re-set at new heights are separate lines (action remove / reposition).\n"
@@ -236,6 +250,21 @@ def _heic_to_jpeg(data: bytes) -> Optional[bytes]:
         return None
 
 
+def _shrink(data: bytes, ext: str) -> tuple[bytes, str]:
+    """A big phone photo as a smaller JPEG; anything already small, or unreadable, as it is."""
+    if len(data) < 1_500_000:
+        return data, ext
+    try:
+        from PIL import Image, ImageOps
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        img.thumbnail((PHOTO_SIDE, PHOTO_SIDE))
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=85)
+        return (buf.getvalue(), ".jpg") if buf.tell() < len(data) else (data, ext)
+    except Exception:  # noqa: BLE001 - send the original
+        return data, ext
+
+
 def read_email(name: str, data: bytes) -> dict:
     """An .eml or Outlook .msg as {from, to, cc, date, subject, body, attachments}."""
     if _ext(name) == ".msg":
@@ -289,6 +318,7 @@ def file_blocks(name: str, data: bytes, depth: int = 0) -> tuple[list[dict], Opt
                              "data": base64.standard_b64encode(data).decode("ascii")},
                   "title": name[:200]}], None)
     if ext in IMAGE_TYPES:
+        data, ext = _shrink(data, ext)
         return ([{"type": "text", "text": label},
                  {"type": "image", "source": {"type": "base64", "media_type": IMAGE_TYPES[ext],
                                               "data": base64.standard_b64encode(data).decode("ascii")}}], None)
@@ -385,6 +415,8 @@ def normalize(raw: dict, catalog_ids: set[int], frame_ids: frozenset | set = fro
             "option_name": _str(it.get("option_name"), 60),
             "quantity_basis": _pick(it.get("quantity_basis"), QTY_BASIS, "not_stated" if not qty else "stated"),
             "quantity_note": _str(it.get("quantity_note"), 200),
+            "assumption": _str(it.get("assumption"), 160),
+            "opi_supplies": it.get("opi_supplies") is True,
             "productivity_item_id": pid if pid in catalog_ids else 0,
             "category": _pick(it.get("category"), CATEGORIES, "Other"),
             "description": _str(it.get("description"), 300),
@@ -439,6 +471,11 @@ def _client():
     return anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"].strip(), timeout=180.0, max_retries=2)
 
 
+def _came_back_empty(f: dict) -> bool:
+    """A summary but nothing filled in: the reply stopped short, not an empty RFQ."""
+    return bool(f["summary"]) and not (f["scope_items"] or f["contact_name"] or f["customer_company"] or f["work_types"])
+
+
 def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], client=None) -> dict:
     """text: pasted email; files: [(filename, bytes)]; catalog: productivity_rates rows.
     `client` lets tests pass a stub with .beta.messages.create()."""
@@ -451,11 +488,20 @@ def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], cli
 
     blocks, skipped, total = [], [], 0
     for name, data in files:
-        total += len(data)
-        if len(data) > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
+        if len(data) > (MAX_EMAIL_BYTES if _ext(name) in (".msg", ".eml") else MAX_FILE_BYTES):
             skipped.append({"name": name, "reason": "too large"})
             continue
         b, why = file_blocks(name, data)
+        # What counts is what's sent on: photos are shrunk and an email's logos dropped.
+        room = []
+        for x in b:
+            size = len((x.get("source") or {}).get("data") or x.get("text") or "") * 3 // 4
+            if total + size > MAX_TOTAL_BYTES:
+                skipped.append({"name": f"part of {name}", "reason": "too large"})
+                continue
+            total += size
+            room.append(x)
+        b = room
         if why:
             skipped.append({"name": name, "reason": why})
         blocks.extend(b)
@@ -468,8 +514,9 @@ def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], cli
 
     import anthropic
     client = client or _client()
-    try:
-        message = client.beta.messages.create(
+
+    def ask():
+        return client.beta.messages.create(
             model=MODEL,
             max_tokens=20000,
             betas=["server-side-fallback-2026-07-01"],
@@ -478,6 +525,16 @@ def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], cli
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
             messages=[{"role": "user", "content": blocks}],
         )
+
+    ids = {int(c["id"]) for c in catalog}
+    frame_ids = {int(c["id"]) for c in catalog if (c["item_name"] or "").strip().lower() in FRAME_ITEMS}
+    try:
+        result = parse_message(ask(), ids, frame_ids)
+        if result["ok"] and _came_back_empty(result["fields"]):
+            log.warning("read_rfq came back nearly empty; asking once more")
+            again = parse_message(ask(), ids, frame_ids)
+            if again["ok"]:
+                result = again
     except anthropic.BadRequestError as e:
         log.warning("read_rfq bad request status=%s", getattr(e, "status_code", None))
         return {"ok": False, "reason": "error", "skipped": skipped,
@@ -498,7 +555,5 @@ def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], cli
         log.warning("read_rfq connection error")
         return {"ok": False, "reason": "error", "skipped": skipped,
                 "message": "Couldn't reach Claude. Try again, or type the values."}
-    result = parse_message(message, {int(c["id"]) for c in catalog},
-                           {int(c["id"]) for c in catalog if (c["item_name"] or "").strip().lower() in FRAME_ITEMS})
     result["skipped"] = skipped
     return result

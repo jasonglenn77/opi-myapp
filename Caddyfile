@@ -5,7 +5,13 @@ app.onpointinstallers.com {
     @api path /api/*
     reverse_proxy @api backend:8000
 
-    request_body {
+    # An RFQ email saved from Outlook carries its photos and drawings inside.
+    @rfq path /api/estimating/read-rfq /api/documents/opportunity/*
+    request_body @rfq {
+        max_size 50MB
+    }
+    @other not path /api/estimating/read-rfq /api/documents/opportunity/*
+    request_body @other {
         max_size 20MB
     }
 
