@@ -1,6 +1,6 @@
-// Estimating (new) — the guidance content: the six steps, the "questions to ask"
-// at each one, a short reference note, and the exception cards. Plain data so it
-// can grow without touching the page: add a step prompt or a RULES entry here.
+// Estimating (new) — the guidance content: the six steps, a short reference note for
+// each, and the exception cards. The questions live in estimating-questions.js.
+// Plain data so it can grow without touching the page: add a RULES entry here.
 //
 // A rule: { id, step, sev: "bad" | "warn" | "info", test(ctx) → false | { title, body } }.
 // ctx = { f: session answers, row: estimate row (or null before the quote exists),
@@ -12,59 +12,26 @@ const money = (v) => "$" + Math.round(n(v)).toLocaleString("en-US");
 export const STEPS = [
   {
     n: 1, key: "rfq", title: "RFQ in", sub: "Paste or type what the customer sent",
-    ask: [
-      "Is this a firm bid or budgetary pricing?",
-      "When is the quote due back, and who gets it?",
-      "Are drawings and a bill of materials attached? If not, ask for them.",
-    ],
     ref: "Log the RFQ the day it arrives: the Pipeline's 24-hour clock starts when it is received. Attachments you add here are filed in the job's “1 Request for Quote” folder.",
   },
   {
     n: 2, key: "site", title: "Customer & site", sub: "Who it's for, where, and how far",
-    ask: [
-      "Who is the end user, and is the building operating while we work?",
-      "Union, prevailing wage, badging or a safety orientation?",
-      "Site hours: days, nights, weekends? Any blackout dates?",
-      "Where do lifts get delivered, and is there laydown space?",
-    ],
     ref: "One-way travel time sets the labor rate (local is 1 hour or less), lodging and the travel days per crew (the travel-day step table). Saving this step logs the RFQ on the Pipeline and opens the quote.",
   },
   {
     n: 3, key: "scope", title: "Scope", sub: "What we're installing, and with what",
-    ask: [
-      "Teardrop (roll-formed) or bolted (structural)? Beam lengths and face heights?",
-      "Who supplies the anchors, and what size? Slab thickness?",
-      "Any removal or relocation of existing rack first?",
-      "Rack over 25 ft? Are electric or propane lifts allowed?",
-    ],
     ref: "Each line's days = quantity ÷ the productivity rate per day (standard or aggressive), from the rate tables frozen on this quote when it was started.",
   },
   {
     n: 4, key: "crew", title: "Crew & schedule", sub: "Crews, pace and dates",
-    ask: [
-      "Requested start date, and any hard finish date?",
-      "Is there room (and work) for more than one crew?",
-      "Phased work, or more than one trip (mobilization)?",
-      "Downtime risk: waiting on material or other trades?",
-    ],
     ref: "Tab labor days = production days plus the project-time adder (5% when on), times the environment factor, rounded up to the half day. Duration = (rack days + downtime) ÷ crews + wire-guidance days.",
   },
   {
     n: 5, key: "price", title: "Price review", sub: "Price, margin and a sanity check",
-    ask: [
-      "Does the margin hold at the targets (rack 42%, rentals 30%)?",
-      "Is the price in line with similar past jobs?",
-      "Round up or discount? Write down why.",
-    ],
     ref: "Price to customer is the sum of the seven QuickBooks bundles (Installation, Rentals, Wire Guidance, WG Additional, Mobilization, Remobilization, Downtime), each marked up to its margin target: the same engine as the Estimate page and OPI's workbook.",
   },
   {
     n: 6, key: "deliver", title: "Deliver", sub: "The PDF, the Pipeline and the follow-up",
-    ask: [
-      "Is the scope / BOM description on the PDF right, with exclusions?",
-      "Do the payment terms and stipulations fit this customer?",
-      "Who receives it, and when do we follow up?",
-    ],
     ref: "Save & send files the PDF in the job's “4 Quotes” folder, updates the Pipeline row (value, OH&P, labor and travel days; stage to Sent) and locks this revision. Start a new revision on the Estimate page to change it later.",
   },
 ];
@@ -93,12 +60,15 @@ export const RULES = [
     test: ({ f, lines }) => (yes(f.multi_level) || (lines || []).some(l => l.section_code === "mezz_pick_modules" && n(l.qty) > 0)) && { title: "Multi-level or mezzanine", body: "Check stairs, handrail, decking, kick plate and fall protection lines; lifts may need to reach higher." } },
   { id: "seismic", step: 3, sev: "warn",
     test: ({ f, row }) => (yes(f.seismic) || HIGH_SEISMIC.has(String(row?.project_state || f.state || "").toUpperCase())) && { title: "Seismic zone", body: "Seismic jobs often need larger or more anchors, base plates and special inspection. Confirm the anchor spec and count." } },
-  { id: "anchors", step: 3, sev: "info",
-    test: ({ f, lines }) => !["yes", "no"].includes(f.anchors_by_customer) && (lines || []).some(l => l.line_kind === "productivity" && n(l.qty) > 0) && { title: "Who supplies the anchors?", body: "Not stated yet. If OPI supplies them, add them under Materials." } },
   { id: "removal", step: 3, sev: "warn",
-    test: ({ f }) => (f.work_types || []).some(w => w === "removal" || w === "relocation") && { title: "Removal or relocation in scope", body: "Price the teardown quantities as their own lines (or as an Option in the full workspace), and think about banding and a dumpster." } },
-  { id: "permits", step: 3, sev: "info",
-    test: ({ f }) => yes(f.permits) && { title: "Permits are on us", body: "Add the permit fee and runner time as a Materials line so it carries OH&P." } },
+    test: ({ f }) => (f.work_types || []).some(w => w === "removal" || w === "relocation") && { title: "Removal or relocation in scope", body: "Material that comes down and goes back up needs a line for each: one to take it down, one to put it up." } },
+  { id: "unpriced", step: 3, sev: "warn",
+    test: ({ lines }) => {
+      const l = (lines || []).filter(x => x.line_kind === "free_form" && n(x.qty) > 0 && !n(x.unit_price) && !n(x.ext_cost));
+      return l.length > 0 && { title: "A material has no price", body: `${l.map(x => x.label || "Material").join(", ")}: enter the cost each under Materials on step 3.` };
+    } },
+  { id: "permits", step: 3, sev: "warn",
+    test: ({ f, lines }) => yes(f.permits) && !(lines || []).some(x => /permit/i.test(x.label || "") && n(x.ext_cost) > 0) && { title: "Permits are on us", body: "Add the permit fee and runner time as a Materials line so it carries OH&P." } },
   { id: "tall", step: 3, sev: "info",
     test: ({ row }) => /taller/i.test(row?.rack_height || "") && { title: "Rack over 25 ft", body: "Lifts are priced at the taller-than-25-ft rental rates." } },
   { id: "cold", step: 3, sev: "warn",

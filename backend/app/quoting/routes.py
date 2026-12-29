@@ -685,6 +685,7 @@ def create_metric_set(req: MetricSetCreate, _user=Depends(get_current_user)):
 # every input change.
 # ---------------------------------------------------------------------------
 class MetricSetAttrsPatch(BaseModel):
+    label:                               Optional[str]    = None   # area / option name
     is_enabled:                          Optional[int]    = None   # 0 / 1 toggle from the Review tab
     mobilizations:                       Optional[float]  = None
     estimate_type_override:              Optional[str]    = None
