@@ -330,6 +330,8 @@ function renderTop() {
   $("#etxLock").innerHTML = locked() ? `<div class="etx-banner">This revision was sent and is locked. Everything below is read-only. To change it, start a new revision in the <a href="#/estimate/${W.q.estimateId}/general">full workspace</a>.</div>` : "";
 }
 
+// Nothing read or typed yet: too early for questions.
+const unread = () => !W.q && !F().project_title && !W.sess.data.rfq?.extracted;
 function stepState(n) {
   const f = F(), row = W.q?.row;
   if (n === 1) return (f.project_title || W.sess.data.rfq?.extracted || W.sess.data.rfq?.text) ? "done" : "todo";
@@ -344,7 +346,7 @@ function stepState(n) {
 function renderRail() {
   if (!onPage()) return;
   const exc = currentExceptions();
-  const openQs = locked() ? [] : openRequired(questionCtx()).filter(o => W.q || o.q.step < 3);
+  const openQs = locked() ? [] : openRequired(questionCtx()).filter(o => !unread() && (W.q || o.q.step < 3));
   $("#etxRail").innerHTML = STEPS.map(s => {
     const st = W.step === s.n ? "cur" : stepState(s.n);
     const flags = exc.filter(x => x.step === s.n && !isAck(x.id) && x.sev !== "info").length + openQs.filter(o => o.q.step === s.n).length;
@@ -363,7 +365,7 @@ function renderNav() {
   if (!onPage()) return;
   const s = W.step;
   const next = s < 6 ? STEPS[s] : null;
-  const left = locked() || (s > 2 && !W.q) ? 0 : openRequired(questionCtx(), s).length;
+  const left = locked() || unread() || (s > 2 && !W.q) ? 0 : openRequired(questionCtx(), s).length;
   let nextBtn = "";
   if (s === 2 && !W.q) nextBtn = `<button class="btn-primary" data-act="start">Log the RFQ and open the quote →</button>`;
   else if (next && left && W.nudged !== s) nextBtn = `<span class="etx-nav-r"><small>${left} question${left === 1 ? "" : "s"} left on this step</small><button class="btn-primary" data-act="nextq">Next: ${esc(next.title)} →</button></span>`;
@@ -502,7 +504,8 @@ const ACTIONS = {
     setF("anchors_by_customer", v);
     const set = baseSet();
     if (v === "no" && set && !materialLine(set, /^anchors\b/i)) {
-      const mine = (W.q?.lines || []).filter(l => l.section_code === "anchors"), qty = mine.reduce((s, l) => s + num(l.qty), 0);
+      const priced = new Set(setsList().filter(inPrice).map(s => s.id));
+      const mine = (W.q?.lines || []).filter(l => l.section_code === "anchors" && priced.has(l.metric_set_id)), qty = mine.reduce((s, l) => s + num(l.qty), 0);
       const each = (l) => { const s = itemOf(l)?.item_name || ""; return /3\/4/.test(s) ? 3.5 : /5\/8/.test(s) ? 2.85 : 1.75; };
       const sells = qty ? mine.reduce((t, l) => t + num(l.qty) * each(l), 0) / qty : 1.75;
       const margin = num(W.q?.row?.rack_install_profit_target) / 100;
@@ -547,7 +550,7 @@ const ACTIONS = {
   async setLiftCount(v) {
     setF("lift_count", v);
     const [sc, fk] = String(v).split("-").map(Number);
-    for (const s of setsList().filter(x => x.kind === "base" || F().share_lifts !== "yes")) await patchSet(s, { scissor_lifts_per_crew: sc, forklifts_per_crew: fk });
+    for (const s of setsList().filter(x => x.kind === "base" || (inPrice(x) ? F().share_lifts !== "yes" : num(x.mobilizations) > 0))) await patchSet(s, { scissor_lifts_per_crew: sc, forklifts_per_crew: fk });
   },
   async setTall(v) { setF("rack_tall", v); if (W.q) await patchEstimate({ rack_height: v === "yes" ? "Taller than 25' (300\")" : "Shorter than 25' (300\")" }); },
   async setPower(v) { setF("equipment_power", v); if (W.q) await patchEstimate({ equipment_requirement: v === "electric" ? "Electric" : "LP (Liquid Propane)" }); },
@@ -555,7 +558,7 @@ const ACTIONS = {
     setF("lifts_by_customer", v);
     for (const s of setsList()) {
       if (v !== "no") await patchSet(s, { scissor_lifts_per_crew: 0, forklifts_per_crew: 0 });
-      else if ((s.kind === "base" || F().share_lifts !== "yes") && !num(s.scissor_lifts_per_crew) && !num(s.forklifts_per_crew)) await patchSet(s, { scissor_lifts_per_crew: 2, forklifts_per_crew: 1 });
+      else if ((s.kind === "base" || (inPrice(s) ? F().share_lifts !== "yes" : num(s.mobilizations) > 0)) && !num(s.scissor_lifts_per_crew) && !num(s.forklifts_per_crew)) await patchSet(s, { scissor_lifts_per_crew: 2, forklifts_per_crew: 1 });
     }
   },
   async setDayRate(v) {
@@ -683,7 +686,7 @@ function renderMain() {
   const body = [null, step1, step2, step3, step4, step5, step6][W.step]();
   $("#etxMain").innerHTML = `
     <div class="etx-sh"><span class="etx-sn">Step ${s.n} of 6</span><h2>${esc(s.title)}</h2><span class="etx-mut">${esc(s.sub)}</span></div>
-    ${W.step === 1 && !F().project_title && !W.sess.data.rfq?.extracted ? "" : guideHtml(W.step)}
+    ${W.step === 1 && unread() ? "" : guideHtml(W.step)}
     <div class="etx-body" data-body>${body}</div>`;
   wireStep();
   wireQuestions($("#etxMain"));
@@ -1107,10 +1110,13 @@ function step3() {
     </div>`;
 }
 
-async function newArea(label, { option = false, env = null, sameTrip = true } = {}) {
+// An add-on option uses the crew and lifts already on site; an alternate (`instead`)
+// is the whole job done another way, so it carries its own trip and lifts.
+async function newArea(label, { option = false, instead = false, env = null, sameTrip = true } = {}) {
   const r = await api("/quoting/metric-sets", { method: "POST", body: JSON.stringify({ estimate_id: W.q.estimateId, kind: "option", label }) });
   const b = baseSet(), patch = { scissor_lifts_per_crew: num(b?.scissor_lifts_per_crew), forklifts_per_crew: num(b?.forklifts_per_crew) };
-  if (sameTrip) patch.mobilizations = 0;
+  if (sameTrip && !instead) patch.mobilizations = 0;
+  if (option && !instead) { patch.scissor_lifts_per_crew = 0; patch.forklifts_per_crew = 0; }
   if (option) patch.is_enabled = 0;
   if (env && env !== "Ambient") patch.installation_environment = env;
   await api(`/quoting/metric-sets/${r.id}`, { method: "PATCH", body: JSON.stringify(patch) });
@@ -1135,8 +1141,8 @@ async function applyScope(skip = false) {
       if (it.part === "anchor" && it.action === "remove") continue;      // the "old floor anchors" question covers these
       let set = setOf.get(it.area) || baseSet();
       if (it.optional) {
-        const nm = `Option: ${it.option_name || it.description || "extra work"}`.slice(0, 60);
-        if (!setOf.has(nm)) setOf.set(nm, await newArea(nm, { option: true, env: set.installation_environment }));
+        const instead = it.option_type === "instead", nm = `${instead ? "Instead" : "Option"}: ${it.option_name || it.description || "extra work"}`.slice(0, 60);
+        if (!setOf.has(nm)) setOf.set(nm, await newArea(nm, { option: true, instead, env: set.installation_environment }));
         set = setOf.get(nm);
       }
       if (it.part === "hardware" && !it.productivity_item_id) {
@@ -1369,7 +1375,7 @@ function renderPanel() {
   const exc = currentExceptions();
   const open = exc.filter(x => !isAck(x.id));
   const sim = W.similar?.jobs || [];
-  const openN = locked() ? 0 : openRequired(questionCtx()).length, asks = customerQuestions();
+  const openN = locked() || unread() ? 0 : openRequired(questionCtx()).length, asks = customerQuestions();
   const price = r ? `
       <div class="etx-k">Price to customer</div>
       <div class="etx-pv">${m$(r.price)}</div>
