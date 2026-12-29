@@ -17,6 +17,7 @@ sync + lock calls. This package only adds:
   DELETE /api/estimating/sessions/{id}       forget the session (never the quote)
   POST   /api/estimating/sessions/{id}/start create the Pipeline row + quote (or attach one)
   POST   /api/estimating/read-rfq            Claude reads pasted text + attachments
+  GET    /api/estimating/practice            travel hours + extra time OPI's workbooks used
   GET    /api/estimating/similar             similar past jobs from the Pipeline history
 
 Session `data` (JSON) holds the intake: {"rfq": {...}, "f": {...answers...},
@@ -24,7 +25,9 @@ Session `data` (JSON) holds the intake: {"rfq": {...}, "f": {...answers...},
 """
 import json
 import math
+import os
 import re
+from functools import lru_cache
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -279,6 +282,66 @@ async def read_rfq(text_in: str = Form("", alias="text"), files: List[UploadFile
         catalog = _catalog(conn)
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(rfq_reader.read_rfq, text_in, blobs, catalog)
+
+
+# ── What OPI's own workbooks did on jobs like this ───────────────────────────
+@lru_cache(maxsize=1)
+def _practice_rows() -> tuple:
+    """practice.json: one row per past quoting workbook (no customer names)."""
+    with open(os.path.join(os.path.dirname(__file__), "practice.json"), encoding="utf-8") as f:
+        return tuple(dict(zip(("quote", "city", "state", "hours", "extra", "kind", "cold", "days"), r))
+                     for r in json.load(f)["rows"])
+
+
+def _mid(v: list) -> float:
+    v = sorted(v)
+    return v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
+
+
+def _g(v: float) -> str:
+    return f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+def practice_for(city: str, state: str, work: list, cold: bool, skip: Optional[str] = None) -> dict:
+    """Travel hours and extra time OPI used before, in words an estimator can act on.
+    `skip` leaves one quote out (used when testing the tool against that quote)."""
+    rows = [r for r in _practice_rows() if r["quote"] != str(skip or "")]
+    out = {"travel": "", "travel_hours": None, "adder": "", "adder_pct": None}
+    st, ct = (state or "").strip().upper(), re.sub(r"[^a-z]", "", (city or "").lower())
+    here = [r["hours"] for r in rows if r["state"].upper() == st and ct and re.sub(r"[^a-z]", "", r["city"].lower()) == ct]
+    near = [r["hours"] for r in rows if st and r["state"].upper() == st]
+    rule = "Over 1 hour uses the out-of-town labor rate and adds lodging and travel days."
+    if here:
+        lo, hi = min(here), max(here)
+        out["travel_hours"] = _mid(here)
+        out["travel"] = (f"OPI's {'last quote' if len(here) == 1 else f'{len(here)} past quotes'} for {city.strip()} used "
+                         f"{_g(lo) if lo == hi else f'{_g(lo)} to {_g(hi)}'} hour{'' if lo == hi == 1 else 's'}. {rule}")
+    elif len(near) >= 2:
+        out["travel_hours"] = _mid(near)
+        out["travel"] = (f"No past quote for {city.strip() or 'this city'}. OPI's {len(near)} {st} quotes used "
+                         f"{_g(min(near))} to {_g(max(near))} hours. {rule}")
+    w = set(work or [])
+    kind = ("relocation" if w & {"relocation", "reconfiguration"} or {"removal", "new_install"} <= w
+            else "teardown" if "removal" in w else "install")
+    label = {"relocation": "teardown-and-install and relocation", "teardown": "teardown", "install": "install"}[kind]
+    pool = [r["extra"] for r in rows if r["kind"] == kind]
+    if len(pool) >= 5:
+        n, mid = len(pool), _mid(pool)
+        low, high = sum(1 for x in pool if x <= 5), sum(1 for x in pool if x >= 20)
+        out["adder_pct"] = mid
+        out["adder"] = (f"On {n} past {label} quotes the middle was {_g(mid)}%: {low} used 5% or less, {n - low - high} between, "
+                        f"and {high} used 20% or more. Go higher for a live building, a tight site or unknowns.")
+        if cold:
+            c = [r["extra"] for r in rows if r["cold"]]
+            if len(c) >= 5:
+                out["adder"] += f" The {len(c)} freezer jobs ran from {_g(min(c))}% to {_g(max(c))}%, on top of the freezer's own factor."
+    return out
+
+
+@router.get("/practice")
+def practice(city: str = "", state: str = "", work: str = "", cold: str = "",
+             _user=Depends(require_capability(CAP))):
+    return practice_for(city, state, [w for w in work.split(",") if w], cold == "1")
 
 
 # ── Similar past jobs (Pipeline history) ─────────────────────────────────────

@@ -26,9 +26,10 @@ import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { mountPdfEditor, buildPdfPayload, pdfModelTotal } from "../utils/pdf-editor.js";
 import { STEPS, evaluateRules } from "./estimating-rules.js";
+import { QUESTIONS, CUSTOMER_WORDING, questionState, openRequired } from "./estimating-questions.js";
 import {
   loadQuote, computeQuote, syncAutoRows, buildPdfModel, syncMetrics,
-  CATEGORY_SECTION, SECTION_CATEGORY, orderedSets,
+  CATEGORY_SECTION, SECTION_CATEGORY, orderedSets, sharedLiftRows,
 } from "./estimating-engine.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -147,7 +148,7 @@ async function openSession(routeFn, sid) {
       </div>
     </div>` });
   W = { sid, sess: null, q: null, r: null, rStd: null, rAgg: null, similar: null, claudeReady: false,
-        step: 1, files: [], draftRows: [], contacts: null, lookupsLive: null, oppOptions: null,
+        step: 1, files: [], draftRows: [], areaId: null, reopen: new Set(), nudged: null, practice: null, contacts: null, lookupsLive: null, oppOptions: null,
         syncing: false, sheetOpen: false, intakeTab: null, sent: null, dfl: null, readMsg: "" };
   try {
     const [{ session }, status] = await Promise.all([
@@ -156,6 +157,7 @@ async function openSession(routeFn, sid) {
     ]);
     W.sess = session; W.claudeReady = !!status.claude_ready; W.step = session.step || 1;
     W.sess.data = W.sess.data || {}; W.sess.data.f = W.sess.data.f || {};
+    W.draftRows = Array.isArray(W.sess.data.drafts) ? W.sess.data.drafts : [];
     if (session.estimate_id) await reloadQuote();
     else W.lookupsLive = await api("/quoting/lookup-values").catch(() => ({}));
   } catch (e) {
@@ -163,7 +165,7 @@ async function openSession(routeFn, sid) {
     return;
   }
   $("#etx").addEventListener("click", onClick);
-  renderAll();
+  renderAll(); loadPractice();
   if (W.q && !W.q.row.locked) scheduleSync(50);   // bring the auto rental rows up to date once
 }
 
@@ -281,10 +283,13 @@ function scheduleSync(ms = 900) {
       await syncAutoRows(W.q);
       if (!W || W.sid !== sid) return;
       W.q.lines = await api(`/quoting/metric-lines?estimate_id=${W.q.estimateId}`);
+      W.r = computeQuote(W.q);
+      await syncShared();
     } catch (_) { /* the panel keeps the last numbers */ }
     if (!W || W.sid !== sid) return;
     W.syncing = false;
     recompute();
+    if (F().day_rate_on) syncDayRate();
   }, ms);
 }
 let _simTimer = null;
@@ -339,13 +344,14 @@ function stepState(n) {
 function renderRail() {
   if (!onPage()) return;
   const exc = currentExceptions();
+  const openQs = locked() ? [] : openRequired(questionCtx()).filter(o => W.q || o.q.step < 3);
   $("#etxRail").innerHTML = STEPS.map(s => {
     const st = W.step === s.n ? "cur" : stepState(s.n);
-    const flags = exc.filter(x => x.step === s.n && !isAck(x.id) && x.sev !== "info").length;
+    const flags = exc.filter(x => x.step === s.n && !isAck(x.id) && x.sev !== "info").length + openQs.filter(o => o.q.step === s.n).length;
     return `<button type="button" class="etx-st ${st}" data-step="${s.n}" ${W.step === s.n ? 'aria-current="step"' : ""}>
       <span class="etx-st-n">${st === "done" ? "✓" : s.n}</span>
       <span class="etx-st-t"><b>${esc(s.title)}</b><small>${esc(s.sub)}</small></span>
-      ${flags ? `<span class="etx-st-f" title="${flags} to check">${flags}</span>` : ""}
+      ${flags ? `<span class="etx-st-f" title="${flags} to answer or check">${flags}</span>` : ""}
     </button>`;
   }).join("");
   // Phones/tablets show the rail as a strip: keep the current step in view.
@@ -357,21 +363,304 @@ function renderNav() {
   if (!onPage()) return;
   const s = W.step;
   const next = s < 6 ? STEPS[s] : null;
+  const left = locked() || (s > 2 && !W.q) ? 0 : openRequired(questionCtx(), s).length;
   let nextBtn = "";
   if (s === 2 && !W.q) nextBtn = `<button class="btn-primary" data-act="start">Log the RFQ and open the quote →</button>`;
-  else if (next) nextBtn = `<button class="btn-primary" data-step="${s + 1}">Next: ${esc(next.title)} →</button>`;
+  else if (next && left && W.nudged !== s) nextBtn = `<span class="etx-nav-r"><small>${left} question${left === 1 ? "" : "s"} left on this step</small><button class="btn-primary" data-act="nextq">Next: ${esc(next.title)} →</button></span>`;
+  else if (next) nextBtn = `<button class="btn-primary" data-step="${s + 1}">${left ? "Skip these for now" : `Next: ${esc(next.title)}`} →</button>`;
   $("#etxNav").innerHTML = `${s > 1 ? `<button class="btn-outline" data-step="${s - 1}">← Back</button>` : "<span></span>"}${nextBtn}`;
 }
 
+// ── The questions on each step (estimating-questions.js) ─────────────────────
+const setsList = () => (W.q ? orderedSets(W.q.sets).filter(s => s.kind !== "project_rentals") : []);
+const inPrice = (s) => Number(s.is_enabled) === 1;
+const curSet = () => setsList().find(s => s.id === W.areaId) || baseSet();
+const setName = (s) => (s.kind === "base" ? (F().base_area_name || "Main area") : (s.label || "Option"));
+const linesOf = (s) => (W.q?.lines || []).filter(l => s && l.metric_set_id === s.id);
+const itemOf = (l) => (W.q?.prodRates || []).find(p => p.id === l.productivity_rate_id);
+const isFrameLine = (l) => /^upright assembly$/i.test(itemOf(l)?.item_name || "");
+const ENV_NAME = { ambient: "Ambient", freezer: "Freezer Temp 20-32 Degrees", blast_freezer: "Blast Freezer Temp -20 to 20 Degrees" };
+
+function questionCtx() {
+  const f = F(), row = W.q?.row || null, ex = W.sess.data.rfq?.extracted, sets = setsList();
+  const existing = W.sess.intake_mode === "existing" || W.sess.data.rfq?.mode === "existing";
+  const areas = W.q ? sets.filter(inPrice) : (ex?.areas || []);
+  const m = W.similar?.median_price_per_labor_day, r = W.r;
+  const each = r?.laborDays ? r.price / r.laborDays : 0;
+  const pr = W.practice || {};
+  return {
+    f, row, sets, base: baseSet(), areas, r, existing, practice: pr, drafts: W.draftRows, isFrameLine, itemOf,
+    lines: (W.q?.lines || []).filter(l => l.line_kind === "productivity"),
+    worked: ex && W.sess.data.scope_applied ? (ex.scope_items || []).filter(i => i.quantity_basis === "calculated" && i.quantity > 0) : [],
+    travelHint: pr.travel || "", priceKey: String(Math.round(r?.price || 0)),
+    adderHint: pr.adder || "The standard is 5%. Go higher for teardowns, live buildings, tight sites and unknowns.",
+    priceHint: m && each ? `This quote is ${m$(each)} per labor day. Similar ${W.similar.median_basis === "won" ? "won " : ""}jobs ran about ${m$(m)}.` : "No similar jobs to compare with yet, so check the parts of the price below.",
+    setF, patchEstimate, patchSet, ...ACTIONS,
+  };
+}
+
+async function dropLines(list) { for (const l of list) await deleteLine(l.id); }
+function setDrafts(rows) { W.draftRows = rows; saveSession({ drafts: rows }); }
+const materialLine = (set, re) => linesOf(set).find(l => l.section_code === "materials_rack_install" && re.test(l.label || ""));
+async function saveMaterial(set, l, over) {
+  return saveLine({ metric_set_id: set.id, section_code: "materials_rack_install", line_kind: "free_form", sort_order: l?.sort_order ?? 9,
+    label: l?.label, qty: l?.qty == null ? null : num(l.qty), unit_price: l?.unit_price == null ? null : num(l.unit_price), notes: l?.notes ?? null, ...over }, l?.id || null);
+}
+// Workbook rule: drill bits are the larger of $250 and $0.25 per anchor. Follows
+// the anchor count until someone types their own price.
+async function syncDrillBits() {
+  for (const set of setsList()) {
+    const l = materialLine(set, /anchor drill bits/i);
+    if (!l || locked()) continue;
+    const anchors = linesOf(set).filter(x => x.section_code === "anchors").reduce((s, x) => s + num(x.qty), 0);
+    const want = Math.max(250, Math.round(anchors * 25) / 100), last = num((F().drill_auto || {})[set.id]) || 250;
+    if (num(l.unit_price) !== last || num(l.unit_price) === want) continue;
+    setF("drill_auto", { ...(F().drill_auto || {}), [set.id]: want });
+    await saveMaterial(set, l, { unit_price: want });
+  }
+}
+async function setOverride(key, value) {
+  const r = await api(`/estimates/${W.q.estimateId}/cell-overrides`, { method: "PATCH", body: JSON.stringify({ key, value }) });
+  W.q.overrides = r.overrides || {};
+}
+// A crew by the day: the labor part of the price is days × the daily price, typed
+// over the workbook's Installation cells (S3, and S9 so OH&P is what's left over
+// cost). Rentals stay on top, the way OPI's day-rate quotes are written.
+async function syncDayRate() {
+  if (!W.q || locked()) return;
+  const f = F(), on = f.pricing_basis === "day_rate" && num(f.day_rate_days) > 0 && num(f.day_rate_price) > 0;
+  const k3 = `s${baseSet().id}:S3`, k9 = `s${baseSet().id}:S9`, ov = W.q.overrides || {};
+  if (!on) {
+    if (f.day_rate_on) { setF("day_rate_on", false); await setOverride(k3, null); await setOverride(k9, null); recompute(); }
+    return;
+  }
+  const rest = { ...ov }; delete rest[k3]; delete rest[k9];
+  const inst = computeQuote({ ...W.q, overrides: rest }).perSet.find(p => p.set.id === baseSet().id).bundles.installation;
+  const price = num(f.day_rate_days) * num(f.day_rate_price), ohp = price - inst.lines.slice(0, 5).reduce((t, l) => t + num(l[1]), 0);
+  if (num(ov[k3]) === price && num(ov[k9]) === ohp) return;
+  if (!f.day_rate_on) setF("day_rate_on", true);
+  await setOverride(k3, price); await setOverride(k9, ohp);
+  recompute();
+}
+// After the rental rows settle: one set of lifts for every area done back to back,
+// and banding at the workbook's labor days ÷ 7. True when a line changed.
+async function syncShared() {
+  if (!W.q || locked()) return false;
+  const f = F(), base = baseSet(); let changed = false;
+  if (f.share_lifts === "yes" && setsList().filter(inPrice).length > 1) {
+    for (const [l, over] of sharedLiftRows(W.q)) { await putLine(l, over); changed = true; }
+  }
+  if (f.banding === "yes") {
+    const l = materialLine(base, /banding/i), days = setsList().filter(inPrice).reduce((t, s) => t + num(W.r?.perSet.find(p => p.set.id === s.id)?.rollup.D23), 0);
+    const want = Math.round(days / 7 * 100) / 100;
+    if (l && want && num(l.qty) !== want) { await putLine(l, { qty: want }); changed = true; }
+  }
+  return changed;
+}
+// Rewrite a saved line without setting off another sync.
+async function putLine(l, over) {
+  const row = await api(`/quoting/metric-lines/${l.id}`, { method: "PUT", body: JSON.stringify({ metric_set_id: l.metric_set_id, section_code: l.section_code, line_kind: l.line_kind,
+    sort_order: l.sort_order ?? 0, productivity_rate_id: l.productivity_rate_id, rental_rate_id: l.rental_rate_id, label: l.label, qty: l.qty == null ? null : num(l.qty),
+    mobilizations: l.mobilizations == null ? null : num(l.mobilizations), unit_price: l.unit_price == null ? null : num(l.unit_price), notes: l.notes, ...over }) });
+  const i = W.q.lines.findIndex(x => x.id === l.id); if (i >= 0) W.q.lines[i] = row;
+}
+
+const ACTIONS = {
+  async setTravel(v) { setF("travel_hrs", v === "" ? "" : num(v)); if (W.q) await patchEstimate({ one_way_travel_hrs: v === "" ? null : num(v) }); },
+  async setRackType(v) {
+    setF("rack_type", v);
+    const to = v === "bolted" ? "Bolted Racking" : "Teardrop Racking", from = v === "bolted" ? "Teardrop Racking" : "Bolted Racking";
+    const key = (t) => String(t || "").replace(/[\s"]/g, "").toLowerCase();
+    for (const l of (W.q?.lines || []).filter(x => x.line_kind === "productivity" && SECTION_CATEGORY[x.section_code] === from)) {
+      const cur = itemOf(l), hit = cur && catalogFor(to).find(p => key(p.item_name) === key(cur.item_name));
+      if (hit) await saveLine({ metric_set_id: l.metric_set_id, section_code: CATEGORY_SECTION[to], line_kind: "productivity", sort_order: l.sort_order ?? 0,
+        productivity_rate_id: hit.id, qty: num(l.qty), label: l.label, notes: l.notes }, l.id);
+    }
+    if (W.draftRows.some(d => d.category === from)) setDrafts(W.draftRows.map(d => (d.category === from ? { ...d, category: to, itemId: null } : d)));
+  },
+  async setFrames(v, count) {
+    setF("frames_arrive", v);
+    if (count) setF("frame_count", count);
+    const have = (W.q?.lines || []).filter(isFrameLine), item = (W.q?.prodRates || []).find(p => /^upright assembly$/i.test(p.item_name || ""));
+    if (v !== "knocked_down") return dropLines(have);
+    if (W.q && item && !have.length && num(F().frame_count) > 0) await addScope(baseSet(), item, num(F().frame_count), "Frames our crew assembles");
+  },
+  async setAnchors(v) {
+    const mine = (d) => d.part === "anchor" && d.action !== "remove";
+    const set = setsList().find(s => W.draftRows.some(d => mine(d) && d.setId === s.id)) || curSet();
+    const have = (W.q?.lines || []).filter(l => l.section_code === "anchors");
+    if (W.draftRows.some(mine)) setDrafts(W.draftRows.filter(d => !mine(d)));
+    if (v.scope === "none") { setF("anchor_scope", "none"); await dropLines(have); return syncDrillBits(); }
+    setF("anchor_scope", "yes");
+    const item = (W.q?.prodRates || []).find(p => String(p.id) === String(v.item));
+    if (item) { await dropLines(have.filter(l => l.metric_set_id === set.id)); await addScope(set, item, num(v.qty), null); }
+    return syncDrillBits();
+  },
+  async setAnchorSupply(v) {
+    setF("anchors_by_customer", v);
+    const set = baseSet();
+    if (v === "no" && set && !materialLine(set, /^anchors\b/i)) {
+      const qty = (W.q?.lines || []).filter(l => l.section_code === "anchors").reduce((s, l) => s + num(l.qty), 0);
+      await saveMaterial(set, null, { label: "Anchors", qty, unit_price: 0 });
+    }
+  },
+  async setHaul(v) {
+    setF("haul_answer", v.answer);
+    const set = baseSet(), l = linesOf(set).find(x => x.section_code === "other_rentals_rack_install" && /dumpster/i.test(x.label || ""));
+    if (!l) return;
+    const on = v.answer === "haul";
+    if (on || num(l.qty)) await saveLine({ metric_set_id: set.id, section_code: l.section_code, line_kind: l.line_kind, sort_order: l.sort_order ?? 0, label: l.label,
+      qty: on ? num(v.qty) : 0, unit_price: on ? num(v.price) : num(l.unit_price), mobilizations: 1, notes: l.notes }, l.id);
+  },
+  async setBanding(v) {
+    setF("banding", v);
+    const l = baseSet() && materialLine(baseSet(), /banding/i);
+    if (l && v === "no" && num(l.qty)) await saveMaterial(baseSet(), l, { qty: 0 });
+    else afterEdit();
+  },
+  async setCold(v) { setF("environment", v); if (baseSet()) await patchSet(baseSet(), { installation_environment: ENV_NAME[v] }); },
+  async setSameTrip(v) {
+    setF("same_trip", v);
+    for (const s of setsList().filter(x => x.kind !== "base" && inPrice(x))) await patchSet(s, { mobilizations: v === "yes" ? 0 : 1 });
+    if (v === "no" && F().share_lifts === "yes") await ACTIONS.setShareLifts("no");
+  },
+  async setShareLifts(v) {
+    setF("share_lifts", v);
+    const base = baseSet(), others = setsList().filter(x => x.kind !== "base" && inPrice(x)), on = v === "yes";
+    for (const s of others) await patchSet(s, { scissor_lifts_per_crew: on ? 0 : num(base.scissor_lifts_per_crew), forklifts_per_crew: on ? 0 : num(base.forklifts_per_crew) });
+    if (!on) for (const l of linesOf(base).filter(x => /^manual:(scissor|forklift|propane)$/.test(x.notes || ""))) await putLine(l, { notes: l.notes.replace("manual:", "auto:") });
+    afterEdit();
+  },
+  async setLiftCount(v) {
+    setF("lift_count", v);
+    const [sc, fk] = String(v).split("-").map(Number);
+    for (const s of setsList().filter(x => x.kind === "base" || F().share_lifts !== "yes")) await patchSet(s, { scissor_lifts_per_crew: sc, forklifts_per_crew: fk });
+  },
+  async setTall(v) { setF("rack_tall", v); if (W.q) await patchEstimate({ rack_height: v === "yes" ? "Taller than 25' (300\")" : "Shorter than 25' (300\")" }); },
+  async setPower(v) { setF("equipment_power", v); if (W.q) await patchEstimate({ equipment_requirement: v === "electric" ? "Electric" : "LP (Liquid Propane)" }); },
+  async setLiftSupply(v) {
+    setF("lifts_by_customer", v);
+    for (const s of setsList()) {
+      if (v !== "no") await patchSet(s, { scissor_lifts_per_crew: 0, forklifts_per_crew: 0 });
+      else if ((s.kind === "base" || F().share_lifts !== "yes") && !num(s.scissor_lifts_per_crew) && !num(s.forklifts_per_crew)) await patchSet(s, { scissor_lifts_per_crew: 2, forklifts_per_crew: 1 });
+    }
+  },
+  async setDayRate(v) {
+    setF("day_rate_days", num(v.days)); setF("day_rate_price", num(v.price));
+    await patchSet(baseSet(), { rack_install_labor_day_override: num(v.days) || null });
+    await syncDayRate();
+  },
+  async setAdder(v) { setF("time_adder_ok", true); await patchEstimate({ project_time_budget_adder: num(v) > 0 ? "Yes" : "No", project_time_budget_pct: num(v) }); },
+  async setCrews(v) { setF("crews_ok", true); await patchEstimate({ crew_count: Math.max(1, num(v)) }); },
+  async setTrips(v) { setF("trips_ok", true); await patchSet(baseSet(), { mobilizations: Math.max(1, num(v)) }); },
+  async setStart(v) {
+    setF("requested_start_date", v || "");
+    if (W.q) await patchEstimate({ start_date: v || null });
+    if (W.sess.opportunity_id) { try { await api(`/opportunities/${W.sess.opportunity_id}`, { method: "PATCH", body: JSON.stringify({ target_start_date: v || null }) }); } catch (_) { /* the quote has it */ } }
+  },
+};
+async function addScope(set, item, qty, hint) {
+  return saveLine({ metric_set_id: set.id, section_code: CATEGORY_SECTION[item.category], line_kind: "productivity", sort_order: scopeLines(set).length,
+    productivity_rate_id: item.id, qty, label: null, notes: hint ? `RFQ: ${hint}`.slice(0, 250) : null });
+}
+
+const txt = (v, c) => (typeof v === "function" ? v(c) : v) || "";
+function answerText({ q, value }) {
+  const o = (q.options || []).find(([v]) => String(v) === String(value));
+  if (q.kind === "haul") return value === "haul" ? "OPI hauls it off" : "Stacked on site";
+  if (q.kind === "number") return `${d1(value)} ${q.unit || ""}`.trim();
+  return o ? o[1] : String(value);
+}
+function questionControl({ q, value }, c) {
+  const opts = q.options || [], label = esc(txt(q.ask, c));
+  if (q.kind === "choice") return `<div class="etx-seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-qv="${esc(v)}" aria-pressed="${String(value) === String(v)}">${esc(l)}</button>`).join("")}</div>`;
+  if (q.kind === "confirm") return `${q.list ? `<ul class="etx-q-list">${q.list(c).map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}${opts.map(([v, l]) => `<button type="button" class="pd-btn" data-qv="${esc(v)}">${esc(l)}</button>`).join("")}`;
+  if (q.kind === "jump") return `<button type="button" class="pd-btn" data-qjump="${esc(q.target)}">Show me</button>`;
+  if (q.kind === "date") return `<input type="date" class="input etx-qd" data-qin value="${esc(value || "")}" aria-label="${label}">`;
+  if (q.kind === "number") return `<div class="etx-row">${opts.length ? `<div class="etx-seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-qv="${v}" aria-pressed="${value != null && value !== "" && Number(value) === Number(v)}">${esc(l)}</button>`).join("")}</div>` : ""}
+    <input type="number" min="0" step="any" class="input etx-n" data-qin value="${esc(value ?? "")}" aria-label="${label}"> <span class="etx-mut">${esc(q.unit || "")}</span></div>`;
+  if (q.kind === "dayrate") return `<div class="etx-row"><input type="number" min="0" step="0.5" class="input etx-n" data-q1 value="${esc(c.f.day_rate_days || "")}" placeholder="days" aria-label="Days"> <span class="etx-mut">days at $</span> <input type="number" min="0" step="50" class="input etx-n" data-q2 value="${esc(c.f.day_rate_price || (num(c.row?.one_way_travel_hrs) > 1 ? 3500 : 3000))}" placeholder="per day" aria-label="Price per day"> <button type="button" class="pd-btn" data-qset>Set</button></div>`;
+  if (q.kind === "anchors") {
+    const d = c.drafts.find(x => x.part === "anchor" && x.action !== "remove"), l = c.lines.find(x => x.section_code === "anchors");
+    return `<div class="etx-row"><select class="input etx-sel" data-q1 aria-label="Anchor size">${itemOptions("Anchors", l?.productivity_rate_id)}</select>
+      <input type="number" min="0" step="1" class="input etx-n" data-q2 value="${esc(num(l?.qty) || d?.qty || "")}" placeholder="how many" aria-label="How many anchors">
+      <button type="button" class="pd-btn" data-qset>Add them</button><button type="button" class="pd-btn" data-qnone>Not in our scope</button></div>`;
+  }
+  if (q.kind === "haul") {
+    const l = linesOf(c.base).find(x => /dumpster/i.test(x.label || ""));
+    return `<div class="etx-row"><button type="button" class="pd-btn" data-qnone>Stacked on site</button><span class="etx-mut">or OPI hauls it off:</span>
+      <input type="number" min="0" step="1" class="input etx-n" data-q1 value="${esc(num(l?.qty) || "")}" placeholder="loads" aria-label="Dumpsters or truckloads"> <span class="etx-mut">loads at $</span>
+      <input type="number" min="0" step="50" class="input etx-n" data-q2 value="${esc(num(l?.unit_price) || "")}" placeholder="each" aria-label="Price for each load"> <button type="button" class="pd-btn" data-qset>Set</button></div>`;
+  }
+  return "";
+}
+// Which intake field Claude fills for each question ("From the RFQ" tag).
+const RFQ_FIELD = { pricing_basis: "pricing_basis", bid_due: "bid_due_date", labor_rules: "union_site", occupied: "occupied", nights: "night_weekend", rack_type: "rack_type",
+  frames: "frames_arrive", cold: "environment", tall: "rack_tall", lift_supply: "lifts_by_customer", power: "equipment_power", permits: "permits", anchor_supply: "anchors_by_customer", start: "requested_start_date" };
 function guideHtml(step) {
-  const s = STEPS[step - 1];
-  const asked = W.sess.data.asked || {};
-  return `<div class="etx-guide">
-    <div class="etx-guide-q"><div class="etx-k">Questions to ask</div>
-      ${s.ask.map((q, i) => { const k = `s${step}q${i}`; return `<label class="etx-ask"><input type="checkbox" data-ask="${k}" ${asked[k] ? "checked" : ""}><span>${esc(q)}</span></label>`; }).join("")}
-    </div>
-    <div class="etx-guide-r"><div class="etx-k">Reference</div><p>${esc(s.ref)}</p></div>
+  const c = questionCtx(), all = step > 2 && !W.q ? [] : questionState(c, step);
+  const filled = new Set(W.sess.data.rfq?.filled || []);
+  const shown = locked() ? [] : all.filter(s => s.state === "open" || W.reopen.has(s.q.id));
+  const rest = all.filter(s => !shown.includes(s) && s.state !== "open");
+  const card = (s) => `
+    <div class="etx-q ${s.q.required ? "req" : ""}" data-q="${s.q.id}">
+      <div class="etx-q-t"><b>${esc(txt(s.q.ask, c))}</b>${s.q.required ? "" : `<span class="etx-chip quiet">Optional</span>`}</div>
+      <p>${esc(txt(s.q.why, c))}</p>
+      <div class="etx-q-c">${questionControl(s, c)}${s.q.park === false || !CUSTOMER_WORDING[s.q.id] ? "" : `<button type="button" class="etx-link" data-qpark>Ask the customer</button>`}${s.state !== "open" ? `<button type="button" class="etx-link" data-qkeep>Keep it</button>` : ""}</div>
+    </div>`;
+  const line = (s) => `<div class="etx-qa" data-q="${s.q.id}"><span>${esc(txt(s.q.ask, c))}</span>
+      <b>${s.state === "parked" ? `<span class="etx-chip warn">Asking the customer</span>` : esc(answerText(s))}${s.state === "answered" && filled.has(RFQ_FIELD[s.q.id]) ? ` <span class="etx-chip etx-chip-ai">From the RFQ</span>` : ""}</b>
+      ${locked() ? "<i></i>" : `<button type="button" class="etx-link" data-qchange>Change</button>`}</div>`;
+  const need = shown.filter(s => s.q.required).length;
+  const head = locked() ? (rest.length ? "Answers" : "") : step > 2 && !W.q ? "" : need ? `${need} question${need === 1 ? "" : "s"} to answer` : shown.length ? "Worth asking" : "Everything on this step is answered";
+  return `<div class="etx-guide" data-guide>
+    ${head ? `<div class="etx-k ${!shown.length && !locked() ? "etx-ok" : ""}">${head}</div>` : ""}
+    ${shown.length ? `<div class="etx-qs">${[...shown].sort((a, b) => Number(!!b.q.required) - Number(!!a.q.required)).map(card).join("")}</div>` : ""}
+    ${rest.length ? `<details class="etx-qdone" ${shown.length ? "" : "open"}><summary>${rest.length} already answered</summary>${rest.map(line).join("")}</details>` : ""}
+    <p class="etx-ref">${esc(STEPS[step - 1].ref)}</p>
   </div>`;
+}
+function rerender() { if (onPage()) { renderTop(); renderRail(); renderMain(); renderNav(); renderPanel(); } }
+async function answerQuestion(id, v) {
+  const q = QUESTIONS.find(x => x.id === id);
+  if (!q || !q.save) return;
+  const box = $(`.etx-q[data-q="${id}"]`); if (box) box.classList.add("busy");
+  if ((F().parked || {})[id]) setF("parked", { ...F().parked, [id]: false });
+  W.reopen.delete(id);
+  try { await q.save(questionCtx(), v); await syncDayRate(); } catch (e) { setSaved("Couldn't save: " + errText(e), true); }
+  rerender();
+}
+function wireQuestions(root) {
+  $$(".etx-q,.etx-qa", root).forEach(box => {
+    const id = box.getAttribute("data-q"), kind = QUESTIONS.find(q => q.id === id)?.kind;
+    const on = (sel, ev, fn) => $$(sel, box).forEach(el => el.addEventListener(ev, () => fn(el)));
+    on("[data-qv]", "click", (el) => answerQuestion(id, el.getAttribute("data-qv")));
+    on("[data-qin]", "change", (el) => { if (el.value !== "") answerQuestion(id, el.value); });
+    on("[data-qnone]", "click", () => answerQuestion(id, kind === "haul" ? { answer: "stacked" } : { scope: "none" }));
+    on("[data-qset]", "click", () => {
+      const a = $("[data-q1]", box), b = $("[data-q2]", box), bad = [a, b].find(x => !(num(x.value) > 0));
+      if (bad) { bad.focus(); return; }
+      answerQuestion(id, kind === "dayrate" ? { days: a.value, price: b.value } : kind === "haul" ? { answer: "haul", qty: a.value, price: b.value } : { item: a.value, qty: b.value });
+    });
+    on("[data-qpark]", "click", () => { setF("parked", { ...(F().parked || {}), [id]: true }); W.reopen.delete(id); rerender(); });
+    on("[data-qkeep]", "click", () => { W.reopen.delete(id); rerender(); });
+    on("[data-qchange]", "click", () => {
+      if ((F().parked || {})[id]) setF("parked", { ...F().parked, [id]: false });
+      W.reopen.add(id); rerender(); $(`.etx-q[data-q="${id}"]`)?.scrollIntoView({ block: "center" });
+    });
+    on("[data-qjump]", "click", () => {
+      const d = W.draftRows[0]; if (d && d.setId && d.setId !== curSet()?.id) { W.areaId = d.setId; renderMain(); }
+      const t = $("tr[data-draft]"); if (t) { t.scrollIntoView({ block: "center", behavior: "smooth" }); $("[data-ditem]", t)?.focus({ preventScroll: true }); }
+    });
+  });
+}
+function customerQuestions() {
+  const parked = Object.entries(F().parked || {}).filter(([, v]) => v).map(([k]) => CUSTOMER_WORDING[k]).filter(Boolean);
+  return [...parked, ...(W.sess.data.rfq?.extracted?.missing_info_questions || [])];
+}
+function customerEmail() {
+  const f = F(), first = (f.contact_name || "").trim().split(/\s+/)[0];
+  return `${first ? "Hi " + first + "," : "Hello,"}\n\nThanks for sending over ${f.project_title || "this request"}. To finish the quote we need a few answers:\n\n${customerQuestions().map((q, i) => `${i + 1}. ${q}`).join("\n")}\n\nThank you,\n`;
 }
 
 function renderMain() {
@@ -380,10 +669,11 @@ function renderMain() {
   const body = [null, step1, step2, step3, step4, step5, step6][W.step]();
   $("#etxMain").innerHTML = `
     <div class="etx-sh"><span class="etx-sn">Step ${s.n} of 6</span><h2>${esc(s.title)}</h2><span class="etx-mut">${esc(s.sub)}</span></div>
-    ${guideHtml(W.step)}
+    ${W.step === 1 && !F().project_title && !W.sess.data.rfq?.extracted ? "" : guideHtml(W.step)}
     <div class="etx-body" data-body>${body}</div>`;
   wireStep();
-  if (locked()) $$("#etxMain input, #etxMain select, #etxMain textarea, #etxMain button[data-guard]").forEach(el => { if (!el.closest("[data-pdf]") && !el.hasAttribute("data-ask")) el.disabled = true; });
+  wireQuestions($("#etxMain"));
+  if (locked()) $$("#etxMain input, #etxMain select, #etxMain textarea, #etxMain button[data-guard]").forEach(el => { if (!el.closest("[data-pdf]")) el.disabled = true; });
   if (W.step === 6) mountDeliver();
 }
 
@@ -391,7 +681,7 @@ function goStep(n) {
   n = Math.max(1, Math.min(6, n));
   if (n === W.step) return;
   if (n === 5 && !W.sess.data.price_reviewed && W.q) { W.sess.data.price_reviewed = true; saveSession({ price_reviewed: true }); }
-  W.step = n;
+  W.step = n; W.nudged = null; W.reopen.clear();
   saveSession({});
   renderRail(); renderMain(); renderNav(); renderPanel();
   const top = $("#etx"); if (top) top.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -444,8 +734,8 @@ function step1() {
     <label class="etx-f"><span>RFQ email (paste the whole thing, with the signature)</span>
       <textarea class="input etx-ta" rows="7" data-rfqtext placeholder="From: …&#10;Subject: RFQ - …&#10;&#10;Please quote the install of …">${esc(rfq.text || "")}</textarea></label>
     <div class="etx-drop" data-drop>
-      <input type="file" multiple data-files accept=".pdf,.xlsx,.xlsm,.csv,.txt,.docx,.eml,.png,.jpg,.jpeg,.gif,.webp,.heic" id="etxFiles">
-      <label for="etxFiles"><b>Add attachments</b> or drop them here <small>PDF drawings, Excel BOMs, Word, .eml, photos</small></label>
+      <input type="file" multiple data-files accept=".msg,.eml,.pdf,.xlsx,.xlsm,.csv,.txt,.docx,.png,.jpg,.jpeg,.gif,.webp,.heic" id="etxFiles">
+      <label for="etxFiles"><b>Add the email or its attachments</b> or drop them here <small>Outlook emails (.msg), PDF drawings, Excel BOMs, Word, photos</small></label>
       <div class="etx-files">${files}</div>
     </div>
     ${rfq.files?.length && !W.files.length ? `<div class="etx-mut">Read earlier: ${rfq.files.map(esc).join(", ")}</div>` : ""}
@@ -458,16 +748,15 @@ function step1() {
     <div class="etx-found">
       <div class="etx-k">What the RFQ says</div>
       <p>${esc(ex.summary || "")}</p>
-      ${(ex.missing_info_questions || []).length ? `<div class="etx-k" style="margin-top:8px">Ask the customer</div><ul>${ex.missing_info_questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
+      ${(ex.missing_info_questions || []).length ? `<div class="etx-k" style="margin-top:8px">Ask the customer</div><ul>${ex.missing_info_questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul><button type="button" class="pd-btn" data-act="copyqs" style="margin-top:6px">Copy as an email</button>` : ""}
       ${(ex.special_requirements || []).length ? `<div class="etx-k" style="margin-top:8px">Special requirements</div><ul>${ex.special_requirements.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
-      ${(ex.scope_items || []).length ? `<div class="etx-mut">${ex.scope_items.length} scope line${ex.scope_items.length === 1 ? "" : "s"} found; they're waiting on step 3.</div>` : ""}
+      ${(ex.scope_items || []).length ? `<div class="etx-mut">${ex.scope_items.length} scope line${ex.scope_items.length === 1 ? "" : "s"} found; they're waiting on step 3${(ex.areas || []).length > 1 ? `, split into ${ex.areas.map(a => esc(a.name)).join(" and ")}` : ""}.</div>` : ""}
     </div>` : "";
   const type = `
     ${rfq.filled?.length ? `<div class="etx-note ai">Claude filled ${rfq.filled.length} field${rfq.filled.length === 1 ? "" : "s"} (marked in violet). Check them against the email.</div>` : ""}
     <div class="etx-fg">
       <label class="etx-f wide"><span>Job / description</span><input class="input${ai("project_title")}" data-f="project_title" value="${esc(f.project_title || "")}" placeholder="Customer - City ST - Rack Install"></label>
       <label class="etx-f"><span>RFQ received</span><input type="date" class="input${ai("rfq_received_date")}" data-f="rfq_received_date" value="${esc(f.rfq_received_date || "")}"></label>
-      <label class="etx-f"><span>Quote due back</span><input type="date" class="input${ai("bid_due_date")}" data-f="bid_due_date" value="${esc(f.bid_due_date || "")}"></label>
       <label class="etx-f"><span>Requested start</span><input type="date" class="input${ai("requested_start_date")}" data-f="requested_start_date" value="${esc(f.requested_start_date || "")}"></label>
       <label class="etx-f"><span>Requested finish</span><input type="date" class="input${ai("requested_end_date")}" data-f="requested_end_date" value="${esc(f.requested_end_date || "")}"></label>
       <label class="etx-f"><span>Customer (company)</span><input class="input${ai("customer_search")}" data-f="customer_search" value="${esc(f.customer_search || f.customer_name || "")}" placeholder="Who sent it"></label>
@@ -518,7 +807,8 @@ async function readRfq() {
     permits: ex.permits_required, anchors_by_customer: ex.customer_supplies_anchors,
     lifts_by_customer: ex.customer_supplies_lifts, night_weekend: ex.night_or_weekend_work,
     occupied: ex.occupied_facility, multi_level: ex.multi_level_or_mezzanine,
-    rack_tall: ex.rack_height_over_25ft, environment: ex.environment, equipment_power: ex.equipment_power,
+    rack_tall: ex.rack_height_over_25ft, environment: ex.areas?.[0] && ex.areas[0].environment !== "unknown" ? ex.areas[0].environment : ex.environment,
+    equipment_power: ex.equipment_power, pricing_basis: ex.pricing_basis, rack_type: ex.rack_type, frames_arrive: ex.frames_arrive,
     wg_lf: ex.wire_guidance_linear_feet || "",
   };
   const filled = [];
@@ -530,7 +820,7 @@ async function readRfq() {
   }
   if (ex.work_types?.length) { patch.work_types = ex.work_types; }
   if (!f.bom && ex.scope_items?.length) {
-    patch.bom = ex.scope_items.filter(i => i.description).map(i => `${i.quantity ? d1(i.quantity) + " × " : ""}${i.description}`).join("\n");
+    patch.bom = ex.scope_items.filter(i => i.description).map(i => `${i.optional ? "Option: " : ""}${i.quantity ? d1(i.quantity) + " × " : ""}${i.description}${(ex.areas || []).length > 1 && i.area ? ` (${i.area})` : ""}`).join("\n");
   }
   Object.assign(f, patch);
   const rfq = { ...(W.sess.data.rfq || {}), mode: "claude", text, files: W.files.map(x => x.name),
@@ -541,7 +831,7 @@ async function readRfq() {
   await saveSession({ f: patch, rfq }, true);
   // The quote already exists (opened from the Pipeline): carry engine inputs over.
   if (W.q) await applyIntakeToQuote();
-  renderAll();
+  renderAll(); loadPractice();
 }
 
 // ── Step 2: Customer & site ──────────────────────────────────────────────────
@@ -552,7 +842,6 @@ function step2() {
   const f = F(), row = W.q?.row;
   const lk = lookups();
   const rate = (k) => ((lk.labor_crew_cost || []).find(r => r.key === k) || {}).value_num;
-  const travel = row ? row.one_way_travel_hrs : f.travel_hrs;
   const cust = row
     ? `<div class="etx-picked"><b>${esc(row.customer_display_name || "")}</b><span class="etx-mut">Set when the quote opened. Change it on the Pipeline row.</span></div>`
     : `<div class="etx-combo" data-combo>
@@ -588,21 +877,27 @@ function step2() {
       <label class="etx-f"><span>Site address</span><input class="input" data-f="site_address" value="${esc(f.site_address || "")}"></label>
       <label class="etx-f"><span>City</span><input class="input" data-ef="project_city" data-f="city" value="${v("city", "project_city")}"></label>
       <label class="etx-f"><span>State</span><select class="input" data-ef="project_state" data-f="state"><option value="">—</option>${US_STATES.map(s => `<option ${s === (row ? row.project_state : f.state) ? "selected" : ""}>${s}</option>`).join("")}</select></label>
-      <div class="etx-f wide"><span>One-way travel time (hours)</span>
-        <div class="etx-row">
-          <input type="number" step="0.25" min="0" class="input etx-n" data-travel value="${esc(travel ?? "")}">
-          ${seg("travelq", [["1", "Local ≤1 h"], ["3", "3 h"], ["6", "6 h"], ["8", "8 h"], ["12", "12 h"]], travel)}
-        </div>
-        <div class="etx-mut">Labor rate per full crew-day: local ${m$(rate("Local"))}, out of town ${m$(rate("Out of Town"))}. ${W.q ? `This job: <b data-live="rate">${liveValue("rate")}</b>, travel days per crew per trip <b data-live="tdpc">${liveValue("tdpc")}</b>.` : "Travel days show once the quote opens."}</div>
-      </div>
-      <div class="etx-f"><span>Union site?</span>${seg("f:union_site", YNU, f.union_site || "unknown")}</div>
-      <div class="etx-f"><span>Prevailing wage?</span>${seg("f:prevailing_wage", YNU, f.prevailing_wage || "unknown")}</div>
-      <div class="etx-f"><span>Operating facility?</span>${seg("f:occupied", YNU, f.occupied || "unknown")}</div>
-      <div class="etx-f"><span>Nights / weekends?</span>${seg("f:night_weekend", YNU, f.night_weekend || "unknown")}</div>
+      <div class="etx-mut etx-f wide">Labor rate per full crew-day: local ${m$(rate("Local"))}, out of town ${m$(rate("Out of Town"))}.${W.q ? ` This job: ${liveValue("rate")}, travel days per crew per trip ${liveValue("tdpc")}.` : ""}</div>
     </div>
     ${!W.q ? `<div class="etx-note">Next: this logs the RFQ on the Pipeline (stage <b>Quoting</b>), gives it a quote number and opens the quote with the workbook's default inputs.</div>` : ""}`;
 }
 
+// What OPI's own past workbooks did on jobs like this one (travel hours, extra time).
+let _prTimer = null;
+function loadPractice(ms = 0) {
+  clearTimeout(_prTimer);
+  _prTimer = setTimeout(async () => {
+    if (!onPage()) return;
+    const f = F(), row = W.q?.row || {}, sid = W.sid, p = new URLSearchParams();
+    const add = (k, v) => { if (v) p.set(k, v); };
+    add("city", row.project_city || f.city); add("state", row.project_state || f.state); add("work", (f.work_types || []).join(","));
+    add("cold", setsList().some(s => /freezer/i.test(s.installation_environment || "")) || /freezer/.test(f.environment || "") ? "1" : ""); add("tall", f.rack_tall === "yes" ? "1" : "");
+    let r = null; try { r = await api(`/estimating/practice?${p}`); } catch (_) { /* the questions still show */ }
+    if (!W || W.sid !== sid || !onPage()) return;
+    const was = JSON.stringify(W.practice); W.practice = r;
+    if (JSON.stringify(r) !== was && !document.activeElement?.closest?.("#etxMain input,#etxMain textarea,#etxMain select")) renderMain();
+  }, ms);
+}
 async function loadContacts() {
   const cq = W.q?.row?.customer_qbo_id || F().customer_qbo_id;
   if (!cq) { W.contacts = null; return; }
@@ -619,6 +914,12 @@ async function loadOppOptions() {
 async function startQuote() {
   const f = F();
   if (!f.customer_qbo_id && !f.opportunity_id) { setSaved("Pick the customer first.", true); goStep(2); return; }
+  if (f.travel_hrs === undefined || f.travel_hrs === "" || f.travel_hrs === null) {
+    setSaved("Answer the travel question first.", true);
+    const box = $('.etx-q[data-q="travel"]');
+    if (box) { box.classList.add("nudge"); box.scrollIntoView({ block: "center", behavior: "smooth" }); box.querySelector("input")?.focus({ preventScroll: true }); }
+    return;
+  }
   const btn = $('[data-act="start"]');
   if (btn) { btn.disabled = true; btn.textContent = "Opening the quote…"; }
   try {
@@ -670,8 +971,9 @@ async function applyIntakeToQuote() {
     try { W.q.row = await api(`/estimates/${W.q.estimateId}`, { method: "PATCH", body: JSON.stringify(est) }); } catch (_) { /* shown on the step */ }
   }
   const set = baseSet(), setP = {};
-  const env = { freezer: "Freezer Temp 20-32 Degrees", blast_freezer: "Blast Freezer Temp -20 to 20 Degrees" }[f.environment];
-  if (set && env && (set.installation_environment || "Ambient") === "Ambient") setP.installation_environment = env;
+  const env = ENV_NAME[f.environment];
+  if (set && f.lifts_by_customer === "yes") { setP.scissor_lifts_per_crew = 0; setP.forklifts_per_crew = 0; }
+  if (set && env && env !== "Ambient" && (set.installation_environment || "Ambient") === "Ambient") setP.installation_environment = env;
   if (set && num(f.wg_lf) > 0 && !num(set.wire_guidance_linear_footage)) setP.wire_guidance_linear_footage = num(f.wg_lf);
   if (set && Object.keys(setP).length) {
     try { await api(`/quoting/metric-sets/${set.id}`, { method: "PATCH", body: JSON.stringify(setP) }); Object.assign(set, setP); } catch (_) { /* ignore */ }
@@ -705,8 +1007,7 @@ function lineDaysHtml(l) {
   const agg = (W.r?.estimateType || "Standard") === "Aggressive";
   return `<span class="${agg ? "etx-mut" : ""}">${s}</span> / <span class="${agg ? "" : "etx-mut"}">${a}</span>`;
 }
-function scopeLines() {
-  const b = baseSet();
+function scopeLines(b = baseSet()) {
   return (W.q?.lines || []).filter(l => b && l.metric_set_id === b.id && l.line_kind === "productivity" && SECTION_CATEGORY[l.section_code])
     .sort((x, y) => (x.sort_order ?? 0) - (y.sort_order ?? 0) || x.id - y.id);
 }
@@ -714,95 +1015,129 @@ function itemOptions(cat, cur) {
   const list = catalogFor(cat);
   return `<option value="">Pick the item…</option>` + list.map(p => `<option value="${p.id}" ${String(p.id) === String(cur) ? "selected" : ""}>${esc(p.item_name)}${p.unit ? " (" + esc(p.unit) + ")" : ""}</option>`).join("");
 }
+function areaTabs() {
+  const sets = setsList(), cur = curSet();
+  const priceOf = (s) => { const p = W.r?.perSet.find(x => x.set.id === s.id); return p ? Object.values(p.bundles).reduce((t, b) => t + (Number(b.total) || 0), 0) : 0; };
+  return `<div class="etx-areas">
+      ${sets.map(s => `<button type="button" class="etx-area ${s.id === cur.id ? "on" : ""}" data-area="${s.id}" aria-pressed="${s.id === cur.id}"><b>${esc(setName(s))}</b><small>${m$(priceOf(s))}${inPrice(s) ? "" : " · option, not in the price"}</small></button>`).join("")}
+      <button type="button" class="pd-btn" data-act="addarea" data-guard>+ Area or option</button>
+    </div>
+    ${sets.length > 1 ? `<div class="etx-row etx-areabar">
+      <label class="etx-f"><span>Name</span><input class="input" data-areaname value="${esc(setName(cur))}"></label>
+      ${cur.kind === "base" ? "" : `<div class="etx-f"><span>In the price?</span><div class="etx-seg" role="group" aria-label="In the price?"><button type="button" data-areain="1" aria-pressed="${inPrice(cur)}" data-guard>Yes, part of the job</button><button type="button" data-areain="0" aria-pressed="${!inPrice(cur)}" data-guard>No, a priced option</button></div></div>
+      <button type="button" class="etx-link" data-act="delarea" data-guard>Remove</button>`}</div>` : ""}`;
+}
 function step3() {
   if (!W.q) return needQuote();
-  const f = F(), row = W.q.row, set = baseSet();
-  const ex = W.sess.data.rfq?.extracted;
+  const f = F(), set = curSet();
+  const ex = W.sess.data.rfq?.extracted, manyAreas = (ex?.areas || []).length > 1;
   const pending = ex && !W.sess.data.scope_applied ? (ex.scope_items || []) : [];
-  const lines = scopeLines();
+  const lines = scopeLines(set), drafts = W.draftRows.filter(d => (d.setId || baseSet().id) === set.id);
   const lineRow = (l) => `
     <tr data-line="${l.id}">
-      <td><select class="input etx-sel" data-lcat data-guard>${CATS.map(c => `<option ${c === SECTION_CATEGORY[l.section_code] ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-      <td><select class="input etx-sel" data-litem data-guard>${itemOptions(SECTION_CATEGORY[l.section_code], l.productivity_rate_id)}</select>${l.notes && !String(l.notes).startsWith("auto:") ? `<div class="etx-hint">${esc(l.notes)}</div>` : ""}</td>
-      <td><input type="number" min="0" step="any" class="input etx-n" data-lqty value="${esc(l.qty ?? "")}"></td>
+      <td><select class="input etx-sel" data-lcat data-guard aria-label="Category">${CATS.map(c => `<option ${c === SECTION_CATEGORY[l.section_code] ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+      <td><select class="input etx-sel" data-litem data-guard aria-label="Item">${itemOptions(SECTION_CATEGORY[l.section_code], l.productivity_rate_id)}</select>${l.notes && !String(l.notes).startsWith("auto:") ? `<div class="etx-hint">${esc(l.notes)}</div>` : ""}</td>
+      <td><input type="number" min="0" step="any" class="input etx-n" data-lqty value="${esc(l.qty ?? "")}" aria-label="Quantity"></td>
       <td class="etx-num" data-line-days="${l.id}">${lineDaysHtml(l)}</td>
       <td><button type="button" class="etx-x" data-ldel="${l.id}" data-guard aria-label="Remove line">×</button></td>
     </tr>`;
   const draftRow = (d) => `
     <tr data-draft="${d.key}" class="etx-draft">
-      <td><select class="input etx-sel" data-dcat data-guard>${CATS.map(c => `<option ${c === d.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-      <td><select class="input etx-sel" data-ditem data-guard>${itemOptions(d.category, d.itemId)}</select>${d.hint ? `<div class="etx-hint">RFQ: ${esc(d.hint)}</div>` : ""}</td>
-      <td><input type="number" min="0" step="any" class="input etx-n" data-dqty value="${esc(d.qty ?? "")}"></td>
-      <td class="etx-num etx-mut">pick an item</td>
+      <td><select class="input etx-sel" data-dcat data-guard aria-label="Category">${CATS.map(c => `<option ${c === d.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
+      <td><select class="input etx-sel" data-ditem data-guard aria-label="Item">${itemOptions(d.category, d.itemId)}</select>${d.hint ? `<div class="etx-hint">RFQ: ${esc(d.hint)}</div>` : ""}</td>
+      <td><input type="number" min="0" step="any" class="input etx-n" data-dqty value="${esc(d.qty ?? "")}" placeholder="count" aria-label="Quantity"></td>
+      <td class="etx-num etx-mut">${d.itemId ? "needs a count" : "pick an item"}</td>
       <td><button type="button" class="etx-x" data-ddel="${d.key}" aria-label="Remove line">×</button></td>
     </tr>`;
-  const others = orderedSets(W.q.sets).filter(s => s.kind !== "base" && Number(s.is_enabled) === 1);
-  const mats = (W.q.lines || []).filter(l => set && l.metric_set_id === set.id && l.section_code === "materials_rack_install");
-  const rental = (label) => (W.q.lines || []).find(l => set && l.metric_set_id === set.id && (l.section_code === "rentals_rack_install" || l.section_code === "other_rentals_rack_install") && String(l.label || "").toLowerCase().startsWith(label));
+  const mats = linesOf(set).filter(l => l.section_code === "materials_rack_install");
+  const rental = (label) => linesOf(set).find(l => (l.section_code === "rentals_rack_install" || l.section_code === "other_rentals_rack_install") && String(l.label || "").toLowerCase().startsWith(label));
   const tele = rental("telehandler"), dump = rental("dumpster");
   const env = set?.installation_environment || "Ambient";
   const envOpts = (lookups().environment_factor || []).map(r => [r.key, r.key.replace(/ Temp .*/, "") + (num(r.value_num) !== 1 ? ` ×${num(r.value_num)}` : "")]);
+  const days = lines.reduce((t, l) => ({ s: t.s + num(l.std_total), a: t.a + num(l.agg_total) }), { s: 0, a: 0 });
+  const frames = pending.length ? 0 : num(f.frame_count);
   return `
-    <div class="etx-sub"><div class="etx-k">Kind of work</div>
+    <div class="etx-sub" style="border-top:0;padding-top:0"><div class="etx-k">Kind of work</div>
       <div class="etx-chips">${WORK.map(([k, l]) => `<button type="button" class="etx-tog" data-work="${k}" aria-pressed="${(f.work_types || []).includes(k)}">${esc(l)}</button>`).join("")}</div>
     </div>
-    ${pending.length ? `<div class="etx-note ai"><b>${pending.length} line${pending.length === 1 ? "" : "s"} from the RFQ.</b> ${pending.filter(i => i.productivity_item_id && i.quantity).length} matched to the rate catalog; the rest need you to pick the item.
-        <div class="etx-sugg">${pending.map(i => `<span class="etx-chip ${i.confidence === "high" ? "good" : i.confidence === "medium" ? "info" : "warn"}">${i.quantity ? d1(i.quantity) + " × " : ""}${esc(i.description || i.category)}</span>`).join("")}</div>
+    ${pending.length ? `<div class="etx-note ai"><div><b>${pending.length} line${pending.length === 1 ? "" : "s"} from the RFQ${manyAreas ? `, in ${ex.areas.length} areas` : ""}.</b> ${pending.filter(i => i.productivity_item_id && i.quantity).length} matched to the rate catalog. Frames get no labor line unless our crew assembles them. Anything else unmatched waits for you to pick the item.</div>
+        <div class="etx-sugg">${pending.map(i => `<span class="etx-chip ${i.confidence === "high" ? "good" : i.confidence === "medium" ? "info" : "warn"}">${i.optional ? "Option: " : ""}${i.quantity ? d1(i.quantity) + " × " : ""}${esc(i.description || i.category)}${manyAreas && i.area ? " · " + esc(i.area) : ""}</span>`).join("")}</div>
         <div class="etx-row"><button class="btn-primary" data-act="applyscope" data-guard>Add these lines</button><button class="pd-btn" data-act="skipscope" data-guard>Skip</button></div></div>` : ""}
+    ${areaTabs()}
     <div class="etx-tablewrap"><table class="etx-table etx-lines">
       <thead><tr><th>Category</th><th>Item</th><th>Qty</th><th class="etx-num" title="Days at the standard / aggressive productivity rate">Days std / agg</th><th></th></tr></thead>
-      <tbody>${lines.map(lineRow).join("")}${W.draftRows.map(draftRow).join("")}
-        ${!lines.length && !W.draftRows.length ? `<tr><td colspan="5" class="etx-empty">No scope lines yet. Add what's on the BOM, or set the labor days yourself on step 4.</td></tr>` : ""}</tbody>
+      <tbody>${lines.map(lineRow).join("")}${drafts.map(draftRow).join("")}
+        ${!lines.length && !drafts.length ? `<tr><td colspan="5" class="etx-empty">No scope lines yet. Add what's on the BOM, or set the labor days yourself on step 4.</td></tr>` : ""}</tbody>
       <tfoot><tr><td colspan="3"><button type="button" class="pd-btn" data-act="addline" data-guard>+ Add a line</button></td>
-        <td class="etx-num"><b data-live="prodStd">${liveValue("prodStd")}</b> / <b data-live="prodAgg">${liveValue("prodAgg")}</b></td><td></td></tr></tfoot>
+        <td class="etx-num"><b>${d1(days.s)}</b> / <b>${d1(days.a)}</b></td><td></td></tr></tfoot>
     </table></div>
-    ${others.length ? `<div class="etx-mut">This quote also has ${others.length} option tab${others.length === 1 ? "" : "s"} (${others.map(s => esc(s.label || "Option")).join(", ")}); edit those in the full workspace. Their totals are in the price.</div>` : ""}
-    <label class="etx-f wide"><span>Scope of work for the PDF (BOM summary)</span><textarea class="input" rows="3" data-f="bom" placeholder="e.g. 400 × 96in x 4in teardrop beams, 120 frames 42x288, 400 wire decks">${esc(f.bom || "")}</textarea></label>
+    ${frames ? `<div class="etx-mut">${d1(frames)} frames in the RFQ${f.frames_arrive === "knocked_down" ? "." : ", with no labor line because they come assembled."}</div>` : ""}
+    <label class="etx-f wide"><span>Scope of work for the PDF (BOM summary)</span><textarea class="input" rows="4" data-f="bom" placeholder="e.g. 400 × 96in x 4in teardrop beams, 120 frames 42x288, 400 wire decks">${esc(f.bom || "")}</textarea></label>
 
-    <div class="etx-sub"><div class="etx-k">Equipment &amp; site conditions</div>
+    <div class="etx-sub"><div class="etx-k">Equipment and materials${setsList().length > 1 ? `: ${esc(setName(set))}` : ""}</div>
       <div class="etx-fg">
-        <div class="etx-f"><span>Lift power allowed</span>${seg("e:equipment_requirement", [["Electric", "Electric"], ["LP (Liquid Propane)", "Propane"]], row.equipment_requirement, "data-guard")}</div>
-        <div class="etx-f"><span>Rack height</span>${seg("e:rack_height", [["Shorter than 25' (300\")", "Under 25 ft"], ["Taller than 25' (300\")", "Over 25 ft"]], row.rack_height, "data-guard")}</div>
-        <div class="etx-f wide"><span>Temperature zone</span>${seg("s:installation_environment", envOpts.length ? envOpts : [["Ambient", "Ambient"]], env, "data-guard")}</div>
+        <div class="etx-f wide"><span>Temperature</span>${seg("s:installation_environment", envOpts.length ? envOpts : [["Ambient", "Ambient"]], env, "data-guard")}</div>
         <label class="etx-f"><span>Scissor lifts per crew</span><input type="number" min="0" step="1" class="input etx-n" data-sattr="scissor_lifts_per_crew" value="${esc(set?.scissor_lifts_per_crew ?? 0)}"></label>
         <label class="etx-f"><span>Forklifts per crew</span><input type="number" min="0" step="1" class="input etx-n" data-sattr="forklifts_per_crew" value="${esc(set?.forklifts_per_crew ?? 0)}"></label>
         ${tele ? `<label class="etx-f"><span>Telehandler (weeks)</span><input type="number" min="0" step="1" class="input etx-n" data-rentqty="${tele.id}" value="${esc(tele.qty ?? 0)}"></label>` : ""}
         ${dump ? `<label class="etx-f"><span>Dumpsters (qty × $ each)</span><span class="etx-row"><input type="number" min="0" step="1" class="input etx-n" data-orq="${dump.id}" value="${esc(dump.qty ?? "")}" placeholder="0"><input type="number" min="0" step="1" class="input etx-n" data-orp="${dump.id}" value="${esc(dump.unit_price ?? "")}" placeholder="$"></span></label>` : ""}
         <label class="etx-f"><span>Wire guidance linear feet</span><input type="number" min="0" step="1" class="input etx-n" data-sattr="wire_guidance_linear_footage" value="${esc(num(set?.wire_guidance_linear_footage) || "")}" placeholder="0"></label>
-        <div class="etx-f"><span>Customer supplies anchors?</span>${seg("f:anchors_by_customer", YNU, f.anchors_by_customer || "unknown")}</div>
-        <div class="etx-f"><span>Seismic?</span>${seg("f:seismic", YNU, f.seismic || "unknown")}</div>
-        <div class="etx-f"><span>Multi-level / mezzanine?</span>${seg("f:multi_level", YNU, f.multi_level || "unknown")}</div>
-        <div class="etx-f"><span>Permits on OPI?</span>${seg("f:permits", YNU, f.permits || "unknown")}</div>
       </div>
       <div class="etx-k" style="margin-top:10px">Materials OPI supplies</div>
       <div class="etx-tablewrap"><table class="etx-table etx-mats"><tbody>
-        ${mats.map(l => `<tr data-mat="${l.id}"><td><input class="input" data-mlabel value="${esc(l.label || "")}"></td><td><input type="number" min="0" step="any" class="input etx-n" data-mqty value="${esc(l.qty ?? "")}" placeholder="qty"></td><td><input type="number" min="0" step="any" class="input etx-n" data-mprice value="${esc(l.unit_price ?? "")}" placeholder="$ each"></td><td class="etx-num">${m$(l.ext_cost)}</td><td><button type="button" class="etx-x" data-ldel="${l.id}" data-guard aria-label="Remove">×</button></td></tr>`).join("")}
+        ${mats.map(l => `<tr data-mat="${l.id}"><td><input class="input" data-mlabel value="${esc(l.label || "")}" aria-label="Material"></td><td><input type="number" min="0" step="any" class="input etx-n" data-mqty value="${esc(l.qty ?? "")}" placeholder="qty" aria-label="Quantity"></td><td><input type="number" min="0" step="any" class="input etx-n" data-mprice value="${esc(l.unit_price ?? "")}" placeholder="$ each" aria-label="Price each"></td><td class="etx-num">${m$(l.ext_cost)}</td><td><button type="button" class="etx-x" data-ldel="${l.id}" data-guard aria-label="Remove">×</button></td></tr>`).join("")}
       </tbody></table></div>
-      <div class="etx-row"><button type="button" class="pd-btn" data-act="addmat" data-guard>+ Material or fee</button>${num(f.permits) || f.permits === "yes" ? `<button type="button" class="pd-btn" data-act="addpermit" data-guard>+ Permit fee</button>` : ""}</div>
+      <div class="etx-row"><button type="button" class="pd-btn" data-act="addmat" data-guard>+ Material or fee</button>${f.permits === "yes" ? `<button type="button" class="pd-btn" data-act="addpermit" data-guard>+ Permit fee</button>` : ""}</div>
     </div>`;
 }
 
+async function newArea(label, { option = false, env = null, sameTrip = true } = {}) {
+  const r = await api("/quoting/metric-sets", { method: "POST", body: JSON.stringify({ estimate_id: W.q.estimateId, kind: "option", label }) });
+  const b = baseSet(), patch = { scissor_lifts_per_crew: num(b?.scissor_lifts_per_crew), forklifts_per_crew: num(b?.forklifts_per_crew) };
+  if (sameTrip) patch.mobilizations = 0;
+  if (option) patch.is_enabled = 0;
+  if (env && env !== "Ambient") patch.installation_environment = env;
+  await api(`/quoting/metric-sets/${r.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+  await reloadQuote();
+  return W.q.sets.find(s => s.id === r.id);
+}
+
+// The RFQ's lines → the quote: each area gets its own tab (so its temperature only
+// touches its own labor), optional work gets a tab that stays out of the price.
 async function applyScope(skip = false) {
   const ex = W.sess.data.rfq?.extracted;
   if (!skip && ex && W.q) {
-    const set = baseSet();
-    let so = scopeLines().length;
+    const btn = $('[data-act="applyscope"]'); if (btn) { btn.disabled = true; btn.textContent = "Adding…"; }
+    const areas = (ex.areas || []).length ? ex.areas : [{ name: "", environment: ex.environment }];
+    const setOf = new Map([[areas[0].name, baseSet()]]);
+    if (areas.length > 1) setF("base_area_name", areas[0].name);
+    for (const a of areas.slice(1)) setOf.set(a.name, await newArea(a.name, { env: ENV_NAME[a.environment], sameTrip: F().same_trip !== "no" }));
+    const drafts = [...W.draftRows];
+    let frames = 0;
     for (const it of ex.scope_items || []) {
+      if (it.part === "frame" && !it.productivity_item_id) { if (!it.optional && it.action !== "remove") frames += num(it.quantity); continue; }
+      if (it.part === "anchor" && it.action === "remove") continue;      // the "old floor anchors" question covers these
+      let set = setOf.get(it.area) || baseSet();
+      if (it.optional) {
+        const nm = `Option: ${it.option_name || it.description || "extra work"}`.slice(0, 60);
+        if (!setOf.has(nm)) setOf.set(nm, await newArea(nm, { option: true, env: set.installation_environment }));
+        set = setOf.get(nm);
+      }
       const cat = CATEGORY_SECTION[it.category] ? it.category : null;
       const item = it.productivity_item_id ? (W.q.prodRates || []).find(p => p.id === it.productivity_item_id) : null;
-      if (item && num(it.quantity) > 0) {
-        await saveLine({ metric_set_id: set.id, section_code: CATEGORY_SECTION[item.category], line_kind: "productivity",
-          sort_order: so++, productivity_rate_id: item.id, qty: num(it.quantity), label: null,
-          notes: it.description ? `RFQ: ${it.description}`.slice(0, 250) : null });
-      } else {
-        W.draftRows.push({ key: Math.random().toString(36).slice(2), category: cat || "Teardrop Racking", itemId: null,
-                           qty: it.quantity || "", hint: it.description || "" });
-      }
+      if (item && num(it.quantity) > 0) { await addScope(set, item, num(it.quantity), it.description || null); continue; }
+      drafts.push({ key: Math.random().toString(36).slice(2), setId: set.id, category: cat || "Teardrop Racking", itemId: item ? item.id : null,
+                    qty: it.quantity || "", hint: it.description || "", part: it.part || "", action: it.action || "" });
     }
+    if (frames) setF("frame_count", frames);
+    setDrafts(drafts);
+    if (ex.frames_arrive === "knocked_down" && frames) await ACTIONS.setFrames("knocked_down");
+    await syncDrillBits();
+    scheduleSync();
   }
   W.sess.data.scope_applied = true;
   saveSession({ scope_applied: true });
-  renderMain();
+  rerender();
 }
 
 // ── Step 4: Crew & schedule ──────────────────────────────────────────────────
@@ -815,7 +1150,7 @@ function endHint() {
 }
 function step4() {
   if (!W.q) return needQuote();
-  const row = W.q.row, set = baseSet();
+  const row = W.q.row, set = curSet(), many = setsList().length > 1;
   const sizes = (lookups().crew_size || []).map(r => [r.key, r.key]);
   const ovr = set?.rack_install_labor_day_override;
   return `
@@ -825,6 +1160,7 @@ function step4() {
       <div><span>Travel days</span><b data-live="travel">${liveValue("travel")}</b><small>per crew per trip × crews × trips</small></div>
       <div><span>On site</span><b data-live="dur">${liveValue("dur")}</b><small>(rack + downtime) ÷ crews + wire</small></div>
     </div>
+    ${many ? `<div class="etx-mut">Labor days by hand, trips and downtime below are for <b>${esc(setName(set))}</b>. Switch areas on step 3.</div>` : ""}
     <div class="etx-fg">
       <div class="etx-f"><span>Crews</span>${seg("e:crew_count", [1, 2, 3, 4, 5, 6].map(n => [String(n), String(n)]), String(row.crew_count ?? ""), "data-guard")}</div>
       <div class="etx-f"><span>Crew size</span>${seg("e:crew_size", sizes.length ? sizes : [["Full", "Full"]], row.crew_size, "data-guard")}</div>
@@ -898,10 +1234,12 @@ function step5() {
 
 // ── Step 6: Deliver ──────────────────────────────────────────────────────────
 const PDF_KEY = (id) => `opi_pdf_model_${id}`;
+const pdfOpts = () => ({ bom: F().bom || "", dayRate: F().day_rate_on ? { days: num(F().day_rate_days), price: num(F().day_rate_price) } : null });
 function step6() {
   if (!W.q) return needQuote();
   const r = W.r, row = W.q.row, f = F();
   const exc = currentExceptions().filter(x => x.sev === "bad" && !isAck(x.id));
+  const openQ = locked() ? [] : openRequired(questionCtx());
   const checks = [
     [!!row.customer_display_name, "Customer", row.customer_display_name || "missing"],
     [!!(row.contact_id || row.contact_first), "Contact", [row.contact_first, row.contact_last].filter(Boolean).join(" ") || "none picked"],
@@ -909,6 +1247,7 @@ function step6() {
     [r.price > 0, "Price", m$(r.price)],
     [!!(row.start_date || f.requested_start_date), "Start date", row.start_date || f.requested_start_date || "not given"],
     [!exc.length, "Red flags", exc.length ? `${exc.length} not cleared` : "none open"],
+    [!openQ.length, "Questions", openQ.length ? `${openQ.length} not answered` : "all answered"],
   ];
   const sent = W.sent;
   return `
@@ -933,7 +1272,7 @@ async function mountDeliver() {
   const id = W.q.estimateId;
   let model = null;
   try { model = JSON.parse(localStorage.getItem(PDF_KEY(id)) || "null"); } catch (_) { model = null; }
-  if (!(model && Array.isArray(model.lines))) model = buildPdfModel(W.q, W.dfl, { bom: F().bom || "" });
+  if (!(model && Array.isArray(model.lines))) model = buildPdfModel(W.q, W.dfl, pdfOpts());
   const isLocked = locked();
   const ed = mountPdfEditor(host, {
     model,
@@ -943,7 +1282,7 @@ async function mountDeliver() {
     toolbar: { html: `<button type="button" data-rebuild class="text-[11px] font-semibold text-blue-600 hover:underline">↺ Rebuild from the price</button>`,
       wire: (root, api2) => root.querySelector("[data-rebuild]")?.addEventListener("click", () => {
         if (!confirm("Rebuild the PDF lines from the current price? Your wording edits on this quote will be replaced.")) return;
-        const m = buildPdfModel(W.q, W.dfl, { bom: F().bom || "" });
+        const m = buildPdfModel(W.q, W.dfl, pdfOpts());
         try { localStorage.setItem(PDF_KEY(id), JSON.stringify(m)); } catch (_) { /* ignore */ }
         api2.setModel(m);
       }) },
@@ -975,7 +1314,8 @@ async function callPdf(model, save) {
 // Pipeline row, lock the revision.
 async function saveAndSend(ed) {
   const bad = currentExceptions().filter(x => x.sev === "bad" && !isAck(x.id));
-  const msg = (bad.length ? `There ${bad.length === 1 ? "is 1 red flag" : `are ${bad.length} red flags`} not cleared (${bad.map(b => b.title).join("; ")}).\n\n` : "")
+  const qc = questionCtx(), openQ = openRequired(qc);
+  const msg = (openQ.length ? `Not answered yet:\n${openQ.map(s => "• " + txt(s.q.ask, qc)).join("\n")}\n\n` : "") + (bad.length ? `There ${bad.length === 1 ? "is 1 red flag" : `are ${bad.length} red flags`} not cleared (${bad.map(b => b.title).join("; ")}).\n\n` : "")
     + "Save & send this estimate?\n\nThis files the PDF in “4 Quotes”, updates the Pipeline row and locks this quote (start a new revision to edit later).";
   if (!confirm(msg)) return;
   const model = ed.getModel();
@@ -1005,6 +1345,7 @@ function renderPanel() {
   const exc = currentExceptions();
   const open = exc.filter(x => !isAck(x.id));
   const sim = W.similar?.jobs || [];
+  const openN = locked() ? 0 : openRequired(questionCtx()).length, asks = customerQuestions();
   const price = r ? `
       <div class="etx-k">Price to customer</div>
       <div class="etx-pv">${m$(r.price)}</div>
@@ -1016,6 +1357,7 @@ function renderPanel() {
         <div><span>Travel days</span><b>${d1(r.travelDays)}</b></div>
       </div>
       <div class="etx-pace-mini"><span class="${r.estimateType === "Standard" ? "on" : ""}">Standard ${m$(W.rStd?.price)}</span><span class="${r.estimateType === "Aggressive" ? "on" : ""}">Aggressive ${m$(W.rAgg?.price)}</span></div>
+      ${openN ? `<div class="etx-draftnote">Not final: ${openN} question${openN === 1 ? "" : "s"} still open</div>` : ""}
       <div class="etx-sync">${W.syncing ? "Updating rentals…" : "Same engine as the Estimate page"}</div>`
     : `<div class="etx-k">Price to customer</div><div class="etx-pv etx-mut">—</div><div class="etx-mut">Pricing starts once the customer is picked and the quote opens (step 2).</div>`;
   const sevIcon = { bad: "!", warn: "!", info: "i" };
@@ -1039,10 +1381,14 @@ function renderPanel() {
       </button>
       <div class="etx-sheet-body">
         <div class="card etx-pc">${price}</div>
+        ${asks.length && !locked() ? `<div class="card etx-pc"><div class="etx-hd"><div class="etx-k">For the customer</div><span class="etx-mut">${asks.length} question${asks.length === 1 ? "" : "s"}</span></div>
+          <details class="etx-asks" ${W.asksOpen ? "open" : ""}><summary>Show them</summary><ol>${asks.map(a => `<li>${esc(a)}</li>`).join("")}</ol></details>
+          <button type="button" class="pd-btn" data-act="copyqs">Copy as an email</button></div>` : ""}
         <div class="card etx-pc"><div class="etx-hd"><div class="etx-k">To check</div><span class="etx-mut">${open.length} open</span></div>${excHtml}</div>
         <div class="card etx-pc"><div class="etx-hd"><div class="etx-k">Similar past jobs</div>${sim.length > 3 ? `<button type="button" class="etx-link" data-step="5">all ${sim.length}</button>` : ""}</div>${simHtml}</div>
       </div>
     </div>`;
+  const asksBox = $(".etx-asks", el); if (asksBox) asksBox.addEventListener("toggle", () => { W.asksOpen = asksBox.open; });
 }
 
 // ── events ───────────────────────────────────────────────────────────────────
@@ -1060,15 +1406,35 @@ async function onClick(e) {
   const act = t.getAttribute("data-act");
   if (act === "sheet") { W.sheetOpen = !W.sheetOpen; renderPanel(); return; }
   if (act === "start") return startQuote();
+  if (act === "nextq") {
+    W.nudged = W.step;
+    renderNav();
+    const box = $(".etx-q.req"); if (box) { $$(".etx-q.req").forEach(b => b.classList.add("nudge")); box.scrollIntoView({ block: "center", behavior: "smooth" }); }
+    return;
+  }
+  if (act === "copyqs") { try { await navigator.clipboard.writeText(customerEmail()); t.textContent = "Copied"; } catch (_) { window.prompt("Copy this:", customerEmail()); } return; }
   if (act === "read") return readRfq();
   if (act === "applyscope") return applyScope(false);
   if (act === "skipscope") return applyScope(true);
   if (act === "copyemail") { const ta = $("[data-email]"); try { await navigator.clipboard.writeText(ta.value); t.textContent = "Copied"; } catch (_) { ta.select(); } return; }
   if (locked() && act) return;
-  if (act === "addline") { W.draftRows.push({ key: Math.random().toString(36).slice(2), category: "Teardrop Racking", itemId: null, qty: "", hint: "" }); renderMain(); return; }
+  if (act === "addline") { setDrafts([...W.draftRows, { key: Math.random().toString(36).slice(2), setId: curSet().id, category: "Teardrop Racking", itemId: null, qty: "", hint: "" }]); rerender(); return; }
+  if (act === "addarea") {
+    t.disabled = true;
+    try { W.areaId = (await newArea(`Area ${setsList().length + 1}`, { sameTrip: F().same_trip !== "no" })).id; } catch (e) { setSaved("Couldn't add it: " + errText(e), true); }
+    scheduleSync(); rerender(); $("[data-areaname]")?.select();
+    return;
+  }
+  if (act === "delarea") {
+    const s = curSet();
+    if (s.kind === "base" || !confirm(`Remove "${setName(s)}" and its lines from this quote?`)) return;
+    try { await api(`/quoting/metric-sets/${s.id}`, { method: "DELETE" }); setDrafts(W.draftRows.filter(d => d.setId !== s.id)); W.areaId = null; await reloadQuote(); } catch (e) { setSaved("Couldn't remove it: " + errText(e), true); }
+    scheduleSync(); rerender();
+    return;
+  }
   if (act === "addcontact") return addContactFromRfq();
   if (act === "addmat" || act === "addpermit") {
-    const set = baseSet();
+    const set = curSet();
     const n = (W.q.lines || []).filter(l => l.metric_set_id === set.id && l.section_code === "materials_rack_install").length;
     await saveLine({ metric_set_id: set.id, section_code: "materials_rack_install", line_kind: "free_form", sort_order: n,
       label: act === "addpermit" ? "Permits / fees" : "New material", qty: 1, unit_price: 0 });
@@ -1100,11 +1466,15 @@ async function pickContact(id) {
 
 function wireStep() {
   const main = $("#etxMain");
-  // questions-to-ask ticks
-  $$("[data-ask]", main).forEach(cb => cb.addEventListener("change", () => {
-    W.sess.data.asked = { ...(W.sess.data.asked || {}), [cb.getAttribute("data-ask")]: cb.checked };
-    saveSession({ asked: { [cb.getAttribute("data-ask")]: cb.checked } });
-  }));
+  // areas and options
+  $$("[data-area]", main).forEach(b => b.addEventListener("click", () => { W.areaId = Number(b.getAttribute("data-area")); renderMain(); }));
+  $$("[data-areain]", main).forEach(b => b.addEventListener("click", async () => { await patchSet(curSet(), { is_enabled: Number(b.getAttribute("data-areain")) }); rerender(); }));
+  const an = $("[data-areaname]", main);
+  if (an) an.addEventListener("change", async () => {
+    const s = curSet(), v = an.value.trim(); if (!v) return;
+    if (s.kind === "base") setF("base_area_name", v); else await patchSet(s, { label: v });
+    renderMain();
+  });
   // step-1 tabs
   $$("[data-itab]", main).forEach(b => b.addEventListener("click", () => {
     W.intakeTab = b.getAttribute("data-itab");
@@ -1121,7 +1491,7 @@ function wireStep() {
     el.addEventListener("change", () => {
       setF(key, el.value);
       if (ef && W.q) patchEstimate({ [ef]: el.value || null });
-      if (key === "state" || key === "city") scheduleSimilar();
+      if (key === "state" || key === "city") { scheduleSimilar(); loadPractice(300); }
     });
   });
   const ta = $("[data-rfqtext]", main);
@@ -1136,25 +1506,19 @@ function wireStep() {
     drop.addEventListener("drop", (ev) => { ev.preventDefault(); drop.classList.remove("over"); addFiles(Array.from(ev.dataTransfer?.files || [])); });
   }
   $$("[data-rmfile]", main).forEach(b => b.addEventListener("click", () => { W.files.splice(Number(b.getAttribute("data-rmfile")), 1); renderMain(); }));
-  // segmented controls: f:<session key> | e:<estimate column> | s:<base-set column> | travelq
+  // segmented controls: f:<session key> | e:<estimate column> | s:<base-set column>
   $$("[data-seg]", main).forEach(b => b.addEventListener("click", async () => {
     if (locked() && !b.getAttribute("data-seg").startsWith("f:")) return;
     const [kind, key] = b.getAttribute("data-seg").split(":");
     const v = b.getAttribute("data-v");
-    if (kind === "travelq") { const inp = $("[data-travel]", main); inp.value = v; inp.dispatchEvent(new Event("change")); return; }
     $$(`[data-seg="${b.getAttribute("data-seg")}"]`, main).forEach(x => x.setAttribute("aria-pressed", String(x === b)));
     if (kind === "f") { setF(key, v); renderPanel(); renderRail(); return; }
-    if (kind === "e") { await patchEstimate({ [key]: key === "crew_count" ? Number(v) : v }); if (["estimate_type", "crew_count"].includes(key) && W.step === 5) renderMain(); else if (key === "crew_size") renderMain(); return; }
-    if (kind === "s") { await patchSet(baseSet(), { [key]: v }); return; }
+    if (kind === "e") { if (key === "crew_count") setF("crews_ok", true); await patchEstimate({ [key]: key === "crew_count" ? Number(v) : v }); if (["estimate_type", "crew_count"].includes(key) && W.step === 5) renderMain(); else if (key === "crew_size") renderMain(); return; }
+    if (kind === "s") { 
+      if (key === "installation_environment" && curSet()?.kind === "base") setF("environment", Object.keys(ENV_NAME).find(k => ENV_NAME[k] === v) || "ambient");
+      await patchSet(curSet(), { [key]: v }); return;
+    }
   }));
-  const trav = $("[data-travel]", main);
-  if (trav) trav.addEventListener("change", async () => {
-    const v = trav.value === "" ? "" : Number(trav.value);
-    setF("travel_hrs", v);
-    $$('[data-seg="travelq"]', main).forEach(x => x.setAttribute("aria-pressed", String(String(x.getAttribute("data-v")) === String(trav.value))));
-    if (W.q) await patchEstimate({ one_way_travel_hrs: v === "" ? null : v });
-    refreshLive();
-  });
   // customer search
   const cq = $("[data-cust-q]", main), dd = $("[data-cust-dd]", main);
   if (cq) {
@@ -1200,7 +1564,7 @@ function wireStep() {
     cur.has(k) ? cur.delete(k) : cur.add(k);
     setF("work_types", [...cur]);
     b.setAttribute("aria-pressed", String(cur.has(k)));
-    renderPanel(); renderRail();
+    loadPractice(300); rerender();
   }));
   // scope lines (saved)
   $$("tr[data-line]", main).forEach(tr => {
@@ -1214,12 +1578,13 @@ function wireStep() {
       await saveLine({ metric_set_id: l.metric_set_id, section_code: CATEGORY_SECTION[p.category], line_kind: "productivity",
         sort_order: l.sort_order ?? 0, productivity_rate_id: p.id, qty: qty.value === "" ? null : Number(qty.value),
         label: l.label, notes: l.notes, qty_formula: null }, id);
+      if (SECTION_CATEGORY[l.section_code] === "Anchors" || p.category === "Anchors") await syncDrillBits();
       refreshLive();
     };
     item.addEventListener("change", save);
     qty.addEventListener("change", save);
   });
-  $$("[data-ldel]", main).forEach(b => b.addEventListener("click", async () => { await deleteLine(Number(b.getAttribute("data-ldel"))); renderMain(); }));
+  $$("[data-ldel]", main).forEach(b => b.addEventListener("click", async () => { await deleteLine(Number(b.getAttribute("data-ldel"))); await syncDrillBits(); rerender(); }));
   // scope lines (drafts → saved once an item is picked)
   $$("tr[data-draft]", main).forEach(tr => {
     const key = tr.getAttribute("data-draft");
@@ -1230,27 +1595,32 @@ function wireStep() {
     const commit = async () => {
       const dr = d(); if (!dr) return;
       dr.qty = qty.value; dr.itemId = item.value || null;
-      if (!dr.itemId) return;
+      setDrafts([...W.draftRows]);
+      if (!dr.itemId || !(num(dr.qty) > 0)) return;
       const p = (W.q.prodRates || []).find(x => String(x.id) === dr.itemId);
-      W.draftRows = W.draftRows.filter(x => x.key !== key);
-      await saveLine({ metric_set_id: baseSet().id, section_code: CATEGORY_SECTION[p.category], line_kind: "productivity",
-        sort_order: scopeLines().length, productivity_rate_id: p.id, qty: dr.qty === "" ? null : Number(dr.qty),
-        label: null, notes: dr.hint ? `RFQ: ${dr.hint}`.slice(0, 250) : null });
-      renderMain();
+      setDrafts(W.draftRows.filter(x => x.key !== key));
+      await addScope(curSet(), p, num(dr.qty), dr.hint || null);
+      if (p.category === "Anchors") await syncDrillBits();
+      rerender();
     };
     item.addEventListener("change", commit);
-    qty.addEventListener("change", () => { if (item.value) commit(); });
+    qty.addEventListener("change", commit);
   });
-  $$("[data-ddel]", main).forEach(b => b.addEventListener("click", () => { W.draftRows = W.draftRows.filter(x => x.key !== b.getAttribute("data-ddel")); renderMain(); }));
+  $$("[data-ddel]", main).forEach(b => b.addEventListener("click", () => { setDrafts(W.draftRows.filter(x => x.key !== b.getAttribute("data-ddel"))); rerender(); }));
   // base-set attributes (lifts, labor-day override, trips, downtime, WG feet)
   $$("[data-sattr]", main).forEach(inp => inp.addEventListener("change", () => {
     const k = inp.getAttribute("data-sattr");
     const v = inp.value === "" ? null : Number(inp.value);
     const nullable = ["rack_install_labor_day_override", "downtime_labor_day_override"].includes(k);
-    patchSet(baseSet(), { [k]: v == null ? (nullable ? null : 0) : v });
+    if (k === "mobilizations") setF("trips_ok", true);
+    patchSet(curSet(), { [k]: v == null ? (nullable ? null : 0) : v });
   }));
   // estimate numeric fields + dates
-  $$("[data-efnum]", main).forEach(inp => inp.addEventListener("change", () => patchEstimate({ [inp.getAttribute("data-efnum")]: inp.value === "" ? null : Number(inp.value) })));
+  $$("[data-efnum]", main).forEach(inp => inp.addEventListener("change", async () => {
+    if (inp.getAttribute("data-efnum") === "project_time_budget_pct") setF("time_adder_ok", true);
+    await patchEstimate({ [inp.getAttribute("data-efnum")]: inp.value === "" ? null : Number(inp.value) });
+    syncDayRate();
+  }));
   $$("[data-edate]", main).forEach(inp => inp.addEventListener("change", async () => {
     const k = inp.getAttribute("data-edate");
     await patchEstimate({ [k]: inp.value || null });

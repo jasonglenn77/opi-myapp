@@ -8,7 +8,7 @@ the Estimating tool needs, as a fixed JSON shape.
   (output_config.format = json_schema) so the reply always parses, plus the
   server-side refusal fallback.
 - Attachments: PDFs and images go to Claude as document / image blocks; XLSX,
-  CSV, TXT, DOCX and EML are turned into text here (cheap, no model needed).
+  CSV, TXT, DOCX, EML and Outlook MSG are turned into text here (no model needed).
 - Privacy: never log the RFQ text, attachment contents or the key. Errors are
   logged by class / status only.
 """
@@ -23,6 +23,8 @@ import json
 import logging
 import os
 from typing import Optional
+
+from app.estimating.msg_reader import html_text, parse_msg
 
 log = logging.getLogger("estimating.rfq")
 
@@ -40,6 +42,12 @@ CATEGORIES = ["Teardrop Racking", "Bolted Racking", "Wire Decking", "Anchors",
               "Rack Protection", "Safety Netting", "Shelving", "Miscellaneous",
               "Wire Guidance", "Other"]
 WORK_TYPES = ["new_install", "removal", "relocation", "reconfiguration", "repair", "other"]
+ENVIRONMENTS = ["ambient", "freezer", "blast_freezer", "unknown"]
+PARTS = ["beam", "frame", "wire_deck", "anchor", "other"]
+ACTIONS = ["install", "remove", "reposition", "relocate", "unknown"]
+QTY_BASIS = ["stated", "calculated", "not_stated"]
+FRAME_ITEMS = {"upright assembly"}     # catalog rows only for frames that arrive in pieces
+INLINE_IMAGE_MIN = 40_000              # smaller pictures inside an email body are signature logos
 
 
 def claude_configured() -> bool:
@@ -78,9 +86,21 @@ SCHEMA = {
                        "description": "Kinds of work asked for."},
         "systems": {"type": "array", "items": {"type": "string", "enum": CATEGORIES},
                     "description": "Kinds of product in scope."},
+        "areas": {
+            "type": "array",
+            "description": "Separate work areas that differ (a dry area and a freezer, two buildings). One entry when it's all one area.",
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "name": _s("Short name, e.g. 'Main distribution area' or 'Freezer'."),
+                    "environment": _enum(ENVIRONMENTS, "Freezer 20-32F, blast freezer -20 to 20F, ambient otherwise."),
+                },
+                "required": ["name", "environment"],
+            },
+        },
         "scope_items": {
             "type": "array",
-            "description": "Bill-of-materials lines to install, one per product line.",
+            "description": "Bill-of-materials lines, one per product line, per area and per action.",
             "items": {
                 "type": "object",
                 "additionalProperties": False,
@@ -88,13 +108,25 @@ SCHEMA = {
                     "productivity_item_id": {"type": "integer", "description": "Catalog id that matches this line, or 0 if no catalog item matches."},
                     "category": {"type": "string", "enum": CATEGORIES},
                     "description": _s("The line as written in the RFQ/BOM, e.g. '96in x 4in step beams'."),
-                    "quantity": {"type": "number", "description": "Pieces to install, counted in the catalog item's unit. 0 if not stated."},
+                    "area": _s("Name of the area this line belongs to, exactly as in `areas`."),
+                    "part": _enum(PARTS, "What the line is. Uprights and frames are 'frame'."),
+                    "action": _enum(ACTIONS, "What OPI does with it."),
+                    "optional": {"type": "boolean", "description": "True only when the RFQ asks for it as an option or alternate, priced apart from the main work."},
+                    "option_name": _s("Short name of the option, or empty."),
+                    "quantity": {"type": "number", "description": "Pieces, counted in the catalog item's unit. 0 if it can't be known."},
+                    "quantity_basis": _enum(QTY_BASIS, "stated = the RFQ gives the count; calculated = worked out from other numbers in the RFQ."),
+                    "quantity_note": _s("For calculated counts, the arithmetic in one short line. Otherwise empty."),
                     "unit": _s("Unit as stated (each, pairs, bays, SF, LF ...)."),
                     "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                 },
-                "required": ["productivity_item_id", "category", "description", "quantity", "unit", "confidence"],
+                "required": ["productivity_item_id", "category", "description", "area", "part", "action", "optional",
+                             "option_name", "quantity", "quantity_basis", "quantity_note", "unit", "confidence"],
             },
         },
+        "pricing_basis": _enum(["fixed", "budgetary", "day_rate", "unknown"], "Day rate only when the customer asks for a daily price or a crew by the day."),
+        "rack_type": _enum(["teardrop", "bolted", "unknown"], "Teardrop = roll-formed, boltless. Bolted = structural steel. Unknown unless the RFQ or a drawing shows it."),
+        "frames_arrive": _enum(["assembled", "knocked_down", "unknown"], "knocked_down only when the RFQ says frames ship unassembled or asks OPI to assemble them."),
+        "haul_off": _enum(YNU, "Does OPI remove, scrap or dispose of material off site?"),
         "rack_height_over_25ft": _enum(YNU, "Is the racking taller than 25 ft (300 in)?"),
         "multi_level_or_mezzanine": _enum(YNU, "Multi-level pick module, catwalk or mezzanine in scope?"),
         "union_site": _enum(YNU, "Union labor required on site?"),
@@ -106,7 +138,7 @@ SCHEMA = {
         "night_or_weekend_work": _enum(YNU, "Night, weekend or off-shift work required?"),
         "occupied_facility": _enum(YNU, "Working in a live / operating facility?"),
         "drawings_provided": _enum(YNU, "Layout drawings or a BOM were provided?"),
-        "environment": _enum(["ambient", "freezer", "blast_freezer", "unknown"], "Freezer 20-32F, blast freezer -20 to 20F."),
+        "environment": _enum(ENVIRONMENTS, "The main area's temperature. Freezer 20-32F, blast freezer -20 to 20F."),
         "equipment_power": _enum(["electric", "propane", "unknown"], "Lift power the site allows."),
         "materials_supplied_by": _enum(["customer", "opi", "mixed", "unknown"], "Who supplies the rack material."),
         "wire_guidance_linear_feet": {"type": "number", "description": "Wire guidance linear feet if in scope, else 0."},
@@ -126,6 +158,8 @@ def _system_prompt(catalog: list[dict]) -> str:
         "removes and relocates warehouse pallet racking, wire decking, shelving, mezzanines and rack protection. "
         "OPI's customer is usually a rack dealer or general contractor; the facility owner is the end user. "
         "The rack material is normally supplied by the customer; OPI quotes the labor, lifts and travel.\n\n"
+        "The email may have been forwarded inside OPI (addresses at onpointinstallers.com). The customer is the "
+        "outside sender; ignore OPI's own signatures and boilerplate.\n\n"
         "Fill the JSON fields from what the RFQ and its attachments actually say. Do not guess: use an empty "
         "string, 'unknown', 0 or an empty list when something is not stated. Dates as YYYY-MM-DD. "
         "Put the questions an estimator should ask the customer (missing quantities, dates, site conditions, "
@@ -134,7 +168,20 @@ def _system_prompt(catalog: list[dict]) -> str:
         "(0 when nothing fits). Beams match on length (L) and face height (T); wire decks on depth (D) and width (T); "
         "anchors on diameter (T) and length (L). Teardrop (roll-formed) and bolted (structural) beams are different "
         "categories. Quantity is the piece count in the catalog unit (beams and decks are counted each; "
-        "beam pairs count as 2). Mark a line low confidence when the match or the count is uncertain.\n\n"
+        "beam pairs count as 2). Mark a line low confidence when the match or the count is uncertain.\n"
+        "- Work counts out when the RFQ gives enough to do it (bays x levels x 2 beams, feet of row / bay width, "
+        "feet of decking / deck width, 'the same again in the freezer'), set quantity_basis to 'calculated' and show "
+        "the arithmetic in quantity_note. A usual bay has 2 decks per beam level when beams are 8 to 12 ft long. "
+        "If a needed number is missing, leave 0 and 'not_stated'.\n"
+        "- When areas differ in temperature or building, list each in `areas` and give every line its own area; "
+        "repeat the lines when an area is described as identical to another.\n"
+        "- Uprights/frames: record them with part 'frame' and the count, but id 0. They normally arrive already "
+        "assembled and OPI prices no separate labor for them. Use the Upright Assembly item only when the RFQ says "
+        "the frames arrive knocked down or asks OPI to assemble them.\n"
+        "- Anchors: record the line even when the size isn't given (id 0). Never pick a size that isn't stated.\n"
+        "- A line the RFQ calls an option, alternate or add-on has optional true, so it stays out of the base price. "
+        "When two ways of doing the job are asked for, the first is the base and the second is the option.\n"
+        "- Beams removed and beams re-set at new heights are separate lines (action remove / reposition).\n\n"
         "OPI productivity catalog (id, category, item, unit):\n" + "\n".join(lines)
     )
 
@@ -185,6 +232,49 @@ def _heic_to_jpeg(data: bytes) -> Optional[bytes]:
         return None
 
 
+def read_email(name: str, data: bytes) -> dict:
+    """An .eml or Outlook .msg as {from, to, cc, date, subject, body, attachments}."""
+    if _ext(name) == ".msg":
+        return parse_msg(data)
+    msg = email.message_from_bytes(data, policy=email.policy.default)
+    body = msg.get_body(preferencelist=("plain", "html"))
+    txt = body.get_content() if body else ""
+    if body and body.get_content_type() == "text/html":
+        txt = html_text(txt)
+    atts = []
+    for part in msg.walk():
+        fn = part.get_filename()
+        if part.is_multipart() or not fn:
+            continue
+        payload = part.get_payload(decode=True) or b""
+        if payload:
+            atts.append({"name": fn, "data": payload, "inline": bool(part.get("Content-ID"))})
+    return {"from": msg.get("From", ""), "to": msg.get("To", ""), "cc": msg.get("Cc", ""),
+            "date": msg.get("Date", ""), "subject": msg.get("Subject", ""), "body": txt, "attachments": atts}
+
+
+def is_logo(att: dict) -> bool:
+    """A signature logo rather than something the customer attached."""
+    return _ext(att["name"]) in IMAGE_TYPES and att.get("inline") and len(att.get("data") or b"") < INLINE_IMAGE_MIN
+
+
+def _email_blocks(label: str, m: dict, depth: int) -> list[dict]:
+    head = "\n".join(f"{k}: {m.get(k.lower(), '')}" for k in ("From", "To", "Cc", "Date", "Subject"))
+    blocks = [{"type": "text", "text": f"{label} (email)\n{head}\n\n{(m.get('body') or '')[:MAX_TEXT_CHARS]}"}]
+    seen = set()
+    for a in m.get("attachments") or []:
+        if a.get("message"):
+            blocks.extend(_email_blocks(f"Attachment: {a['name']}", a["message"], depth + 1))
+            continue
+        data = a.get("data") or b""
+        if is_logo(a) or not data or len(data) > MAX_FILE_BYTES or hash(data) in seen:
+            continue
+        seen.add(hash(data))
+        inner, _ = file_blocks(a["name"], data, depth + 1)
+        blocks.extend(inner)
+    return blocks
+
+
 def file_blocks(name: str, data: bytes, depth: int = 0) -> tuple[list[dict], Optional[str]]:
     """Content blocks for one attachment, and a skip reason when it can't be read."""
     ext = _ext(name)
@@ -214,21 +304,10 @@ def file_blocks(name: str, data: bytes, depth: int = 0) -> tuple[list[dict], Opt
             txt = data.decode("utf-8", errors="replace")
         elif ext == ".docx":
             txt = _docx_text(data)
-        elif ext == ".eml" and depth == 0:
-            msg = email.message_from_bytes(data, policy=email.policy.default)
-            head = "\n".join(f"{h}: {msg.get(h, '')}" for h in ("From", "To", "Cc", "Date", "Subject"))
-            body = msg.get_body(preferencelist=("plain", "html"))
-            body_txt = body.get_content() if body else ""
-            blocks = [{"type": "text", "text": f"{label} (email)\n{head}\n\n{body_txt[:MAX_TEXT_CHARS]}"}]
-            for part in msg.iter_attachments():
-                fn = part.get_filename() or "attachment"
-                payload = part.get_payload(decode=True) or b""
-                if payload and len(payload) <= MAX_FILE_BYTES:
-                    inner, _ = file_blocks(fn, payload, depth + 1)
-                    blocks.extend(inner)
-            return blocks, None
+        elif ext in (".eml", ".msg") and depth == 0:
+            return _email_blocks(label, read_email(name, data), depth), None
         else:
-            return [], "file type not supported (use PDF, Excel, Word, CSV, text, email or a photo)"
+            return [], "file type not supported (use PDF, Excel, Word, CSV, text, an email or a photo)"
     except Exception:  # noqa: BLE001
         return [], "couldn't read the file"
     txt = (txt or "").strip()
@@ -253,8 +332,9 @@ def _pick(v, allowed, default):
     return v if v in allowed else default
 
 
-def normalize(raw: dict, catalog_ids: set[int]) -> dict:
-    """Coerce Claude's JSON into the exact shape the UI reads. Unknown ids → 0."""
+def normalize(raw: dict, catalog_ids: set[int], frame_ids: frozenset | set = frozenset()) -> dict:
+    """Coerce Claude's JSON into the exact shape the UI reads. Unknown ids → 0.
+    `frame_ids`: catalog rows for assembling frames; kept only when frames arrive in pieces."""
     raw = raw if isinstance(raw, dict) else {}
     out = {k: _str(raw.get(k)) for k in (
         "summary", "customer_company", "contact_name", "contact_email", "contact_phone",
@@ -266,6 +346,16 @@ def normalize(raw: dict, catalog_ids: set[int]) -> dict:
         out[k] = _date(raw.get(k))
     out["work_types"] = [w for w in (raw.get("work_types") or []) if w in WORK_TYPES][:6]
     out["systems"] = [c for c in (raw.get("systems") or []) if c in CATEGORIES][:13]
+    out["frames_arrive"] = _pick(raw.get("frames_arrive"), ["assembled", "knocked_down", "unknown"], "unknown")
+    out["pricing_basis"] = _pick(raw.get("pricing_basis"), ["fixed", "budgetary", "day_rate", "unknown"], "unknown")
+    out["rack_type"] = _pick(raw.get("rack_type"), ["teardrop", "bolted", "unknown"], "unknown")
+    areas = []
+    for a in (raw.get("areas") or [])[:6]:
+        nm = _str(a.get("name") if isinstance(a, dict) else "", 60)
+        if nm and nm.lower() not in {x["name"].lower() for x in areas}:
+            areas.append({"name": nm, "environment": _pick(a.get("environment"), ENVIRONMENTS, "unknown")})
+    out["areas"] = areas
+    by_name = {a["name"].lower(): a["name"] for a in areas}
     items = []
     for it in (raw.get("scope_items") or [])[:80]:
         if not isinstance(it, dict):
@@ -278,7 +368,19 @@ def normalize(raw: dict, catalog_ids: set[int]) -> dict:
             qty = float(it.get("quantity") or 0)
         except (TypeError, ValueError):
             qty = 0.0
+        part = _pick(it.get("part"), PARTS, "other")
+        if pid in frame_ids:
+            part = "frame"
+        if part == "frame" and (out["frames_arrive"] != "knocked_down" or it.get("action") == "remove"):
+            pid = 0                                # no labor line unless OPI assembles them
         items.append({
+            "area": by_name.get(_str(it.get("area"), 60).lower(), areas[0]["name"] if areas else ""),
+            "part": part,
+            "action": _pick(it.get("action"), ACTIONS, "unknown"),
+            "optional": it.get("optional") is True,
+            "option_name": _str(it.get("option_name"), 60),
+            "quantity_basis": _pick(it.get("quantity_basis"), QTY_BASIS, "not_stated" if not qty else "stated"),
+            "quantity_note": _str(it.get("quantity_note"), 200),
             "productivity_item_id": pid if pid in catalog_ids else 0,
             "category": _pick(it.get("category"), CATEGORIES, "Other"),
             "description": _str(it.get("description"), 300),
@@ -289,9 +391,10 @@ def normalize(raw: dict, catalog_ids: set[int]) -> dict:
     out["scope_items"] = items
     for k in ("rack_height_over_25ft", "multi_level_or_mezzanine", "union_site", "prevailing_wage",
               "seismic_requirements", "permits_required", "customer_supplies_anchors",
-              "customer_supplies_lifts", "night_or_weekend_work", "occupied_facility", "drawings_provided"):
+              "customer_supplies_lifts", "night_or_weekend_work", "occupied_facility", "drawings_provided",
+              "haul_off"):
         out[k] = _pick(raw.get(k), YNU, "unknown")
-    out["environment"] = _pick(raw.get("environment"), ["ambient", "freezer", "blast_freezer", "unknown"], "unknown")
+    out["environment"] = _pick(raw.get("environment"), ENVIRONMENTS, "unknown")
     out["equipment_power"] = _pick(raw.get("equipment_power"), ["electric", "propane", "unknown"], "unknown")
     out["materials_supplied_by"] = _pick(raw.get("materials_supplied_by"), ["customer", "opi", "mixed", "unknown"], "unknown")
     try:
@@ -303,7 +406,7 @@ def normalize(raw: dict, catalog_ids: set[int]) -> dict:
     return out
 
 
-def parse_message(message, catalog_ids: set[int]) -> dict:
+def parse_message(message, catalog_ids: set[int], frame_ids: frozenset | set = frozenset()) -> dict:
     """Turn a Messages API reply into {ok, fields | reason, message}."""
     stop = getattr(message, "stop_reason", None)
     if stop == "refusal":
@@ -321,7 +424,7 @@ def parse_message(message, catalog_ids: set[int]) -> dict:
     except (TypeError, ValueError):
         return {"ok": False, "reason": "error", "message": "Claude's reply couldn't be read. Type the values instead."}
     usage = getattr(message, "usage", None)
-    return {"ok": True, "fields": normalize(raw, catalog_ids), "model": getattr(message, "model", MODEL),
+    return {"ok": True, "fields": normalize(raw, catalog_ids, frame_ids), "model": getattr(message, "model", MODEL),
             "usage": {"input_tokens": getattr(usage, "input_tokens", None),
                       "output_tokens": getattr(usage, "output_tokens", None)}}
 
@@ -364,7 +467,7 @@ def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], cli
     try:
         message = client.beta.messages.create(
             model=MODEL,
-            max_tokens=16000,
+            max_tokens=20000,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             system=[{"type": "text", "text": _system_prompt(catalog), "cache_control": {"type": "ephemeral"}}],
@@ -391,6 +494,7 @@ def read_rfq(text: str, files: list[tuple[str, bytes]], catalog: list[dict], cli
         log.warning("read_rfq connection error")
         return {"ok": False, "reason": "error", "skipped": skipped,
                 "message": "Couldn't reach Claude. Try again, or type the values."}
-    result = parse_message(message, {int(c["id"]) for c in catalog})
+    result = parse_message(message, {int(c["id"]) for c in catalog},
+                           {int(c["id"]) for c in catalog if (c["item_name"] or "").strip().lower() in FRAME_ITEMS})
     result["skipped"] = skipped
     return result

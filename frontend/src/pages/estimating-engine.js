@@ -175,6 +175,32 @@ export function computeQuote(q, { estimateType = null } = {}) {
   };
 }
 
+// ── One set of lifts shared by several areas ─────────────────────────────────
+// The BASE tab sizes lifts from its own days only. When the areas run back to back
+// with the same lifts, the base set carries them for the whole stay. Same rules as
+// the BASE tab (rackRentalTerm, propane = MIN(day cap, lifts × period rate)), just
+// fed the days of every area in the price. Returns [line, changes] pairs to save.
+export function sharedLiftRows(q) {
+  const r = computeQuote(q), state = rollupStateFromRow(q.row), crew = Number(state.crew_count) || 0;
+  const base = r.perSet.find(p => p.set.kind === "base");
+  const days = r.perSet.filter(p => p.en && p.set.kind !== "project_rentals").reduce((s, p) => s + (Number(p.rollup.D23) || 0), 0);
+  const each = crew > 0 ? Math.ceil(days / crew) : 0;
+  const [periods, period, fuel] = each < 1 ? [0, null, 0] : each === 1 ? [1, "day", 40] : each < 8 ? [1, "week", 200] : [Math.ceil(each / 28), "month", 500];
+  const mine = (q.lines || []).filter(l => l.metric_set_id === base.set.id), out = [];
+  let lifts = 0;
+  for (const [kind, type, col] of [["scissor", "Scissor Lift", "scissor_lifts_per_crew"], ["forklift", "Forklift", "forklifts_per_crew"]]) {
+    const l = mine.find(x => x.section_code === "rentals_rack_install" && new RegExp(`^(auto|manual):${kind}$`).test(x.notes || ""));
+    const per = Number(base.set[col]) || 0, qty = periods * per * crew; lifts += qty;
+    const rate = period && (q.rentalRates || []).find(x => x.equipment_type === type && x.power_source === state.equipment_requirement && x.size_class === state.rack_height && x.duration === period);
+    if (l && (Number(l.qty) !== qty || (rate && l.rental_rate_id !== rate.id) || l.notes !== `manual:${kind}`)) out.push([l, { qty, rental_rate_id: rate ? rate.id : l.rental_rate_id, notes: `manual:${kind}` }]);
+  }
+  const p = mine.find(x => x.section_code === "other_rentals_rack_install" && /propane/i.test(x.label || ""));
+  const perCrew = (Number(base.set.scissor_lifts_per_crew) || 0) + (Number(base.set.forklifts_per_crew) || 0);
+  const cost = /^electric/i.test(state.equipment_requirement || "") ? 0 : Math.min(crew * perCrew * days * 40, lifts * fuel);
+  if (p && (Number(p.unit_price) !== cost || p.notes !== "manual:propane")) out.push([p, { qty: 1, mobilizations: 1, unit_price: cost, notes: "manual:propane" }]);
+  return out;
+}
+
 // ── Pipeline sync (estimate.js createPdfEngine.computeSyncMetrics) ────────────
 export function syncMetrics(q, pdfTotal) {
   const state = rollupStateFromRow(q.row);
@@ -207,7 +233,7 @@ const BUNDLE_ITEM = {
   wg_additional: "Wire Guidance - Additional", mobilization: "Mobilization",
   remobilization: "Remobilization", downtime: "Downtime",
 };
-export function buildPdfModel(q, dfl = {}, { bom = "" } = {}) {
+export function buildPdfModel(q, dfl = {}, { bom = "", dayRate = null } = {}) {
   const e = q.row || {};
   const loc = [e.project_city, e.project_state].filter(Boolean).join(", ");
   const contact = e.project_qbo_id ? (e.project_name || "") : [e.contact_first, e.contact_last].filter(Boolean).join(" ");
@@ -233,7 +259,15 @@ export function buildPdfModel(q, dfl = {}, { bom = "" } = {}) {
       agg.set(label, agg.get(label) + total);
     }
   }
-  const lines = order.map(label => ({ label, description: desc(label), qty: 1, rate: agg.get(label), amount: agg.get(label) }));
+  const lines = order.map(label => (dayRate && label === BUNDLE_ITEM.installation
+    ? { label, description: `${desc(label)}\n\nCrew by the day. Days beyond ${dayRate.days} are billed at the same daily price.`, qty: dayRate.days, rate: dayRate.price, amount: dayRate.days * dayRate.price }
+    : { label, description: desc(label), qty: 1, rate: agg.get(label), amount: agg.get(label) }));
+  // Options the customer can add: shown with their price, never added to the total.
+  for (const p of r.perSet) {
+    if (p.en || p.set.kind !== "option") continue;
+    const price = BUNDLE_ORDER.reduce((s, bk) => s + (Number(p.bundles[bk]?.total) || 0), 0);
+    if (price > 0) lines.push({ label: "Option (not in the total)", description: `${String(p.set.label || "Option").replace(/^option:\s*/i, "")}: add $${Math.round(price).toLocaleString("en-US")} if you want it included.`, qty: 0, rate: price, amount: 0 });
+  }
   lines.push({ label: "Dumpster & Porta Potty Rental", description: dfl.dumpster_note || "", qty: 0, rate: 1000, amount: 0 });
   lines.push({ label: "Payment Terms", description: dfl.payment_terms || "", qty: 1, rate: 0, amount: 0 });
   lines.push({ label: "Stipulations", description: dfl.stipulations || "", qty: 1, rate: 0, amount: 0 });
@@ -270,7 +304,7 @@ export function syncAutoRows(q) {
     host.style.cssText = "position:absolute;left:-99999px;top:0;width:1200px;height:1px;overflow:hidden;visibility:hidden";
     document.body.appendChild(host);
     try {
-      for (const set of orderedSets(q.sets).filter(s => Number(s.is_enabled) === 1 && s.kind !== "project_rentals")) {
+      for (const set of orderedSets(q.sets).filter(s => s.kind !== "project_rentals")) {
         const box = document.createElement("div");
         host.appendChild(box);
         const cleanup = await mountBaseQuotingMetrics({

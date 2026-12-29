@@ -34,3 +34,4 @@ pillow==13.0.0
 pillow-heif==1.8.1
 mammoth==1.13.0
 anthropic==2.17.0
+olefile==0.47

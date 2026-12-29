@@ -23616,45 +23616,204 @@ html.cpx-noscroll{
 }
 
 .etx-guide{
-  display:grid;
-  grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
-  gap:10px 16px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
   background:var(--etx-soft);
   border:1px solid var(--etx-line);
   border-radius:12px;
-  padding:10px 12px;
+  padding:12px;
   margin-bottom:14px
 }
 
-.etx-guide-r p{
+.etx-ok{
+  color:var(--etx-good)
+}
+
+.etx-ref{
   font-size:12.5px;
-  color:#374151;
-  margin:3px 0 0;
+  color:var(--etx-mut);
+  margin:0;
   line-height:1.45
 }
 
-.etx-ask{
+.etx-qs{
   display:flex;
-  gap:8px;
-  align-items:flex-start;
+  flex-direction:column;
+  gap:8px
+}
+
+.etx-q{
+  background:#fff;
+  border:1px solid var(--etx-line);
+  border-radius:12px;
+  padding:11px 13px;
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  scroll-margin:120px
+}
+
+.etx-q.req{
+  border-color:#f59e0b
+}
+
+.etx-q.nudge{
+  box-shadow:0 0 0 3px #fde68a
+}
+
+.etx-q.busy{
+  opacity:.55;
+  pointer-events:none
+}
+
+.etx-q-t{
+  display:flex;
+  gap:4px 8px;
+  align-items:baseline;
+  flex-wrap:wrap
+}
+
+.etx-q-t b{
+  font-size:14.5px;
+  font-weight:750;
+  color:var(--etx-ink)
+}
+
+.etx-q p{
+  font-size:13px;
+  color:#475569;
+  margin:0;
+  line-height:1.45;
+  max-width:70ch
+}
+
+.etx-q-c{
+  display:flex;
+  gap:8px 12px;
+  align-items:center;
+  flex-wrap:wrap
+}
+
+.etx .input.etx-qd{
+  width:11rem
+}
+
+.etx-q-list{
+  list-style:disc;
+  margin:0 0 2px 18px;
   font-size:13px;
   color:#1f2937;
-  padding:3px 0;
+  line-height:1.5;
+  flex:1 1 100%
+}
+
+.etx-qdone summary,.etx-asks summary{
   cursor:pointer;
-  line-height:1.35
+  font-size:12.5px;
+  font-weight:700;
+  color:#334155;
+  padding:4px 0
 }
 
-.etx-ask input{
-  margin-top:2px;
-  flex:none;
-  width:15px;
-  height:15px;
-  accent-color:var(--etx-brand)
+.etx-qa{
+  display:grid;
+  grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;
+  gap:4px 12px;
+  align-items:baseline;
+  padding:6px 0;
+  border-top:1px solid var(--etx-line);
+  font-size:13px;
+  color:#475569
 }
 
-.etx-ask input:checked+span{
+.etx-qa b{
+  color:var(--etx-ink);
+  font-weight:700
+}
+
+.etx-chip.etx-chip-ai{
+  background:#ede9fe;
+  color:#5b21b6
+}
+
+.etx-areas{
+  display:flex;
+  gap:6px;
+  flex-wrap:wrap;
+  align-items:stretch
+}
+
+.etx-area{
+  border:1px solid rgba(0,0,0,.2);
+  background:#fff;
+  border-radius:10px;
+  padding:7px 12px;
+  min-height:44px;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:1px;
+  cursor:pointer;
+  color:#334155;
+  font-size:13.5px;
+  text-align:left
+}
+
+.etx-area small{
+  font-size:12px;
   color:var(--etx-mut);
-  text-decoration:line-through
+  font-variant-numeric:tabular-nums
+}
+
+.etx-area.on{
+  background:var(--etx-ink);
+  border-color:var(--etx-ink);
+  color:#fff
+}
+
+.etx-area.on small{
+  color:rgba(255,255,255,.75)
+}
+
+.etx-areabar{
+  align-items:flex-end;
+  gap:10px 14px
+}
+
+.etx-draftnote{
+  font-size:12.5px;
+  font-weight:700;
+  color:#92400e;
+  background:#fef3c7;
+  border-radius:8px;
+  padding:5px 9px
+}
+
+.etx-asks ol{
+  list-style:decimal;
+  margin:4px 0 0 18px;
+  font-size:12.5px;
+  color:#334155;
+  line-height:1.45
+}
+
+.etx-asks li{
+  margin-bottom:4px
+}
+
+.etx-nav-r{
+  display:flex;
+  align-items:center;
+  gap:6px 12px;
+  flex-wrap:wrap;
+  justify-content:flex-end
+}
+
+.etx-nav-r small{
+  color:#fcd34d;
+  font-size:12.5px;
+  font-weight:700
 }
 
 .etx-body{
@@ -24379,6 +24538,10 @@ html.cpx-noscroll{
   flex-direction:column
 }
 
+.etx-simr>.etx-num{
+  flex:none
+}
+
 .etx-simr small{
   color:var(--etx-mut);
   font-size:11.5px
@@ -24537,12 +24700,19 @@ html.cpx-noscroll{
   }
 
   .etx-guide{
-    grid-template-columns:minmax(0,1fr);
-    padding:8px 10px
+    padding:10px 8px
   }
 
-  .etx-guide-r{
+  .etx-ref{
     display:none
+  }
+
+  .etx-qa{
+    grid-template-columns:minmax(0,1fr) auto
+  }
+
+  .etx-qa>span{
+    grid-column:1/-1
   }
 
   .etx-fg{
@@ -24610,7 +24780,7 @@ html.cpx-noscroll{
 }
 
 .etx-lines th:nth-child(1){
-  width:26%
+  width:22%
 }
 
 .etx-lines th:nth-child(3){
