@@ -2056,6 +2056,10 @@ def _compose_expenses(conn, entity_id, books_closed, start=None, end=None):
         ORDER BY category, estimate_qbo_id IS NOT NULL, CASE WHEN estimate_qbo_id IS NULL THEN seq ELSE 0 END, week_of, seq, id
     """), {"e": entity_id}).mappings().all():
         inst_by_cat.setdefault(r["category"], []).append(r)
+    # 12/29 (owner, 4456): a type with rows is listed even when no item was saved for
+    # it, or its dated rows sit in Cash Flow's Not scheduled
+    for c in inst_by_cat:
+        cat_est.setdefault(c, round((est_cost or {}).get(c, 0.0), 2))
 
     # 12/22 (owner): once a type's spend passes its estimate, rows still ahead count
     # in full (crewlines.service._burn_dated); rows whose date passed are covered as before.

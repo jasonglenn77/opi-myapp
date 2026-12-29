@@ -33,7 +33,7 @@ WEEK_END_WEEKDAY = 4  # Friday
 # schedule-row timestamps, so a logic change alone wouldn't invalidate it. A
 # mismatch wipes project_cash_cache + marks the singleton cache stale (no
 # manual clear needed on deploy).
-LOGIC_VERSION = "2026-12-22b.per-crew"   # 12/22: crew pay burns down per crew on this job's own bills; over the estimate, rows still ahead count in full; per-job check. Before: 12/17: every estimate amount counted (max(estimate, plans) - QuickBooks; the rest "Not scheduled"); QuickBooks syncs refresh jobs. Before: 12/15 (#58/#59): older crew pay schedules not tied to a current estimate don't count. Before: 2026-12-11 per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
+LOGIC_VERSION = "2026-12-29.rows-listed"   # 12/29: expense rows of a type with no saved item count on their dates. Before: 12/22: crew pay burns down per crew on this job's own bills; over the estimate, rows still ahead count in full; per-job check. Before: 12/17: every estimate amount counted (max(estimate, plans) - QuickBooks; the rest "Not scheduled"); QuickBooks syncs refresh jobs. Before: 12/15 (#58/#59): older crew pay schedules not tied to a current estimate don't count. Before: 2026-12-11 per-crew pay lines (line crew); crew-billed lodging burns down planned housing, not the Lodging expense; Pending/Rejected estimates not counted
 _PAID_STATUSES = ("paid", "realized", "complete", "completed")
 
 
