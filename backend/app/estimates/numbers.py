@@ -12,6 +12,7 @@ The sandbox starts at 90001: a quote sent from there can't share a number with a
 """
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
@@ -22,7 +23,7 @@ from app.sandbox import SANDBOX
 log = logging.getLogger("estimates.numbers")
 START = 90001 if SANDBOX else 8000
 TOP = 99999 if SANDBOX else 89999      # above this isn't a quote number (dates typed in the column)
-WAIT = 8                               # seconds for Drive before going on without it
+WAIT = 7                               # seconds for Drive, in all, before going on without it
 
 
 def _ok(v):
@@ -40,7 +41,7 @@ def _sheet():
 
 def _workbooks():
     from app import gdrive
-    since = (datetime.utcnow() - timedelta(days=21)).strftime("%Y-%m-%dT00:00:00")
+    since = (datetime.now() - timedelta(days=21)).strftime("%Y-%m-%dT00:00:00")
     files = gdrive.list_files("mimeType = 'application/vnd.google-apps.spreadsheet' and name contains 'Quoting Metrics' "
                               f"and trashed = false and createdTime > '{since}'")
     return [m.group(1) for f in files for m in [re.match(r"\s*(\d{4,5})\s*-", f.get("name") or "")] if m]
@@ -50,11 +51,11 @@ def taken_outside() -> int:
     """The highest quote number the office has used in Drive right now (0 when unreadable)."""
     if SANDBOX:
         return 0
-    ex, best = ThreadPoolExecutor(2), 0
+    ex, best, end = ThreadPoolExecutor(2), 0, time.monotonic() + WAIT
     try:
         for f in [ex.submit(_sheet), ex.submit(_workbooks)]:
             try:
-                best = max([best] + [n for n in map(_ok, f.result(timeout=WAIT)) if n])
+                best = max([best] + [n for n in map(_ok, f.result(timeout=max(0.1, end - time.monotonic()))) if n])
             except Exception as e:  # noqa: BLE001 - a number still has to come out
                 log.warning("quote numbers: Drive not read (%s)", type(e).__name__)
     finally:
