@@ -14,7 +14,7 @@ sync + lock calls. This package only adds:
   POST   /api/estimating/sessions            new session (optionally on an existing quote)
   GET    /api/estimating/sessions/{id}
   PATCH  /api/estimating/sessions/{id}       step / title / data (shallow merge)
-  DELETE /api/estimating/sessions/{id}       forget the session (never the quote)
+  DELETE /api/estimating/sessions/{id}       delete an unsent estimate (its quote goes inactive)
   POST   /api/estimating/sessions/{id}/start create the Pipeline row + quote (or attach one)
   POST   /api/estimating/read-rfq            Claude reads pasted text + attachments
   GET    /api/estimating/practice            travel hours + extra time OPI's workbooks used
@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from app.audit import record_audit
 from app.auth import require_capability
 from app.db import engine
 from app.estimating import rfq_reader
@@ -195,12 +196,22 @@ def patch_session(sid: int, body: SessionPatch, _user=Depends(require_capability
 
 
 @router.delete("/sessions/{sid}")
-def delete_session(sid: int, _user=Depends(require_capability(CAP))):
+def delete_session(sid: int, user=Depends(require_capability(CAP))):
+    """Delete an estimate in progress (2026-12-30, Luke #42). If this tool opened a quote
+    for it, the quote comes off the Pipeline too: made inactive, not erased, so "Show
+    inactive > Reactivate" brings it back. A sent quote can't be deleted."""
     with engine.begin() as conn:
+        s = _get_session(conn, sid)
+        if s["locked"] or s["opp_status"] in ("sent", "won", "lost", "declined"):
+            raise HTTPException(status_code=409, detail="This quote was sent, so it stays. Mark it inactive on the Pipeline instead.")
+        off = conn.execute(text("""UPDATE opportunities SET active = 0 WHERE id = :o AND source = 'Estimating tool'
+            AND status = 'quoting' AND active = 1"""), {"o": s["opportunity_id"] or 0}).rowcount
         n = conn.execute(text("DELETE FROM estimating_sessions WHERE id=:id"), {"id": sid}).rowcount
     if not n:
         raise HTTPException(status_code=404, detail="Estimating session not found")
-    return {"ok": True}
+    record_audit(user, "estimating.delete", "estimating_session", sid, s["title"] or "Untitled RFQ",
+                 {"quote_number": s["quote_number"], "off_pipeline": bool(off)})
+    return {"ok": True, "off_pipeline": bool(off)}
 
 
 class StartIn(BaseModel):

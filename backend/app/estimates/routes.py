@@ -40,26 +40,8 @@ ESTIMATE_DEFAULTS = {
 ESTIMATE_DEFAULT_COLS = ", ".join(ESTIMATE_DEFAULTS)
 ESTIMATE_DEFAULT_VALS = ", ".join(f":{k}" for k in ESTIMATE_DEFAULTS)
 
-# App-minted quote numbers start at 8000 (legacy QBO/Rolling-Revenue numbers top
-# out ~7300), so app-generated quotes are continuous with — but distinct from —
-# the old sequence. Once the app owns the number, a won opportunity uses it to
-# create the QBO project.
-QUOTE_NUMBER_START = 8000
-
-
-def next_quote_number(conn):
-    """Mint the next sequential app quote number (>= 8000), scanning both
-    opportunities and estimates so numbers never collide."""
-    nxt = conn.execute(text(f"""
-        SELECT COALESCE(MAX(n), :start - 1) + 1 FROM (
-            SELECT CAST(quote_number AS UNSIGNED) n FROM opportunities
-              WHERE quote_number REGEXP '^[0-9]+$' AND CAST(quote_number AS UNSIGNED) >= :start
-            UNION ALL
-            SELECT CAST(quote_number AS UNSIGNED) n FROM estimates
-              WHERE quote_number REGEXP '^[0-9]+$' AND CAST(quote_number AS UNSIGNED) >= :start
-        ) t
-    """), {"start": QUOTE_NUMBER_START}).scalar()
-    return str(int(nxt))
+# Quote numbers: app/estimates/numbers.py (checks the live B151 before giving one out).
+from app.estimates.numbers import next_quote_number  # noqa: E402,F401 - used by the create paths
 
 
 # Columns copied when duplicating a quoting-metrics into a new revision. Excludes
@@ -1092,6 +1074,9 @@ def update_estimate(estimate_id: int, req: EstimatePatch, _user=Depends(get_curr
             """), {"id": estimate_id}).first()
             if not exists:
                 raise HTTPException(status_code=404, detail="Estimate not found")
+        if payload.keys() & {"equipment_requirement", "rent_wire_guidance_equipment"}:
+            from app.quoting.wire_guidance import sync_estimate
+            sync_estimate(conn, estimate_id)       # the floor scrubber's rate follows the lift power
         return _load_estimate(conn, estimate_id)
 
 

@@ -151,6 +151,14 @@ def workbooks_by_quote():
 RETIRE_MAX = 15
 
 
+def same_customer(a, b):
+    """The B151's customer and the app's, near enough: 'Crown' and 'Crown Lift Trucks - ALL'.
+    A blank on either side isn't a clash (the B151 row is still being filled in)."""
+    k = lambda s: re.sub(r"[^a-z0-9]", "", re.sub(r"\b(inc|llc|co|corp|company|ltd|usa|all)\b", " ", (s or "").lower()))
+    a, b = k(a), k(b)
+    return not a or not b or a in b or b in a or a[:6] == b[:6]
+
+
 def plan(conn, rows, qm_links=None):
     opps = conn.execute(text("""
         SELECT id, quote_number, status, metrics_source, app_estimate_id, qbo_customer_id, decided_at,
@@ -167,7 +175,12 @@ def plan(conn, rows, qm_links=None):
         by_q.setdefault(o["quote_number"].strip(), o)
 
     match = None
-    seen, updates, creates = set(), [], []
+    # A quote made in the app keeps what the app says when the B151 gives its number to
+    # another customer (2026-12-30): both hand out the next number. The row is left out
+    # and reported instead of overwriting the app's quote.
+    names = {r[0]: r[1] for r in conn.execute(text("SELECT id, display_name FROM qbo_customers WHERE id IN "
+             "(SELECT qbo_customer_id FROM opportunities WHERE source <> 'b151' AND app_estimate_id IS NOT NULL)"))}
+    seen, updates, creates, clashes = set(), [], [], []
     for r in rows:
         q = r["quote"]
         if q in seen:
@@ -183,6 +196,10 @@ def plan(conn, rows, qm_links=None):
             creates.append({**tgt, "quote_number": q, "status": st,
                             "qbo_customer_id": match(tgt["customer_name_raw"]),
                             "decided_at": (tgt["order_date"] or str(date.today())) if st in ("won", "lost", "declined") else None})
+            continue
+        if o["source"] != "b151" and o["app_estimate_id"] and not same_customer(tgt["customer_name_raw"], names.get(o["qbo_customer_id"])):
+            clashes.append({"id": o["id"], "quote": q, "app": o["title"], "app_customer": names.get(o["qbo_customer_id"]),
+                            "b151": tgt["title"], "b151_customer": tgt["customer_name_raw"]})
             continue
         ch = {}
         for f, v in tgt.items():
@@ -207,7 +224,7 @@ def plan(conn, rows, qm_links=None):
     retire_blocked = 0
     if len(retire) > RETIRE_MAX:
         retire_blocked, retire = len(retire), []
-    return {"updates": updates, "creates": creates, "retire": retire, "retire_blocked": retire_blocked}
+    return {"updates": updates, "creates": creates, "retire": retire, "retire_blocked": retire_blocked, "clashes": clashes}
 
 
 def apply(conn, p):
@@ -233,4 +250,5 @@ def summarize(p):
             "fields_changed": dict(sorted(fields.items(), key=lambda kv: -kv[1])),
             "status_changes": sum(1 for u in p["updates"] if "pipeline_status" in u["new"]),
             "retired": len(p.get("retire") or []),
+            **({"number_clashes": p["clashes"]} if p.get("clashes") else {}),
             **({"retire_blocked": p["retire_blocked"]} if p.get("retire_blocked") else {})}

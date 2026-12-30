@@ -2145,6 +2145,25 @@ export async function mountBaseQuotingMetrics({
     }
   }
 
+  let wireTimer = null;
+  function scheduleWireRows() {
+    clearTimeout(wireTimer);
+    wireTimer = setTimeout(async () => {
+      if (locked) return;
+      try {
+        await api(`/quoting/metric-sets/${baseSet.id}/wire-guidance`, { method: "POST" });
+        const all = await api(`/quoting/metric-lines?metric_set_id=${baseSet.id}`);
+        for (const code of ["materials_wire_guidance", "wire_guidance_contract_labor", "rentals_wire_guidance", "wire_guidance_additional"]) {
+          if (!sections[code] || !container.isConnected) continue;
+          const keep = sections[code].rows.filter(r => r.id == null);
+          sections[code].rows = [...all.filter(l => l.section_code === code), ...keep];
+          renderTable(code);
+        }
+        refreshAutoRentalRows(); renderCostSummary(); renderBundleOutput();
+      } catch (err) { console.error("wire guidance rows", err); }
+    }, 1500);
+  }
+
   function onFieldInput(e) {
     // Per-set attribute number inputs.
     const attrField = e.target.getAttribute?.("data-attr-field");
@@ -2160,6 +2179,9 @@ export async function mountBaseQuotingMetrics({
         renderCostSummary();
         renderBundleOutput();
       }
+      // The server works out the wire guidance rows from the feet (quoting/wire_guidance.py);
+      // pick them up once this input has been saved.
+      if (["wire_guidance_linear_footage", "scrubbers_per_wire_scope", "saws_per_wire_scope"].includes(attrField)) scheduleWireRows();
       return;
     }
 
