@@ -233,17 +233,31 @@ const BUNDLE_ITEM = {
   wg_additional: "Wire Guidance - Additional", mobilization: "Mobilization",
   remobilization: "Remobilization", downtime: "Downtime",
 };
+/** "Rentals: 4 scissor lifts, 2 forklifts" from the lift rows in the price (12/30, Luke #46). */
+export function rentalWords(q) {
+  const crews = Number(q.row?.crew_count) || 1, on = (q.sets || []).filter(s => Number(s.is_enabled) === 1);
+  const rented = (s, re) => (q.lines || []).some(l => l.metric_set_id === s.id && l.section_code === "rentals_rack_install" && Number(l.qty) > 0 && re.test(l.notes || ""));
+  const most = (col, re) => Math.max(0, ...on.filter(s => s.kind !== "project_rentals" && rented(s, re)).map(s => (Number(s[col]) || 0) * crews));
+  const say = (n, w) => (n ? `${n} ${w}${n === 1 ? "" : "s"}` : "");
+  const parts = [say(most("scissor_lifts_per_crew", /scissor/), "scissor lift"), say(most("forklifts_per_crew", /forklift/), "forklift")].filter(Boolean);
+  return parts.length ? `Rentals: ${parts.join(", ")}` : "";
+}
 export function buildPdfModel(q, dfl = {}, { bom = "", dayRate = null } = {}) {
   const e = q.row || {};
   const loc = [e.project_city, e.project_state].filter(Boolean).join(", ");
   const contact = e.project_qbo_id ? (e.project_name || "") : [e.contact_first, e.contact_last].filter(Boolean).join(" ");
   const initials = (name) => (name || "").trim().split(/\s+/).map(w => w[0] || "").join("").toUpperCase().slice(0, 4) || "";
+  const priced = new Set((q.sets || []).filter(s => Number(s.is_enabled) === 1).map(s => s.id));
+  const feet = (q.sets || []).filter(s => priced.has(s.id)).reduce((t, s) => t + (Number(s.wire_guidance_linear_footage) || 0), 0);
+  const extras = (q.lines || []).filter(l => priced.has(l.metric_set_id) && l.section_code === "wire_guidance_additional" && Number(l.qty) > 0);
+  const drivers = extras.some(l => /line driver/i.test(l.label || ""));
   const desc = (label) => {
     if (label === "Installation (Labor)")
       return `${e.quote_description || "Installation"}${loc ? " in " + loc : ""}\n\nScope of work (BOM):\n${bom || ""}`;
-    if (label === "Rentals") return `Forklift and Scissor Lift Rental\n\n${dfl.rentals_note || ""}`;
+    if (label === "Rentals") return `${rentalWords(q) || "Forklift and Scissor Lift Rental"}\n\n${dfl.rentals_note || ""}`;
     if (label === "Wire Guidance (Labor)")
-      return `Wire Guidance Installation${loc ? " in " + loc : ""}\n\n**Line driver to be provided by customer. Includes floor scrubber finish along wire guidance cut path.`;
+      return `Wire Guidance Installation${loc ? " in " + loc : ""}${feet ? `: ${feet.toLocaleString("en-US")} linear feet` : ""}\n\n**${drivers ? "" : "Line driver to be provided by customer. "}Includes floor scrubber finish along wire guidance cut path.`;
+    if (label === "Wire Guidance - Additional") return extras.map(l => `${l.label}: ${Number(l.qty).toLocaleString("en-US")}`).join("\n");
     return "";
   };
   const r = computeQuote(q);

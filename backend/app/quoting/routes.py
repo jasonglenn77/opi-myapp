@@ -745,11 +745,23 @@ def update_metric_set(set_id: int, req: MetricSetAttrsPatch, _user=Depends(get_c
         """), params)
         if result.rowcount == 0:
             raise HTTPException(status_code=404, detail="Metric set not found")
+        from app.quoting import wire_guidance
+        if payload.keys() & wire_guidance.FIELDS:
+            wire_guidance.sync(conn, set_id)
         # Return the refreshed row so the client can re-sync.
         row = conn.execute(text("""
             SELECT * FROM quote_metric_sets WHERE id = :id
         """), {"id": set_id}).mappings().first()
     return dict(row) if row else {"ok": True, "updated": True}
+
+
+@router.post("/metric-sets/{set_id}/wire-guidance")
+def sync_wire_guidance(set_id: int, _user=Depends(get_current_user)):
+    """Materials, labor, floor scrubber and slurry tanks from the linear feet
+    (quoting/wire_guidance.py). Rows someone typed over are left alone."""
+    from app.quoting import wire_guidance
+    with engine.begin() as conn:
+        return {"changed": wire_guidance.sync(conn, set_id)}
 
 
 # ---------------------------------------------------------------------------

@@ -23724,6 +23724,30 @@ html.cpx-noscroll{
   color:rgba(255,255,255,.75)
 }
 
+.etx-optbar{
+  display:flex;
+  gap:6px 10px;
+  flex-wrap:wrap;
+  align-items:center;
+  background:var(--etx-soft);
+  border:1px solid var(--etx-line);
+  border-radius:10px;
+  padding:8px 11px;
+  font-size:13px;
+  color:#374151
+}
+
+.etx-optbar>span{
+  flex:1 1 260px
+}
+
+.etx-qlist{
+  list-style:decimal;
+  margin:4px 0 8px 20px;
+  font-size:13px;
+  line-height:1.5
+}
+
 .etx-areabar{
   align-items:flex-end;
   gap:10px 14px

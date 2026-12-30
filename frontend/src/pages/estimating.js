@@ -85,6 +85,7 @@ async function homePage(routeFn) {
       <td>${s.locked || s.opp_status === "sent" ? `<span class="etx-chip good">Sent</span>` : `<span class="etx-chip quiet">Step ${s.step} · ${esc(stepName(s.step))}</span>`}</td>
       <td class="etx-num">${s.contract_value ? m$(s.contract_value) : "<span class='etx-mut'>—</span>"}</td>
       <td class="etx-mut">${esc(whenText(s.updated_at))}${s.created_by ? "<br>" + esc(s.created_by) : ""}</td>
+      <td>${s.locked || ["sent", "won", "lost", "declined"].includes(s.opp_status) ? "" : `<button type="button" class="etx-link" data-delsess="${s.id}" data-name="${esc(s.title || "Untitled RFQ")}" data-q="${esc(s.quote_number || "")}">Delete</button>`}</td>
     </tr>`).join("");
   $(".etx-home").innerHTML = `
     <div class="etx-hero card">
@@ -105,14 +106,22 @@ async function homePage(routeFn) {
     </div>
     <div class="card etx-list">
       <div class="etx-hd"><h2>Recent</h2><span class="etx-mut">${sessions.length} session${sessions.length === 1 ? "" : "s"}</span></div>
-      ${sessions.length ? `<div class="etx-tablewrap"><table class="etx-table"><thead><tr><th>Job</th><th>Quote</th><th>Where</th><th class="etx-num">Value</th><th>Updated</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ${sessions.length ? `<div class="etx-tablewrap"><table class="etx-table"><thead><tr><th>Job</th><th>Quote</th><th>Where</th><th class="etx-num">Value</th><th>Updated</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
         : `<div class="etx-empty">Nothing yet. Start one above.</div>`}
     </div>`;
   $$("[data-open]").forEach(tr => {
     const go = () => { location.hash = `#/estimating/${tr.getAttribute("data-open")}`; };
     tr.addEventListener("click", go);
-    tr.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    tr.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === tr) go(); });
   });
+  $$("[data-delsess]").forEach(b => b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const q = b.getAttribute("data-q");
+    if (!confirm(`Delete "${b.getAttribute("data-name")}"?${q ? `\n\nQuote #${q} comes off the Pipeline too. Its number isn't used again.` : ""}`)) return;
+    b.disabled = true;
+    try { await api(`/estimating/sessions/${b.getAttribute("data-delsess")}`, { method: "DELETE" }); homePage(routeFn); }
+    catch (err) { b.disabled = false; alert(errText(err)); }
+  }));
   $("[data-open-form]").addEventListener("submit", async (e) => {
     e.preventDefault();
     const v = String(new FormData(e.target).get("q") || "").trim();
@@ -280,6 +289,7 @@ function scheduleSync(ms = 900) {
   _syncTimer = setTimeout(async () => {
     const sid = W.sid;
     try {
+      for (const s of setsList()) if (num(s.wire_guidance_linear_footage) || linesOf(s).some(l => /^auto:wg_/.test(l.notes || ""))) await api(`/quoting/metric-sets/${s.id}/wire-guidance`, { method: "POST" });
       await syncAutoRows(W.q);
       if (!W || W.sid !== sid) return;
       W.q.lines = await api(`/quoting/metric-lines?estimate_id=${W.q.estimateId}`);
@@ -289,6 +299,7 @@ function scheduleSync(ms = 900) {
     if (!W || W.sid !== sid) return;
     W.syncing = false;
     recompute();
+    const wg = $("#etxWg"); if (wg && !wg.contains(document.activeElement)) { wg.innerHTML = wgHtml(curSet()); wireWg(wg); }
     if (F().day_rate_on) syncDayRate();
   }, ms);
 }
@@ -374,6 +385,9 @@ function renderNav() {
 }
 
 // ── The questions on each step (estimating-questions.js) ─────────────────────
+// "183 uprights 46x244" with a count of 183: the count is shown on its own, so it comes off the words.
+const plain = (i) => { const t = String(i.description || "").trim(), m = t.match(/^\(?([\d,]+(?:\.\d+)?)\)?\s*(?:[-–x×]\s+|ea\.?\s+|pcs?\.?\s+)?(?=[^\s\d]|\d)/i);
+  return m && i.quantity && Number(m[1].replace(/,/g, "")) === Number(i.quantity) && /\s/.test(t.slice(m[1].length, m[0].length + 1)) ? t.slice(m[0].length).trim() || t : t; };
 const setsList = () => (W.q ? orderedSets(W.q.sets).filter(s => s.kind !== "project_rentals") : []);
 const inPrice = (s) => Number(s.is_enabled) === 1;
 const curSet = () => setsList().find(s => s.id === W.areaId) || baseSet();
@@ -586,6 +600,7 @@ const txt = (v, c) => (typeof v === "function" ? v(c) : v) || "";
 function answerText({ q, value }) {
   const o = (q.options || []).find(([v]) => String(v) === String(value));
   if (q.kind === "haul") return value === "haul" ? "OPI hauls it off" : "Stacked on site";
+  if (q.kind === "lifts") { const [a, b] = String(value).split("-"); return `${a} scissor, ${b} forklift`; }
   if (q.kind === "number") return `${d1(value)} ${q.unit || ""}`.trim();
   return o ? o[1] : String(value);
 }
@@ -598,6 +613,12 @@ function questionControl({ q, value }, c) {
   if (q.kind === "number") return `<div class="etx-row">${opts.length ? `<div class="etx-seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-qv="${v}" aria-pressed="${value != null && value !== "" && Number(value) === Number(v)}">${esc(l)}</button>`).join("")}</div>` : ""}
     <input type="number" min="0" step="any" class="input etx-n" data-qin value="${esc(value ?? "")}" aria-label="${label}"> <span class="etx-mut">${esc(q.unit || "")}</span></div>`;
   if (q.kind === "dayrate") return `<div class="etx-row"><input type="number" min="0" step="0.5" class="input etx-n" data-q1 value="${esc(c.f.day_rate_days || "")}" placeholder="days" aria-label="Days"> <span class="etx-mut">days at $</span> <input type="number" min="0" step="50" class="input etx-n" data-q2 value="${esc(c.f.day_rate_price || (num(c.row?.one_way_travel_hrs) > 1 ? 3500 : 3000))}" placeholder="per day" aria-label="Price per day"> <button type="button" class="pd-btn" data-qset>Set</button></div>`;
+  if (q.kind === "lifts") {
+    const sc = num(c.base?.scissor_lifts_per_crew), fk = num(c.base?.forklifts_per_crew);
+    return `<div class="etx-row"><div class="etx-seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-qv="${v}" aria-pressed="${value === v}">${esc(l)}</button>`).join("")}</div>
+      <span class="etx-mut">or</span><input type="number" min="0" step="1" class="input etx-n" data-q1 value="${sc}" aria-label="Scissor lifts per crew"> <span class="etx-mut">scissor</span>
+      <input type="number" min="0" step="1" class="input etx-n" data-q2 value="${fk}" aria-label="Forklifts per crew"> <span class="etx-mut">forklift</span> <button type="button" class="pd-btn" data-qlifts>Use these</button></div>`;
+  }
   if (q.kind === "anchors") {
     const d = c.drafts.find(x => x.part === "anchor" && x.action !== "remove"), l = c.lines.find(x => x.section_code === "anchors");
     return `<div class="etx-row"><select class="input etx-sel" data-q1 aria-label="Anchor size">${itemOptions("Anchors", l?.productivity_rate_id || (catalogFor("Anchors").find(p => /1\/2", L: 5-1\/2/.test(p.item_name || "")) || {}).id)}</select>
@@ -654,6 +675,7 @@ function wireQuestions(root) {
     const on = (sel, ev, fn) => $$(sel, box).forEach(el => el.addEventListener(ev, () => fn(el)));
     on("[data-qv]", "click", (el) => answerQuestion(id, el.getAttribute("data-qv")));
     on("[data-qin]", "change", (el) => { if (el.value !== "") answerQuestion(id, el.value); });
+    on("[data-qlifts]", "click", () => answerQuestion(id, `${num($("[data-q1]", box).value)}-${num($("[data-q2]", box).value)}`));
     on("[data-qnone]", "click", () => answerQuestion(id, kind === "haul" ? { answer: "stacked" } : { scope: "none" }));
     on("[data-qset]", "click", () => {
       const a = $("[data-q1]", box), b = $("[data-q2]", box), bad = [a, b].find(x => !(num(x.value) > 0));
@@ -781,12 +803,13 @@ function step1() {
       <label class="etx-f"><span>Contact name</span><input class="input${ai("contact_name")}" data-f="contact_name" value="${esc(f.contact_name || "")}"></label>
       <label class="etx-f"><span>Contact email</span><input class="input${ai("contact_email")}" data-f="contact_email" value="${esc(f.contact_email || "")}"></label>
       <label class="etx-f"><span>Contact phone</span><input class="input${ai("contact_phone")}" data-f="contact_phone" value="${esc(f.contact_phone || "")}"></label>
-      <label class="etx-f wide"><span>Notes for the quote</span><textarea class="input" rows="2" data-f="notes">${esc(f.notes || "")}</textarea></label>
+      <label class="etx-f wide"><span>Scope of work</span><textarea class="input" rows="5" data-f="bom" placeholder="What the customer wants done. It goes on the quote PDF.">${esc(f.bom || "")}</textarea></label>
+      <label class="etx-f wide"><span>Notes for the quote (OPI only)</span><textarea class="input" rows="2" data-f="notes">${esc(f.notes || "")}</textarea></label>
     </div>`;
   return `
     <div class="tabs" role="tablist">
-      <button class="tab" role="tab" aria-selected="${tab === "read"}" data-itab="read">Read it for me</button>
-      <button class="tab" role="tab" aria-selected="${tab === "type"}" data-itab="type">Type it in</button>
+      <button class="tab" role="tab" aria-selected="${tab === "read"}" data-itab="read">Read the scope from the RFQ</button>
+      <button class="tab" role="tab" aria-selected="${tab === "type"}" data-itab="type">Type the scope and details</button>
     </div>
     <div class="etx-pane">${tab === "read" ? read : type}</div>
     ${found}`;
@@ -838,7 +861,7 @@ async function readRfq() {
   }
   if (ex.work_types?.length) { patch.work_types = ex.work_types; }
   if (!f.bom && ex.scope_items?.length) {
-    patch.bom = ex.scope_items.filter(i => i.description).map(i => `${i.optional ? "Option: " : ""}${i.quantity ? d1(i.quantity) + " × " : ""}${i.description}${(ex.areas || []).length > 1 && i.area ? ` (${i.area})` : ""}`).join("\n");
+    patch.bom = ex.scope_items.filter(i => i.description).map(i => `${i.optional ? "Option: " : ""}${i.quantity ? d1(i.quantity) + " × " : ""}${plain(i)}${(ex.areas || []).length > 1 && i.area ? ` (${i.area})` : ""}`).join("\n");
   }
   Object.assign(f, patch);
   const rfq = { ...(W.sess.data.rfq || {}), mode: "claude", text, files: W.files.map(x => x.name),
@@ -849,7 +872,7 @@ async function readRfq() {
   await saveSession({ f: patch, rfq }, true);
   // The quote already exists (opened from the Pipeline): carry engine inputs over.
   if (W.q) await applyIntakeToQuote();
-  renderAll(); loadPractice();
+  renderAll(); loadPractice(); autoPickCustomer();
 }
 
 // ── Step 2: Customer & site ──────────────────────────────────────────────────
@@ -921,6 +944,28 @@ async function loadContacts() {
   if (!cq) { W.contacts = null; return; }
   try { W.contacts = (await api(`/contacts/customer/${encodeURIComponent(cq)}`)).contacts || []; }
   catch (_) { W.contacts = []; }
+}
+// The RFQ's company, when it's exactly one QuickBooks customer: pick it (12/30, Luke #44).
+async function autoPickCustomer() {
+  const f = F(), want = (f.customer_search || "").trim();
+  if (!want || f.customer_qbo_id || W.q || W.triedCust === want) return;
+  W.triedCust = want;
+  const k = (t) => String(t || "").toLowerCase().replace(/\b(inc|llc|co|corp|company|ltd)\b/g, " ").replace(/[^a-z0-9]/g, "");
+  let list = []; try { list = (await api(`/contacts/customer-options?q=${encodeURIComponent(want)}&limit=12`)).customers || []; } catch (_) { return; }
+  const hit = list.filter(c => k(c.name) === k(want));
+  if (hit.length === 1 && W && !F().customer_qbo_id) await pickCustomer(hit[0].qbo_id, hit[0].name);
+}
+async function pickCustomer(qid, name) {
+  const f = F();
+  f.customer_qbo_id = qid; f.customer_name = name; f.opportunity_id = null; f.contact_id = null;
+  saveSession({ f: { customer_qbo_id: qid, customer_name: name, opportunity_id: null, contact_id: null } });
+  W.contacts = null; W.oppOptions = null;
+  renderMain(); renderTop(); renderPanel();
+  await Promise.all([loadContacts(), loadOppOptions()]);
+  const want = (f.contact_name || "").toLowerCase();
+  const match = want && (W.contacts || []).find(c => (c.full_name || "").toLowerCase() === want || (f.contact_email && (c.email || "").toLowerCase() === f.contact_email.toLowerCase()));
+  if (match) { f.contact_id = match.id; saveSession({ f: { contact_id: match.id } }); }
+  renderMain(); scheduleSimilar();
 }
 async function loadOppOptions() {
   const cq = F().customer_qbo_id;
@@ -1039,8 +1084,11 @@ function areaTabs() {
   const priceOf = (s) => { const p = W.r?.perSet.find(x => x.set.id === s.id); return p ? Object.values(p.bundles).reduce((t, b) => t + (Number(b.total) || 0), 0) : 0; };
   return `<div class="etx-areas">
       ${sets.map(s => `<button type="button" class="etx-area ${s.id === cur.id ? "on" : ""}" data-area="${s.id}" aria-pressed="${s.id === cur.id}"><b>${esc(setName(s))}</b><small>${m$(priceOf(s))}${inPrice(s) ? "" : " · option, not in the price"}</small></button>`).join("")}
-      <button type="button" class="pd-btn" data-act="addarea" data-guard>+ Area or option</button>
+      <button type="button" class="pd-btn" data-act="addarea" data-guard title="Part of the job, priced with its own temperature">+ Add an area</button>
     </div>
+    <div class="etx-optbar"><span><b>Options on this quote.</b> Each one has its own scope and price and gets its own line on the PDF. None of them change the total.</span>
+      <button type="button" class="pd-btn" data-act="addoption" data-guard>+ Extra work they can add</button>
+      <button type="button" class="pd-btn" data-act="addinstead" data-guard>+ Another way to do the job</button></div>
     ${sets.length > 1 ? `<div class="etx-row etx-areabar">
       <label class="etx-f"><span>Name</span><input class="input" data-areaname value="${esc(setName(cur))}"></label>
       ${cur.kind === "base" ? "" : `<div class="etx-f"><span>In the price?</span><div class="etx-seg" role="group" aria-label="In the price?"><button type="button" data-areain="1" aria-pressed="${inPrice(cur)}" data-guard>Yes, part of the job</button><button type="button" data-areain="0" aria-pressed="${!inPrice(cur)}" data-guard>No, a priced option</button></div></div>
@@ -1080,7 +1128,7 @@ function step3() {
       <div class="etx-chips">${WORK.map(([k, l]) => `<button type="button" class="etx-tog" data-work="${k}" aria-pressed="${(f.work_types || []).includes(k)}">${esc(l)}</button>`).join("")}</div>
     </div>
     ${pending.length ? `<div class="etx-note ai"><div><b>${pending.length} line${pending.length === 1 ? "" : "s"} from the RFQ${manyAreas ? `, in ${ex.areas.length} areas` : ""}.</b> ${pending.filter(i => i.productivity_item_id && i.quantity).length} matched to the rate catalog. Frames get no labor line unless our crew assembles them. Anything else unmatched waits for you to pick the item.</div>
-        <div class="etx-sugg">${pending.map(i => `<span class="etx-chip ${i.confidence === "high" ? "good" : i.confidence === "medium" ? "info" : "warn"}">${i.optional ? "Option: " : ""}${i.quantity ? d1(i.quantity) + " × " : ""}${esc(i.description || i.category)}${manyAreas && i.area ? " · " + esc(i.area) : ""}</span>`).join("")}</div>
+        <div class="etx-sugg">${pending.map(i => `<span class="etx-chip ${i.confidence === "high" ? "good" : i.confidence === "medium" ? "info" : "warn"}">${i.optional ? "Option: " : ""}${i.quantity ? d1(i.quantity) + " × " : ""}${esc(plain(i) || i.category)}${manyAreas && i.area ? " · " + esc(i.area) : ""}</span>`).join("")}</div>
         <div class="etx-row"><button class="btn-primary" data-act="applyscope" data-guard>Add these lines</button><button class="pd-btn" data-act="skipscope" data-guard>Skip</button></div></div>` : ""}
     ${areaTabs()}
     <div class="etx-tablewrap"><table class="etx-table etx-lines">
@@ -1101,8 +1149,10 @@ function step3() {
         <label class="etx-f"><span>Forklifts per crew</span><input type="number" min="0" step="1" class="input etx-n" data-sattr="forklifts_per_crew" value="${esc(set?.forklifts_per_crew ?? 0)}"></label>
         ${tele ? `<label class="etx-f"><span>Telehandler (weeks)</span><input type="number" min="0" step="1" class="input etx-n" data-rentqty="${tele.id}" value="${esc(tele.qty ?? 0)}"></label>` : ""}
         ${dump ? `<label class="etx-f"><span>Dumpsters (qty × $ each)</span><span class="etx-row"><input type="number" min="0" step="1" class="input etx-n" data-orq="${dump.id}" value="${esc(dump.qty ?? "")}" placeholder="0"><input type="number" min="0" step="1" class="input etx-n" data-orp="${dump.id}" value="${esc(dump.unit_price ?? "")}" placeholder="$"></span></label>` : ""}
-        <label class="etx-f"><span>Wire guidance linear feet</span><input type="number" min="0" step="1" class="input etx-n" data-sattr="wire_guidance_linear_footage" value="${esc(num(set?.wire_guidance_linear_footage) || "")}" placeholder="0"></label>
       </div>
+      <div class="etx-k" style="margin-top:10px">Wire guidance</div>
+      <div class="etx-row"><label class="etx-f"><span>Linear feet</span><input type="number" min="0" step="1" class="input etx-n" data-sattr="wire_guidance_linear_footage" value="${esc(num(set?.wire_guidance_linear_footage) || "")}" placeholder="0"></label></div>
+      <div id="etxWg">${wgHtml(set)}</div>
       <div class="etx-k" style="margin-top:10px">Materials OPI supplies</div>
       <div class="etx-tablewrap"><table class="etx-table etx-mats"><tbody>
         ${mats.map(l => `<tr data-mat="${l.id}"><td><input class="input" data-mlabel value="${esc(l.label || "")}" aria-label="Material"></td><td><input type="number" min="0" step="any" class="input etx-n" data-mqty value="${esc(l.qty ?? "")}" placeholder="qty" aria-label="Quantity"></td><td><input type="number" min="0" step="any" class="input etx-n" data-mprice value="${esc(l.unit_price ?? "")}" placeholder="$ each" aria-label="Price each"></td><td class="etx-num">${m$(l.ext_cost)}</td><td><button type="button" class="etx-x" data-ldel="${l.id}" data-guard aria-label="Remove">×</button></td></tr>`).join("")}
@@ -1113,6 +1163,45 @@ function step3() {
 
 // An add-on option uses the crew and lifts already on site; an alternate (`instead`)
 // is the whole job done another way, so it carries its own trip and lifts.
+// What the linear feet work out to, as the workbook does it (backend quoting/wire_guidance.py).
+function wgHtml(set) {
+  if (!set || !num(set.wire_guidance_linear_footage)) return `<div class="etx-mut">Enter the feet and the materials, labor, floor scrubber and slurry tanks fill in.</div>`;
+  const NAME = { materials_wire_guidance: "Materials", wire_guidance_contract_labor: "Labor", rentals_wire_guidance: "Rental", wire_guidance_additional: "Added items", other_rentals_wire_guidance: "Rental" };
+  const rows = linesOf(set).filter(l => NAME[l.section_code] && (num(l.qty) || num(l.ext_cost)));
+  if (!rows.length) return `<div class="etx-mut">Working it out…</div>`;
+  const rate = (l) => (W.q.rentalRates || []).find(r => r.id === l.rental_rate_id);
+  const cell = (l) => {
+    const labor = l.section_code === "wire_guidance_contract_labor", r = rate(l), own = /^auto:wg_/.test(l.notes || "") && String(l.notes).split(":")[2] && num(String(l.notes).split(":")[2]) !== num(l.qty);
+    const fixed = l.section_code === "other_rentals_wire_guidance";
+    return `<tr data-wg="${l.id}"><td>${esc(l.label || (r ? r.equipment_type : "") || itemOf(l)?.item_name || "")}<div class="etx-mut">${NAME[l.section_code]}${r ? `, by the ${esc(r.duration)}` : ""}${own ? " · typed by hand" : ""}</div></td>
+      <td>${labor || fixed ? `${num(l.qty).toLocaleString("en-US")}` : `<input type="number" min="0" step="any" class="input etx-n" data-wgqty value="${esc(num(l.qty))}" aria-label="Quantity">`}</td>
+      <td>${labor ? "" : l.line_kind === "free_form" ? `<input type="number" min="0" step="any" class="input etx-n" data-wgprice value="${esc(l.unit_price ?? "")}" aria-label="Cost each">` : m$(r ? r.price : l.unit_price)}</td>
+      <td class="etx-num">${labor ? lineDaysHtml(l) + " days" : m$(l.ext_cost)}</td></tr>`;
+  };
+  const b = W.r?.perSet.find(p => p.set.id === set.id)?.bundles, tot = b ? ["wg_labor", "wg_additional"].reduce((t, k) => t + num(b[k]?.total), 0) : 0;
+  return `<div class="etx-tablewrap"><table class="etx-table etx-mats"><thead><tr><th>Item</th><th>Qty</th><th>Cost each</th><th class="etx-num">Cost</th></tr></thead><tbody>${rows.map(cell).join("")}</tbody>
+      <tfoot><tr><td colspan="3"><b>Price to the customer</b></td><td class="etx-num"><b>${m$(tot)}</b></td></tr></tfoot></table></div>
+    <div class="etx-mut">One slurry tank for every 5,000 ft. ${num(W.r?.perSet.find(p => p.set.id === set.id)?.rollup.H44) > 0 ? `Management travel on this work is included, and shows under Installation.` : "Management travel is in the price."}</div>
+    <div class="etx-row"><button type="button" class="pd-btn" data-wgadd="Line Drivers|5500" data-guard>+ Line drivers</button><button type="button" class="pd-btn" data-wgadd="Magnets|50" data-guard>+ Magnets</button><button type="button" class="pd-btn" data-wgadd="RFID Tags|" data-guard>+ RFID tags</button></div>`;
+}
+function wireWg(root) {
+  $$("[data-wg]", root).forEach(tr => {
+    const l = () => (W.q?.lines || []).find(x => x.id === Number(tr.getAttribute("data-wg")));
+    $$("input", tr).forEach(i => i.addEventListener("change", async () => {
+      const x = l(); if (!x) return;
+      const over = i.hasAttribute("data-wgqty") ? { qty: num(i.value) } : { unit_price: num(i.value) };
+      try { await putLine(x, over); setSaved("Saved"); } catch (e) { setSaved("Couldn't save: " + errText(e), true); }
+      i.blur(); afterEdit();
+    }));
+  });
+  $$("[data-wgadd]", root).forEach(b => b.addEventListener("click", async () => {
+    const [label, price] = b.getAttribute("data-wgadd").split("|"), set = curSet();
+    if (linesOf(set).some(l => l.section_code === "wire_guidance_additional" && l.label === label)) return;
+    await saveLine({ metric_set_id: set.id, section_code: "wire_guidance_additional", line_kind: "free_form", sort_order: 5, label, qty: 1, unit_price: num(price), notes: null });
+    root.innerHTML = wgHtml(set); wireWg(root);
+  }));
+}
+
 async function newArea(label, { option = false, instead = false, env = null, sameTrip = true } = {}) {
   const r = await api("/quoting/metric-sets", { method: "POST", body: JSON.stringify({ estimate_id: W.q.estimateId, kind: "option", label }) });
   const b = baseSet(), patch = { scissor_lifts_per_crew: num(b?.scissor_lifts_per_crew), forklifts_per_crew: num(b?.forklifts_per_crew) };
@@ -1148,10 +1237,15 @@ async function applyScope(skip = false) {
       }
       if (it.part === "hardware" && !it.productivity_item_id) {
         if (it.opi_supplies) await saveMaterial(set, null, { label: String(it.description || "Hardware").slice(0, 120), qty: num(it.quantity) || null, unit_price: 0 });
-        small.push(`${it.quantity ? d1(it.quantity) + " × " : ""}${it.description}`);
+        small.push(`${it.quantity ? d1(it.quantity) + " × " : ""}${plain(it)}`);
         continue;
       }
       const cat = CATEGORY_SECTION[it.category] ? it.category : null;
+      if (cat === "Wire Guidance" && num(it.quantity) > 0) {       // the feet drive every wire guidance row
+        const cur = W.q.sets.find(s => s.id === set.id);
+        if (num(cur.wire_guidance_linear_footage) !== num(it.quantity)) await patchSet(cur, { wire_guidance_linear_footage: num(it.quantity) });
+        continue;
+      }
       const item = it.productivity_item_id ? (W.q.prodRates || []).find(p => p.id === it.productivity_item_id) : null;
       if (item && num(it.quantity) > 0) { await addScope(set, item, num(it.quantity), it.description || null); continue; }
       drafts.push({ key: Math.random().toString(36).slice(2), setId: set.id, category: cat || "Teardrop Racking", itemId: item ? item.id : null,
@@ -1284,16 +1378,38 @@ function step6() {
   return `
     <div class="etx-checks">${checks.map(([ok, l, v]) => `<div class="${ok ? "ok" : "no"}"><span>${ok ? "✓" : "!"}</span><b>${esc(l)}</b><small>${esc(String(v))}</small></div>`).join("")}</div>
     ${sent ? sentHtml(sent) : ""}
+    ${customerQuestions().length ? `<div class="etx-note ${sent ? "" : "warn"}" data-custqs><b>Ask the customer (${customerQuestions().length})</b>
+      <ol class="etx-qlist">${customerQuestions().map(q => `<li>${esc(q)}</li>`).join("")}</ol>
+      <div class="etx-row"><button type="button" class="pd-btn" data-act="copyqs">Copy as an email</button><span class="etx-mut">${sent ? "They're in the email above too." : "They'll also be in the email you send with the quote."}</span></div></div>` : ""}
     <div data-pdf></div>`;
 }
 function sentHtml(s) {
   const row = W.q.row, f = F();
   const first = (row.contact_first || (f.contact_name || "").split(" ")[0] || "").trim();
-  const body = `${first ? "Hi " + first + "," : "Hello,"}\n\nAttached is OnPoint Installers quote #${row.quote_number || ""} for ${row.quote_description || "the work"}${row.project_city ? " in " + [row.project_city, row.project_state].filter(Boolean).join(", ") : ""}: ${m$(s.total)}.\n\nWe've planned ${d1(W.r.laborDays)} labor days, about ${d1(W.r.durationWeeks)} weeks on site${row.start_date ? " starting around " + row.start_date : ""}. Let me know if you have any questions or want to adjust the scope.\n\nThank you,\n${row.quoted_by || ""}`;
+  const body = `${first ? "Hi " + first + "," : "Hello,"}\n\nAttached is OnPoint Installers quote #${row.quote_number || ""} for ${row.quote_description || "the work"}${row.project_city ? " in " + [row.project_city, row.project_state].filter(Boolean).join(", ") : ""}: ${m$(s.total)}.\n\nWe've planned ${d1(W.r.laborDays)} labor days, about ${d1(W.r.durationWeeks)} weeks on site${row.start_date ? " starting around " + row.start_date : ""}. ${customerQuestions().length ? `Could you also confirm a few things for us?\n${customerQuestions().map((q, i) => `${i + 1}. ${q}`).join("\n")}\n\n` : ""}Let me know if you have any questions or want to adjust the scope.\n\nThank you,\n${row.quoted_by || ""}`;
   return `<div class="etx-note good"><b>Sent and filed.</b> ${esc(s.filename || "PDF")} is in the job's “4 Quotes” folder, the Pipeline row is updated (stage Sent) and this revision is locked.
     <div class="etx-k" style="margin-top:8px">Email to the customer</div>
-    <textarea class="input etx-ta" rows="7" data-email>${esc(body)}</textarea>
+    <textarea class="input etx-ta" rows="${customerQuestions().length ? 14 : 7}" data-email>${esc(body)}</textarea>
     <div class="etx-row"><button type="button" class="pd-btn" data-act="copyemail">Copy email text</button><a class="pd-btn" href="#/pipeline?q=${encodeURIComponent(row.quote_number || "")}">Open on the Pipeline</a></div></div>`;
+}
+// The draft PDF remembers what it was built with (_auto). A line nobody has touched
+// follows the quote; a line someone reworded or repriced stays as they left it.
+const stampAuto = (m) => ({ ...m, _auto: Object.fromEntries(m.lines.map((l, i) => [`${l.label}|${i}`, [l.description, l.qty, l.rate, l.amount]])) });
+function followQuote(old, now) {
+  const was = old._auto || {}, seen = new Set();
+  const key = (l) => { const k = Object.keys(was).find(x => x.startsWith(l.label + "|") && !seen.has(x)); if (k) seen.add(k); return k; };
+  const pool = now.lines.map(l => ({ ...l }));
+  const lines = old.lines.map(l => {
+    const a = was[key(l)], i = pool.findIndex(x => x.label === l.label), n = i >= 0 ? pool.splice(i, 1)[0] : null;
+    if (!n) return a && String(a[0]) === String(l.description) && num(a[3]) === num(l.amount) && num(l.amount) ? null : l;   // gone from the quote
+    const emptyScope = /Scope of work \(BOM\):\s*$/.test(l.description || "");
+    const same = a ? String(a[0]) === String(l.description) : emptyScope, priced = a ? num(a[1]) === num(l.qty) && num(a[2]) === num(l.rate) && num(a[3]) === num(l.amount) : false;
+    return { ...l, ...(same || emptyScope ? { description: n.description } : {}), ...(priced ? { qty: n.qty, rate: n.rate, amount: n.amount } : {}) };
+  }).filter(Boolean);
+  const at = lines.findIndex(l => /dumpster|payment terms/i.test(l.label || ""));
+  const added = pool.filter(l => old._auto && !Object.keys(was).some(k => k.startsWith(l.label + "|")));
+  lines.splice(at < 0 ? lines.length : at, 0, ...added);
+  return { ...old, lines, _auto: now._auto };
 }
 async function mountDeliver() {
   const host = $("[data-pdf]");
@@ -1303,8 +1419,9 @@ async function mountDeliver() {
   const id = W.q.estimateId;
   let model = null;
   try { model = JSON.parse(localStorage.getItem(PDF_KEY(id)) || "null"); } catch (_) { model = null; }
-  if (!(model && Array.isArray(model.lines))) model = buildPdfModel(W.q, W.dfl, pdfOpts());
-  const isLocked = locked();
+  const isLocked = locked(), fresh = () => stampAuto(buildPdfModel(W.q, W.dfl, pdfOpts()));
+  if (!(model && Array.isArray(model.lines))) model = fresh();
+  else if (!isLocked) { model = followQuote(model, fresh()); try { localStorage.setItem(PDF_KEY(id), JSON.stringify(model)); } catch (_) { /* ignore */ } }
   const ed = mountPdfEditor(host, {
     model,
     onChange: (m) => { try { localStorage.setItem(PDF_KEY(id), JSON.stringify(m)); } catch (_) { /* ignore */ } },
@@ -1313,7 +1430,7 @@ async function mountDeliver() {
     toolbar: { html: `<button type="button" data-rebuild class="text-[11px] font-semibold text-blue-600 hover:underline">↺ Rebuild from the price</button>`,
       wire: (root, api2) => root.querySelector("[data-rebuild]")?.addEventListener("click", () => {
         if (!confirm("Rebuild the PDF lines from the current price? Your wording edits on this quote will be replaced.")) return;
-        const m = buildPdfModel(W.q, W.dfl, pdfOpts());
+        const m = fresh();
         try { localStorage.setItem(PDF_KEY(id), JSON.stringify(m)); } catch (_) { /* ignore */ }
         api2.setModel(m);
       }) },
@@ -1456,6 +1573,22 @@ async function onClick(e) {
     scheduleSync(); rerender(); $("[data-areaname]")?.select();
     return;
   }
+  if (act === "addoption" || act === "addinstead") {
+    const name = prompt(act === "addoption" ? "What's the extra work? (e.g. Wire decking)" : "What's different about this option? It starts as a copy of the main scope.");
+    if (!name || !name.trim()) return;
+    t.disabled = true; setSaved("Adding…");
+    try {
+      if (act === "addoption") W.areaId = (await newArea(`Option: ${name.trim()}`.slice(0, 60), { option: true })).id;
+      else {
+        const d = await api(`/quoting/metric-sets/${baseSet().id}/duplicate`, { method: "POST" });
+        await api(`/quoting/metric-sets/${d.id}`, { method: "PATCH", body: JSON.stringify({ label: `Instead: ${name.trim()}`.slice(0, 60), is_enabled: 0 }) });
+        await reloadQuote(); W.areaId = d.id;
+      }
+      setSaved("Saved");
+    } catch (e) { setSaved("Couldn't add it: " + errText(e), true); }
+    scheduleSync(); rerender();
+    return;
+  }
   if (act === "delarea") {
     const s = curSet();
     if (s.kind === "base" || !confirm(`Remove "${setName(s)}" and its lines from this quote?`)) return;
@@ -1560,21 +1693,10 @@ function wireStep() {
         const list = (await api(`/contacts/customer-options?q=${encodeURIComponent(q)}&limit=12`)).customers || [];
         dd.innerHTML = list.length ? list.map(c => `<button type="button" data-cust="${esc(c.qbo_id)}" data-name="${esc(c.name)}">${esc(c.name)}</button>`).join("") : `<div class="etx-mut" style="padding:8px 10px">No match. Add the customer in QuickBooks first.</div>`;
         dd.hidden = false;
-        $$("[data-cust]", dd).forEach(btn => btn.addEventListener("mousedown", async (ev) => {
+        $$("[data-cust]", dd).forEach(btn => btn.addEventListener("mousedown", (ev) => {
           ev.preventDefault();
-          const f = F();
-          f.customer_qbo_id = btn.getAttribute("data-cust"); f.customer_name = btn.getAttribute("data-name");
-          f.opportunity_id = null; f.contact_id = null;
-          saveSession({ f: { customer_qbo_id: f.customer_qbo_id, customer_name: f.customer_name, opportunity_id: null, contact_id: null } });
           dd.hidden = true;
-          W.contacts = null; W.oppOptions = null;
-          renderMain(); renderTop();
-          await Promise.all([loadContacts(), loadOppOptions()]);
-          const want = (f.contact_name || "").toLowerCase();
-          const match = want && (W.contacts || []).find(c => (c.full_name || "").toLowerCase() === want || (f.contact_email && (c.email || "").toLowerCase() === f.contact_email.toLowerCase()));
-          if (match) { f.contact_id = match.id; saveSession({ f: { contact_id: match.id } }); }
-          renderMain();
-          scheduleSimilar();
+          pickCustomer(btn.getAttribute("data-cust"), btn.getAttribute("data-name"));
         }));
       } catch (_) { dd.hidden = true; }
     };
@@ -1585,6 +1707,7 @@ function wireStep() {
   $$('input[name="etxOpp"]', main).forEach(rb => rb.addEventListener("change", () => setF("opportunity_id", rb.value ? Number(rb.value) : null)));
   const csel = $("[data-contact]", main);
   if (csel) csel.addEventListener("change", () => pickContact(csel.value));
+  if (W.step === 2) autoPickCustomer();
   if (W.step === 2 && W.contacts == null && (W.q?.row?.customer_qbo_id || F().customer_qbo_id)) {
     Promise.all([loadContacts(), W.oppOptions == null ? loadOppOptions() : null]).then(() => { if (W.step === 2) renderMain(); });
   }
@@ -1662,6 +1785,7 @@ function wireStep() {
     const v = inp.value === "" ? null : Number(inp.value);
     const nullable = ["rack_install_labor_day_override", "downtime_labor_day_override"].includes(k);
     if (k === "mobilizations") setF("trips_ok", true);
+    if (/_per_crew$/.test(k) && curSet().kind === "base") { const b = { ...baseSet(), [k]: v || 0 }; setF("lift_count", `${num(b.scissor_lifts_per_crew)}-${num(b.forklifts_per_crew)}`); }
     patchSet(curSet(), { [k]: v == null ? (nullable ? null : 0) : v });
   }));
   // estimate numeric fields + dates
@@ -1693,6 +1817,7 @@ function wireStep() {
       mobilizations: l.mobilizations ?? 1, notes: l.notes }, l.id);
   };
   $$("[data-orq], [data-orp]", main).forEach(inp => inp.addEventListener("change", () => orSave(Number(inp.getAttribute("data-orq") || inp.getAttribute("data-orp")))));
+  const wg = $("#etxWg", main); if (wg) wireWg(wg);
   // materials
   $$("tr[data-mat]", main).forEach(tr => {
     const id = Number(tr.getAttribute("data-mat"));

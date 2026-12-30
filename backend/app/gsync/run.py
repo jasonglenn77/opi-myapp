@@ -82,6 +82,18 @@ def refresh_b151(who="manual", dry_run=False, actor=None):
                              "created_quotes": [c["quote_number"] for c in p["creates"]][:500],
                              # left the sheet: archived (Pipeline → Show inactive → Reactivate undoes it)
                              "retired": p.get("retire", [])[:200]})
+        if p.get("clashes"):
+            try:
+                from app.help.notify import notify
+                with engine.connect() as conn:
+                    admins = [r[0] for r in conn.execute(text("SELECT id FROM users WHERE role = 'admin' AND is_active = 1"))]
+                for k in p["clashes"]:
+                    notify(admins, "quote.clash", f"Quote number {k['quote']} is used twice",
+                           body=f"In the app it's {k['app']} ({k['app_customer']}). On the B151 it's {k['b151']} ({k['b151_customer']}). "
+                                "The app's quote wasn't changed, and the B151 one isn't on the Pipeline until one of them gets a new number.",
+                           link="#/pipeline?q=" + str(k["quote"]), dedupe_key=f"quote.clash:{k['quote']}")
+            except Exception:  # the sync itself is done
+                pass
         _finish(run_id, True, summary, modified=meta.get("modifiedTime"))
         return summary
     except Exception as e:
