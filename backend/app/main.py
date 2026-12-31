@@ -81,6 +81,7 @@ from app.jobcost.routes import router as jobcost_router
 from app.jobtrack.routes import router as jobtrack_router
 from app.marketing.routes import router as marketing_router
 from app.crewpay.routes import router as crewpay_router
+from app.crewpay.runsend import router as crewpay_runsend_router
 from app.reports.routes import router as reports_router
 from app.setup.routes import router as setup_router
 from app.help.routes import router as help_router, notif_router
@@ -160,6 +161,7 @@ app.include_router(money_router)
 app.include_router(jobcost_router)
 app.include_router(jobtrack_router)
 app.include_router(marketing_router)
+app.include_router(crewpay_runsend_router)
 app.include_router(crewpay_router)
 app.include_router(reports_router)
 app.include_router(setup_router)
