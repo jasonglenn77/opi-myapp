@@ -17,6 +17,8 @@ import { fmtMoney } from "../utils/format.js";
 import { escapeHtml } from "../utils/html.js";
 import { wireSetupLinks } from "../utils/setup-overlay.js";
 import { mountToday } from "../utils/today.js";
+import { finNotesHtml, wireFinNotes } from "../utils/fin-notes.js";
+import "../utils/jt-view.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
 import { money0 } from "../utils/ui.js";
 
@@ -266,11 +268,12 @@ export async function overviewPage(routeFn) {
   setShell({
     title: "Financials",
     subtitle: "How finished jobs did, money coming due, and what needs attention today.",
-    bodyHtml: `${finTabsHtml("today")}<div id="ovResults" class="mb-6"></div><div id="ovToday" class="mb-6"></div><div id="ovMoney"></div>`,
+    bodyHtml: `${finTabsHtml("today")}<div id="ovResults" class="mb-6"></div><div id="ovToday" class="mb-6"></div><div id="ovMoney"></div>${finNotesHtml()}`,
     routeFn,
   });
   const cash = hasCapability("page.cashflow");
   mountToday(document.getElementById("ovToday"));
+  wireFinNotes(document);
   wireSetupLinks(document.getElementById("main") || document.body);   // 12/17: project links open Project Setup
 
   // Results: finished jobs (Closeout's definition: closing or closed) in the last

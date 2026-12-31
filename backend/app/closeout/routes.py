@@ -1177,7 +1177,7 @@ def _det_margin(conn, e, d, money):
     # the job-cost snapshot, shown inside the estimate column as before.
     est = dict(d["budget"][e]) if e in d["budget"] else {}
     act = dict(d["actual"][e]) if e in d["actual"] else {}
-    got = snapshots.get("jobcost")
+    got = snapshots.get(JC.SNAP_KEY)
     j = next((x for x in (got[0].get("jobs", []) if got else []) if str(x.get("id")) == e), None)
     pend = (j or {}).get("pend") or {}
     for cat in sorted(set(est) | set(pend) | set(act), key=lambda k: -max(_f(est.get(k)) + _f(pend.get(k)), _f(act.get(k)))):

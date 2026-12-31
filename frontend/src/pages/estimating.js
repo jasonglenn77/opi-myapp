@@ -252,6 +252,16 @@ async function patchSet(set, fields) {
   } catch (e) { setSaved("Couldn't save: " + errText(e), true); }
   afterEdit();
 }
+// Wire guidance has one number, the linear feet (12/30, Luke: "do we add it in both
+// areas?"). The scope line and the box under the items both show and change it.
+async function setWireFeet(set, feet) {
+  await patchSet(set, { wire_guidance_linear_footage: num(feet) });
+  if (!W?.q) return;
+  W.q.lines = await api(`/quoting/metric-lines?estimate_id=${W.q.estimateId}`);
+  recompute(false); rerender();
+}
+const isWireLine = (l) => l.section_code === "wire_guidance_contract_labor" && !!l.productivity_rate_id;
+
 async function saveLine(payload, id = null) {
   if (locked()) return null;
   setSaved("Saving…");
@@ -1100,7 +1110,11 @@ function step3() {
   const ex = W.sess.data.rfq?.extracted, manyAreas = (ex?.areas || []).length > 1;
   const pending = ex && !W.sess.data.scope_applied ? (ex.scope_items || []) : [];
   const lines = scopeLines(set), drafts = W.draftRows.filter(d => (d.setId || baseSet().id) === set.id);
-  const lineRow = (l) => `
+  const lineRow = (l) => isWireLine(l) ? (num(l.qty) || !num(set.wire_guidance_linear_footage) ? `
+    <tr><td>Wire Guidance</td><td>Linear feet<div class="etx-hint">${num(set.wire_guidance_linear_footage) || !num(l.qty) ? "The same number as the box under Equipment and materials. Changing either one changes both." : `<button type="button" class="etx-link" data-wireuse="${num(l.qty)}" data-guard>Fill in the materials, scrubber and slurry tanks for ${num(l.qty).toLocaleString("en-US")} ft</button>`}</div></td>
+      <td><input type="number" min="0" step="1" class="input etx-n" data-wirefeet value="${esc(num(l.qty) || "")}" aria-label="Wire guidance linear feet"></td>
+      <td class="etx-num" data-line-days="${l.id}">${lineDaysHtml(l)}</td>
+      <td><button type="button" class="etx-x" data-wiredel="${l.id}" data-guard aria-label="Remove wire guidance">×</button></td></tr>` : "") : `
     <tr data-line="${l.id}">
       <td><select class="input etx-sel" data-lcat data-guard aria-label="Category">${CATS.map(c => `<option ${c === SECTION_CATEGORY[l.section_code] ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
       <td><select class="input etx-sel" data-litem data-guard aria-label="Item">${l.productivity_rate_id ? itemOptions(SECTION_CATEGORY[l.section_code], l.productivity_rate_id) : `<option value="own" selected>${esc(l.label || "Own rate")} (${d1(l.custom_std_per_day)} a day)</option>` + itemOptions(SECTION_CATEGORY[l.section_code], null).replace("Pick the item…", "Switch to a listed item…")}</select>${l.notes && !String(l.notes).startsWith("auto:") ? `<div class="etx-hint">${esc(l.notes)}</div>` : ""}</td>
@@ -1735,6 +1749,7 @@ function wireStep() {
         return;
       }
       const p = (W.q.prodRates || []).find(x => String(x.id) === item.value);
+      if (p.category === "Wire Guidance") { await deleteLine(id); await setWireFeet(curSet(), num(qty.value)); return; }
       await saveLine({ metric_set_id: l.metric_set_id, section_code: CATEGORY_SECTION[p.category], line_kind: "productivity",
         sort_order: l.sort_order ?? 0, productivity_rate_id: p.id, qty: qty.value === "" ? null : Number(qty.value),
         label: l.label, notes: l.notes, qty_formula: null }, id);
@@ -1745,6 +1760,13 @@ function wireStep() {
     qty.addEventListener("change", save);
   });
   $$("[data-ldel]", main).forEach(b => b.addEventListener("click", async () => { await deleteLine(Number(b.getAttribute("data-ldel"))); await syncDrillBits(); rerender(); }));
+  $$("[data-wirefeet]", main).forEach(i => i.addEventListener("change", () => setWireFeet(curSet(), i.value)));
+  $$("[data-wireuse]", main).forEach(b => b.addEventListener("click", () => setWireFeet(curSet(), b.getAttribute("data-wireuse"))));
+  $$("[data-wiredel]", main).forEach(b => b.addEventListener("click", async () => {
+    const set = curSet(), id = Number(b.getAttribute("data-wiredel"));
+    await setWireFeet(set, 0);                                    // clears the materials, scrubber and slurry rows too
+    if (linesOf(set).some(l => l.id === id)) { await deleteLine(id); rerender(); }
+  }));
   // scope lines (drafts → saved once an item is picked)
   $$("tr[data-draft]", main).forEach(tr => {
     const key = tr.getAttribute("data-draft");
@@ -1770,6 +1792,7 @@ function wireStep() {
       if (!dr.itemId || !(num(dr.qty) > 0)) return;
       const p = (W.q.prodRates || []).find(x => String(x.id) === dr.itemId);
       setDrafts(W.draftRows.filter(x => x.key !== key));
+      if (p.category === "Wire Guidance") { await setWireFeet(curSet(), num(dr.qty)); return; }
       await addScope(curSet(), p, num(dr.qty), dr.hint || null);
       if (p.category === "Anchors") await syncDrillBits();
       rerender();

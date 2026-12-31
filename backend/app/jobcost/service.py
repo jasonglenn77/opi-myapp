@@ -268,6 +268,8 @@ def _load():
         xt = _extras(conn)                    # 2026-12-08: estimator, customer, discounts, receipts, crew pay plan
 
         act = actual_by_category(conn)
+        from . import worktype as WT
+        work = WT.by_project(conn)            # 12/30: type of work, from the quote's labor lines
         # 2026-11-30: finished / active / upcoming follow the job's derived status
         # (projects/lifecycle.py), the same rule Closeout uses: finished = the PM
         # marked it complete or it's past its last day (closing or closed).
@@ -302,7 +304,8 @@ def _load():
                      "estimator": xt["estimator"].get(pid), "customer": xt["customer"].get(pid),
                      "discount": round(xt["discount"].get(pid, 0.0), 2),
                      "unbilled": {c: round(v, 2) for c, v in xt["unbilled"].get(pid, {}).items() if v},
-                     "crew_sched": xt["crew_sched"].get(pid), "closed_out": xt["closed_out"].get(pid)})
+                     "crew_sched": xt["crew_sched"].get(pid), "closed_out": xt["closed_out"].get(pid),
+                     "work": work.get(pid, (WT.OTHER, {}))[0], "work_mix": work.get(pid, (WT.OTHER, {}))[1]})
     return {"jobs": jobs, "built": time.time()}
 
 
@@ -321,7 +324,7 @@ def data_sig():
             "SELECT CURDATE()"))
 
 
-SNAP_KEY = "jobcost"
+SNAP_KEY = "jobcost2"     # 12/30: rows carry the type of work
 
 
 def refresh_snapshot():
