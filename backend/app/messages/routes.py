@@ -203,12 +203,14 @@ def open_thread(tid: int, user=Depends(staff)):
             conn.execute(text("""UPDATE staff_message_people SET last_read_id = GREATEST(last_read_id, :m)
                                  WHERE thread_id = :t AND user_id = :u"""), {"m": msgs[-1]["id"], "t": tid, "u": user["id"]})
         names = _names(conn, [tid]).get(tid, [])
+        from app.crewpay.runsend import on_thread
+        pay_runs = on_thread(conn, tid)
     owner = dict(names).get(t["created_by"], "the sender")
     return {
         "id": tid, "subject": t["subject"], "everyone": bool(t["to_everyone"]),
         "project": {"qbo_id": t["project_qbo_id"], "name": t["project_name"]} if t["project_qbo_id"] else None,
         "people": ([t["portal_name"]] if t["portal"] else []) + [nm for uid, nm in names if uid != user["id"]],
-        "on_job": bool(t["on_job"]),
+        "on_job": bool(t["on_job"]), "pay_runs": pay_runs,
         "portal": {"kind": t["portal"], "name": t["portal_name"]} if t["portal"] else None,
         # replying to a message to everyone reaches its sender only
         "reply_only_to": owner if t["to_everyone"] and t["created_by"] != user["id"] else None,

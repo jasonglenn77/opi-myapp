@@ -5,6 +5,7 @@ import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { tabs } from "../utils/ui.js";
 import { MAX_BODY, canMessage, compose, errText, projectHref, refreshMessages, rowHtml, toLine } from "../utils/messages.js";
+import { sentFilesHtml, wireSentFiles } from "../utils/pay-run-send.js";
 
 let box = "inbox";
 let onMessage = null;
@@ -66,8 +67,8 @@ export async function messagesPage(routeFn) {
         ${t.portal ? `<div class="msg-out">${esc(t.portal.name)} reads this conversation in the ${t.portal.kind === "crew" ? "crew" : "customer"} portal. Keep internal notes out of it.</div>` : ""}
         ${t.project ? `<a class="hp-link" href="${projectHref(t.project.qbo_id)}">${esc(t.project.name)}</a>${t.on_job ? `<span class="msg-with"> · also kept in the job's notes, replies too</span>` : ""}` : ""}
       </div>
-      <div class="msg-thread" id="msgThread">${t.messages.map((x) => `
-        <div class="msg-one ${x.mine ? "msg-mine" : ""}"><div class="msg-meta">${x.mine ? "You" : esc(x.sender)} · ${new Date(x.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</div><div class="msg-text">${esc(x.body)}</div></div>`).join("")}</div>
+      <div class="msg-thread" id="msgThread">${t.messages.map((x, i) => `
+        <div class="msg-one ${x.mine ? "msg-mine" : ""}"><div class="msg-meta">${x.mine ? "You" : esc(x.sender)} · ${new Date(x.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</div><div class="msg-text">${esc(x.body)}</div>${i === 0 ? sentFilesHtml(t.pay_runs) : ""}</div>`).join("")}</div>
       <form class="msg-reply" id="msgReply">
         <label class="msg-lab" for="msgReplyBody">${t.portal ? `Reply to ${esc(t.portal.name)} (${t.portal.kind})` : t.reply_only_to ? `Reply (only ${esc(t.reply_only_to)} sees it)` : t.everyone ? "Write to everyone again" : t.people.length > 1 ? `Reply to all ${t.people.length}` : "Reply"}</label>
         <textarea id="msgReplyBody" class="input w-full" rows="3" maxlength="${MAX_BODY}"></textarea>
@@ -75,6 +76,7 @@ export async function messagesPage(routeFn) {
       </form>`;
     const body = view.querySelector("#msgReplyBody"), thread = view.querySelector("#msgThread");
     body.value = draft;
+    wireSentFiles(view);
     thread.scrollTop = thread.scrollHeight;
     view.querySelector("#msgBack").addEventListener("click", close);
     view.querySelector("#msgReply").addEventListener("submit", async (e) => {

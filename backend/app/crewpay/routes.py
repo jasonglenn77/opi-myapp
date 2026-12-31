@@ -65,8 +65,10 @@ def hub(fresh: bool = False, user=Depends(get_current_user)):
     # short while: once they're saved, the hub's fingerprint changes and it rebuilds.
     base = data.get("snapshot") or {}
     refreshing = bool(meta.get("refreshing") or (base.get("refreshing") and (meta.get("age") or 0) < 120))
+    from . import runsend as RS
+    runs = H.with_approvals(data.get("runs") or [])
     return JSONResponse({**data, "snapshot": {**base, "hub": meta, "refreshing": refreshing},
-                         "runs": H.with_approvals(data.get("runs") or []),
+                         "runs": runs, "sends": RS.sends(runs),
                          "can_sign": has_capability(user, FINANCIAL_SIGNOFF)})
 
 

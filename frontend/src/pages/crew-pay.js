@@ -40,6 +40,7 @@ import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { toast } from "../utils/help.js";
+import { payRunFile, sendPayRun } from "../utils/pay-run-send.js";
 import { openDocViewer } from "../utils/doc-viewer.js";
 import { openSetupOverlay } from "../utils/setup-overlay.js";
 import { openFormsPanel } from "./crew-payments.js";
@@ -69,6 +70,8 @@ const DAY = 864e5;
 .cpr .pr-dh{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
 .cpr .pr-dh b{font-size:14px}
 .cpr .pr-dh .r{margin-left:auto;font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+.cpr .pr-acts{display:flex;flex-wrap:wrap;gap:6px}
+.cpr .pr-sent{flex-basis:100%;font-size:12px;color:var(--mut)}
 .cpr .pr-crew td{background:#f8fafc;font-weight:700}
 .cpr .pr table{width:100%;border-collapse:collapse;font-size:12.5px}
 .cpr .pr td,.cpr .pr th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
@@ -1100,7 +1103,7 @@ export async function crewPayPage(routeFn) {
       const ok = g.filter((r) => r.approval?.decision === "approved").length, held = g.filter((r) => r.approval?.decision === "hold").length;
       h += `<section class="pr-day"><div class="pr-dh"><b>${mdy(pd(dt))}</b>${dt < todayIso ? `<span class="pill p-look">Date passed, no matching payment yet</span>` : ""}
         <span class="r">${g.length} payment${g.length === 1 ? "" : "s"} · labor ${money(lab)}${hz ? ` + housing ${money(hz)}` : ""} = <b>${money(tot)}</b>${part > 0.5 ? ` · ${money(part)} already paid, <b>${money(tot - part)}</b> left` : ""}${billedD > 0.5 ? ` · ${money(billedD)} entered in QuickBooks, not paid yet` : ""} · ${ok} approved${held ? ` · ${held} on hold` : ""}</span>
-        ${sign ? `<button class="pd-btn" type="button" data-rall="${esc(dt)}">Approve all without a flag</button>` : ""}</div>
+        ${dayActions(dt, sign)}</div>
         <div class="ox"><table><thead><tr><th>Crew · job</th><th>Estimate</th><th class="n">Labor</th><th class="n">Housing</th><th class="n">Total</th><th>Check</th><th></th></tr></thead><tbody>`;
       for (const c of [...new Set(g.map((r) => r.crew))].sort()) {
         const cg = g.filter((r) => r.crew === c);
@@ -1121,6 +1124,16 @@ export async function crewPayPage(routeFn) {
     }
     v.innerHTML = h + `</div>`;
     if (st.holding) v.querySelector(`form[data-rhold] input`)?.focus();
+  }
+  // 12/30 (Julie): the whole payday, whatever the page is filtered to. Send shows once
+  // every payment is approved or on hold.
+  const dayRows = (dt) => D.runs.filter((r) => r.date === dt);
+  function dayActions(dt, sign) {
+    const all = dayRows(dt), open = all.filter((r) => !r.approval).length, ok = all.some((r) => r.approval?.decision === "approved"), s = (D.sends || {})[dt];
+    return `<span class="pr-acts">${sign && open ? `<button class="pd-btn" type="button" data-rall="${esc(dt)}">Approve all without a flag</button>` : ""}
+      ${ok && !open ? `<button class="${s && !s.changed ? "pd-btn" : "btn-primary"}" type="button" data-rsend="${esc(dt)}">${s ? "Send again" : "Send pay run"}</button>` : ""}
+      <button class="pd-btn" type="button" data-rfile="${esc(dt)}" data-fmt="xlsx">Excel</button><button class="pd-btn" type="button" data-rfile="${esc(dt)}" data-fmt="pdf">PDF</button></span>
+      ${s ? `<span class="pr-sent">Sent ${new Date(s.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} by ${esc(s.by)} to ${esc(s.to.join(", "))}${s.changed ? ` <span class="pill p-look">Changed since it was sent</span>` : ""}</span>` : ""}`;
   }
   async function approveRuns(ids, decision, note) {
     try {
@@ -1180,6 +1193,10 @@ export async function crewPayPage(routeFn) {
       approveRuns([id], "approved", null); return;
     }
     if (ev.target.closest("[data-rcancel]")) { st.holding = null; renderRuns(); return; }
+    const sn = ev.target.closest("[data-rsend]");
+    if (sn) { const dt = sn.dataset.rsend; sendPayRun({ date: dt, label: mdy(pd(dt)), rows: dayRows(dt), onSent: () => refresh(null, false) }); return; }
+    const fl = ev.target.closest("[data-rfile]");
+    if (fl) { payRunFile(`file?date=${fl.dataset.rfile}&`, fl.dataset.rfile, fl.dataset.fmt); return; }
     const all = ev.target.closest("[data-rall]");
     if (all) {
       const dt = all.dataset.rall;

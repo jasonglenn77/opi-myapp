@@ -23,7 +23,7 @@ from app.sandbox import SANDBOX
 log = logging.getLogger("estimates.numbers")
 START = 90001 if SANDBOX else 8000
 TOP = 99999 if SANDBOX else 89999      # above this isn't a quote number (dates typed in the column)
-WAIT = 7                               # seconds for Drive, in all, before going on without it
+WAIT = 20                              # seconds for Drive, in all (the B151 takes 11-12 on prod)
 
 
 def _ok(v):
