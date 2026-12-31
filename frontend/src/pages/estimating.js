@@ -1807,6 +1807,7 @@ function wireStep() {
     const k = inp.getAttribute("data-sattr");
     const v = inp.value === "" ? null : Number(inp.value);
     const nullable = ["rack_install_labor_day_override", "downtime_labor_day_override"].includes(k);
+    if (k === "wire_guidance_linear_footage") { setWireFeet(curSet(), v); return; }
     if (k === "mobilizations") setF("trips_ok", true);
     if (/_per_crew$/.test(k) && curSet().kind === "base") { const b = { ...baseSet(), [k]: v || 0 }; setF("lift_count", `${num(b.scissor_lifts_per_crew)}-${num(b.forklifts_per_crew)}`); }
     patchSet(curSet(), { [k]: v == null ? (nullable ? null : 0) : v });
