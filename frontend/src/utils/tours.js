@@ -275,12 +275,12 @@ export const TOURS = {
   "#/financials:margins": {
     title: "Financials: Margins & job cost",
     steps: [
-      { title: "Margins by PM", body: "Finished jobs grouped by the month they finished and their PM: revenue, cost, profit and margin, against what the estimate planned. A job's month comes from its completion form, else its last scheduled day." },
-      { el: "#mgRoot .su-kpis", title: "Totals", body: "Revenue, cost, profit and margin for the period." },
-      { el: "#mgMonths, #mgPm, #mgClosed", title: "Period, PM, closed out", body: "Last 6 to 36 months, one PM or all, and optionally only jobs Closeout has signed off (their numbers are final)." },
-      { el: ".mg-table", title: "PM by month", body: "Each cell: margin, revenue and job count. Red under 10%, amber under 20%. Click a cell (or a total) to list its jobs." },
-      { el: "#mgExport", title: "Export", body: "Sends exactly the jobs listed to Excel. Jobs finished in the last 45 days are marked: their bills may still be coming." },
-      { el: "#mgJobCost", title: "Job cost vs estimate", body: "Finished or active jobs: estimate against actual by cost type, and the jobs furthest off. Click a category for its jobs." },
+      { title: "Margins & job cost", body: "How jobs did against their estimate: finished and closed-out jobs, jobs underway, discounts, and cost alerts." },
+      { el: "#jtMonths", title: "Dates", body: "Pick a quick range, a month, quarter or year, or any two dates. Finished and Closed out use the day a job ended. Every card on the page follows the dates." },
+      { el: "#jtRecent", title: "Recent jobs", body: "Jobs that ended in the last 45 days are listed but not counted, because their last bills may still be coming. Tick this to count them." },
+      { el: "#jtRoot .su-kpis", title: "Totals", body: "Contracts, estimated and actual margin, and how many jobs ran over. Click one for its jobs." },
+      { el: "[data-group=work]", title: "By PM, estimator, type of work and category", body: "Click any row for the jobs behind it, then a job for its cost breakdown." },
+      { el: "#finNotes", title: "Why tabs differ", body: "What each number counts, and a line-by-line walk from these contracts to the Bookings total for the same dates." },
     ],
   },
   "#/cashflow": {

@@ -62,7 +62,7 @@ def _row(j, t):
     over = sorted((c for c in t["categories"] if c["difference"] > 0 and c["estimate"] > 0), key=lambda c: -c["difference"])
     return {
         "id": j["id"], "name": j["name"], "pm": j["pm"] or "No PM", "estimator": j.get("estimator") or "Not recorded",
-        "customer": j.get("customer"), "start": j["start"], "end": j["end"], "status": j.get("status"),
+        "customer": j.get("customer"), "work": j.get("work") or "Other / not stated", "work_mix": j.get("work_mix") or {}, "start": j["start"], "end": j["end"], "status": j.get("status"),
         "phase": t["phase"], "elapsed": t["elapsed"], "contract": t["contract"], "discount": t["discount"],
         "planned_cost": t["planned_cost"], "cost": t["cost"], "receipts": t["receipts"], "so_far": t["so_far"],
         "est_margin": t["est_margin_pct"], "actual_margin": t["actual_margin_pct"], "gap": t["gap_pts"],
@@ -82,9 +82,17 @@ def all_rows():
     return [_row(j, JC.track(j, today)) for j in JC.dataset()["jobs"] if j["state"] != "canceled"]
 
 
-def counted(r):
-    """In the roll-up totals: estimate, costs and out of the late-bills window."""
-    return r["contract"] > 0 and r["planned_cost"] > 0 and r["cost"] > 0 and not r["late_bills"]
+def counted(r, recent=False):
+    """In the roll-up totals: estimate, costs and out of the late-bills window
+    (recent=True also counts jobs still inside it, 12/30)."""
+    return r["contract"] > 0 and r["planned_cost"] > 0 and r["cost"] > 0 and (recent or not r["late_bills"])
+
+
+def window(months=12, start=None, end=None):
+    """(first, last) end date shown, as ISO strings: typed dates win over the last N months."""
+    if start or end:
+        return str(start or "0000"), str(end or "9999")
+    return (str(date.today() - timedelta(days=int(months * 30.4))) if months else "0000"), "9999"
 
 
 def _agg(rows, underway=False):
@@ -116,10 +124,12 @@ def _group(rows, key, underway=False):
     return out
 
 
-def tagged_share(months=12):
+def tagged_share(since, until):
     """Per category: the share of QuickBooks spend in the window that carries a
     project (low = an under-run may only be bills nobody tagged)."""
-    hit = _tag_cache.get(months)
+    until = min(until, str(date.today()))
+    since = max(since, "2000-01-01")
+    hit = _tag_cache.get((since, until))
     if hit and time.time() - hit[0] < JC.CACHE_SECONDS:
         return hit[1]
     types = ", ".join(f"'{x}'" for x in JC.COST_TYPES)
@@ -130,8 +140,8 @@ def tagged_share(months=12):
                    (qc.qbo_id IS NOT NULL) AS tagged, SUM({JC.COST_SIGNED_SQL}) AS v
             FROM qbo_transaction_lines l JOIN qbo_transactions t ON t.id = l.transaction_id
             LEFT JOIN qbo_customers qc ON qc.qbo_id = l.line_customer_qbo_id AND qc.is_project = 1
-            WHERE t.entity_type IN ({types}) AND t.txn_date >= :since
-            GROUP BY item, tagged"""), {"since": date.today() - timedelta(days=int(months * 30.4))}).all()
+            WHERE t.entity_type IN ({types}) AND t.txn_date BETWEEN :since AND :until
+            GROUP BY item, tagged"""), {"since": since, "until": until}).all()
     tot, tag = defaultdict(float), defaultdict(float)
     for item, tagged, v in rows:
         c = JC.category_of(item)
@@ -140,12 +150,14 @@ def tagged_share(months=12):
             if tagged:
                 tag[c] += float(v)
     out = {c: min(1.0, round(tag[c] / tot[c], 3)) for c in tot if tot[c] > 0}
-    _tag_cache[months] = (time.time(), out)
+    if len(_tag_cache) > 30:
+        _tag_cache.clear()
+    _tag_cache[(since, until)] = (time.time(), out)
     return out
 
 
-def _categories(rows, months):
-    tags = tagged_share(months or 12)
+def _categories(rows, since, until):
+    tags = tagged_share(since, until)
     out = []
     for c in JC.CATEGORIES:
         e_tot = a_tot = 0.0
@@ -191,10 +203,11 @@ def _quotes_move(cats):
     return out
 
 
-def board(view="finished", months=12):
-    """Everything the Margins & job cost page shows for one view."""
+def board(view="finished", months=12, start=None, end=None, recent=False):
+    """Everything the Margins & job cost page shows for one view. start / end: jobs that
+    ended between two dates (12/30); recent: also count jobs still waiting on late bills."""
     rows = all_rows()
-    since = str(date.today() - timedelta(days=int(months * 30.4))) if months else "0000"
+    since, until = window(months, start, end)
     alerts = [dict(f, job=r["id"], name=r["name"], pm=r["pm"], phase=r["phase"]) for r in rows
               for f in r["flags"] if r["phase"] in ("underway", "upcoming")]
     to_sign = sorted(({"id": r["id"], "name": r["name"], "pm": r["pm"], "end": r["end"], "est_margin": r["est_margin"],
@@ -217,16 +230,21 @@ def board(view="finished", months=12):
                              "over_jobs": sum(1 for r in sel if r["cats"].get(c, (0, 0, ""))[2] == "over"),
                              "headsup_jobs": sum(1 for r in sel if r["cats"].get(c, (0, 0, ""))[2] == "headsup")})
         return {"view": view, "months": months, "jobs": sel, "totals": tot, "flag_counts": flags,
-                "pms": _group(sel, "pm", True), "estimators": _group(sel, "estimator", True), "categories": cats,
+                "pms": _group(sel, "pm", True), "estimators": _group(sel, "estimator", True),
+                "works": _group(sel, "work", True), "categories": cats,
                 "upcoming": [r for r in rows if r["phase"] == "upcoming" and r["flags"]],
                 "alerts": alerts, "to_sign": to_sign, "rules": _rules()}
-    sel = [r for r in rows if r["phase"] in ("preliminary", "final") and r["end"] >= since]
+    sel = [r for r in rows if r["phase"] in ("preliminary", "final") and since <= r["end"] <= until]
     if view == "closed":
         sel = [r for r in sel if r["phase"] == "final"]
-    cnt = [r for r in sel if counted(r)]
-    cats = _categories(cnt, months)
+    cnt = [r for r in sel if counted(r, recent)]
+    for r in sel:
+        r["counted"] = counted(r, recent)
+    cats = _categories(cnt, *((since, until) if months or start or end else window(12)))
     closed_n = sum(1 for r in sel if r["phase"] == "final")
-    return {"view": view, "months": months, "jobs": sel, "counted": len(cnt), "closed_n": closed_n,
+    return {"view": view, "months": months, "from": since if since != "0000" else None, "to": until if until != "9999" else None,
+            "recent": recent, "waiting": sum(1 for r in sel if not r["counted"] and counted(r, True)),
+            "jobs": sel, "counted": len(cnt), "closed_n": closed_n, "works": _group(cnt, "work"),
             "totals": _agg(cnt), "pms": _group(cnt, "pm"), "estimators": _group(cnt, "estimator"),
             "categories": cats, "quotes_move": _quotes_move(cats),
             "savings": sorted([{"category": c["category"], "amount": c["under_amount"], "jobs": c["under_jobs"],
@@ -273,7 +291,7 @@ def job(entity_id):
             "invoiced": t["invoiced"], "rules": _rules()}
 
 
-def discounts(months=0):
+def discounts(months=0, start=None, end=None):
     """Every discount line on a project estimate (latest version of each), with
     who quoted it, when, the project and customer; totals per customer and per
     estimator. given = on an accepted / converted / closed estimate."""
@@ -291,10 +309,10 @@ def discounts(months=0):
         names = {str(q): (n, c) for q, n, c in conn.execute(text("""
             SELECT qc.qbo_id, qc.display_name, COALESCE(par.display_name, qc.display_name) FROM qbo_customers qc
             LEFT JOIN qbo_customers par ON par.qbo_id = qc.parent_qbo_id WHERE qc.is_project = 1""")).all()}
-    since = str(date.today() - timedelta(days=int(months * 30.4))) if months else "0000"
+    since, until = window(months, start, end)
     out = []
     for d in lines:
-        if (d["date"] or "0000") < since or d["status"] == "Rejected":
+        if not since <= (d["date"] or "0000") <= until or d["status"] == "Rejected":
             continue
         who = by_est.get(d["estimate_qbo_id"]) or by_quote.get(str(d["doc"] or "")) or est_of.get(d["entity_id"])
         name, cust = names.get(d["entity_id"], (d["entity_id"], None))

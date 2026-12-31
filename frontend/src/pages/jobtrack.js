@@ -5,6 +5,8 @@
 //   Finished      estimated vs actual margin (both against the contract) by PM,
 //                 by estimator ("Quoted by"), by category; savings; where
 //                 quotes could move. Preliminary until Closeout signs off.
+//                 12/30: any dates (jobs that ended between two days) and by type
+//                 of work (backend jobcost/worktype.py, shared with the recap).
 //   Closed out    the same, final margins only.
 //   Underway now  every job in progress: spent so far per category vs the
 //                 estimate, heads-up / over / not recorded yet / crew pay.
@@ -20,9 +22,20 @@ import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C, day, money0 } from "../utils/ui.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
+import { finNotesHtml, wireFinNotes } from "../utils/fin-notes.js";
 import { openPanel, openJob, pct1, pts, signed$, PHASE, STATUS, FLAGTONE } from "../utils/jt-view.js";
 
 const VIEWS = [["finished", "Finished"], ["closed", "Closed out"], ["underway", "Underway now"], ["discounts", "Discounts"], ["alerts", "Alerts"]];
+const DATED = ["finished", "closed", "discounts"];
+const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+// whole calendar periods, as [key, label, first, last]
+function periods() {
+  const n = new Date(), y = n.getFullYear(), m = n.getMonth(), q = Math.floor(m / 3) * 3;
+  const p = (k, l, a, b) => [k, l, isoOf(a), isoOf(b)];
+  return [p("tm", "This month", new Date(y, m, 1), new Date(y, m + 1, 0)), p("lm", "Last month", new Date(y, m - 1, 1), new Date(y, m, 0)),
+    p("tq", "This quarter", new Date(y, q, 1), new Date(y, q + 3, 0)), p("lq", "Last quarter", new Date(y, q - 3, 1), new Date(y, q, 0)),
+    p("ty", `This year (${y})`, new Date(y, 0, 1), new Date(y, 11, 31)), p("ly", `Last year (${y - 1})`, new Date(y - 1, 0, 1), new Date(y - 1, 11, 31))];
+}
 const gapCls = (g) => (g == null ? "" : g < 0 ? "text-rose-700" : "text-emerald-700");
 const divBar = (g, scale = 8) => {
   if (g == null) return "";
@@ -35,7 +48,7 @@ const tile = (key, label, value, cap, cls = "") => `<button type="button" class=
 
 export async function jobTrackPage(routeFn) {
   const q = new URLSearchParams((location.hash.split("?")[1] || ""));
-  const st = { view: VIEWS.some(([k]) => k === q.get("view")) ? q.get("view") : "finished", months: 12, data: {}, alertOn: null, alertKind: "" };
+  const st = { view: VIEWS.some(([k]) => k === q.get("view")) ? q.get("view") : "finished", months: 12, start: "", end: "", recent: false, data: {}, alertOn: null, alertKind: "" };
   setShell({ title: "Financials", subtitle: "Estimated vs actual margin, job cost against the estimate while jobs run, discounts and cost alerts. Click any card, name or row for its details.", routeFn,
     bodyHtml: `${finTabsHtml("margins")}<div id="jtRoot"><div class="card p-6 text-sm text-black/45">Loading…</div></div>` });
   const root = document.getElementById("jtRoot");
@@ -43,29 +56,65 @@ export async function jobTrackPage(routeFn) {
   api("/jobtrack/alerts/me").then((r) => { st.alertOn = r.on; const el = root.querySelector("#jtAlertSw"); if (el) el.checked = r.on; }).catch(() => {});
 
   async function load() {
-    const key = st.view === "discounts" ? `d:${st.months}` : `${st.view === "alerts" ? "underway" : st.view}:${st.months}`;
+    const dated = DATED.includes(st.view), own = dated && (st.start || st.end);
+    const q = new URLSearchParams(own ? { months: 0 } : { months: st.months });
+    if (own && st.start) q.set("start", st.start);
+    if (own && st.end) q.set("end", st.end);
+    if (dated && st.recent && st.view !== "discounts") q.set("recent", "1");
+    const key = `${st.view === "alerts" ? "underway" : st.view}:${dated ? q : ""}`, turn = st.turn = (st.turn || 0) + 1;
     if (!st.data[key]) {
       root.querySelector("[data-body]")?.style.setProperty("opacity", ".5");
-      st.data[key] = st.view === "discounts" ? await api(`/jobtrack/discounts?months=${st.months}`)
-        : await api(`/jobtrack/board?view=${st.view === "alerts" ? "underway" : st.view}&months=${st.months}`);
+      st.data[key] = st.view === "discounts" ? await api(`/jobtrack/discounts?${q}`)
+        : await api(`/jobtrack/board?view=${st.view === "alerts" ? "underway" : st.view}&${q}`);
     }
+    if (turn !== st.turn) return;            // dates changed again while this loaded
     render(st.data[key]);
   }
+
+  const go = () => load().catch((e) => { root.querySelector("[data-body]").innerHTML = `<div class="card p-6 text-sm text-rose-700">Couldn't load: ${esc(e?.message || String(e))}</div>`; });
 
   function bar() {
     return `<div class="flex flex-wrap items-center gap-3 mb-3">
       <div class="tabs" role="tablist">${VIEWS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-view="${k}" aria-selected="${st.view === k}">${l}</button>`).join("")}</div>
-      ${["finished", "closed", "discounts"].includes(st.view) ? `<select id="jtMonths" class="input text-sm !w-auto">${[[6, "Last 6 months"], [12, "Last 12 months"], [24, "Last 24 months"], [0, "All time"]].map(([m, l]) => `<option value="${m}"${m === st.months ? " selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+      ${DATED.includes(st.view) ? datesHtml() : ""}
       <label class="inline-flex items-center gap-2 text-sm text-white/80 cursor-pointer ml-auto" title="Every job's cost alerts in your bell (and email, where set up), plus a daily summary. Switch off any time.">
         <input type="checkbox" id="jtAlertSw"${st.alertOn ? " checked" : ""}> Send me every job's cost alerts + a daily summary</label>
     </div>`;
   }
 
+  // 12/30 (owner): a quick range, or any two dates; every card below follows it.
+  function datesHtml() {
+    const own = st.start || st.end, P = periods(), hit = P.find((p) => p[2] === st.start && p[3] === st.end);
+    const opt = (v, l, on) => `<option value="${v}"${on ? " selected" : ""}>${l}</option>`;
+    return `<span class="inline-flex flex-wrap items-center gap-2">
+      <select id="jtMonths" class="input text-sm !w-auto" aria-label="Date range">${[[6, "Last 6 months"], [12, "Last 12 months"], [24, "Last 24 months"], [0, "All time"]].map(([m, l]) => opt(`m${m}`, l, !own && m === st.months)).join("")}
+        ${P.map((p) => opt(p[0], p[1], hit === p)).join("")}${opt("own", "Pick dates…", (own && !hit) || st.picking)}</select>
+      ${own || st.picking ? `<label class="text-sm text-white/80 inline-flex items-center gap-2">${st.view === "discounts" ? "Dated" : "Ended"} <input type="date" id="jtFrom" class="input text-sm !w-auto" value="${st.start}" aria-label="From"></label>
+      <label class="text-sm text-white/80 inline-flex items-center gap-2">to <input type="date" id="jtTo" class="input text-sm !w-auto" value="${st.end}" aria-label="To"></label>` : ""}
+      ${st.view === "discounts" ? "" : `<label class="inline-flex items-center gap-2 text-sm text-white/80 cursor-pointer" title="Jobs that ended in the last 45 days are listed but left out of the totals, because their last bills may not be in QuickBooks yet."><input type="checkbox" id="jtRecent"${st.recent ? " checked" : ""}> Count jobs still waiting on bills</label>`}</span>`;
+  }
+
   function render(d) {
     const body = st.view === "discounts" ? discountsHtml(d) : st.view === "underway" ? underwayHtml(d) : st.view === "alerts" ? alertsHtml(d) : finishedHtml(d);
-    root.innerHTML = `${bar()}<div data-body>${body}</div>`;
-    root.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { st.view = b.dataset.view; load(); }));
-    root.querySelector("#jtMonths")?.addEventListener("change", (e) => { st.months = +e.target.value; load(); });
+    root.innerHTML = `${bar()}<div data-body>${body}</div>${st.view === "discounts" ? "" : finNotesHtml()}`;
+    wireFinNotes(root, () => (DATED.includes(st.view) ? { start: d.from || (st.months ? undefined : ""), end: d.to || "", recent: st.recent } : {}));
+    root.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { st.view = b.dataset.view; go(); }));
+    root.querySelector("#jtMonths")?.addEventListener("change", (e) => {
+      const v = e.target.value, p = periods().find((x) => x[0] === v);
+      st.picking = v === "own";
+      if (st.picking) { render(d); root.querySelector("#jtFrom")?.focus(); return; }     // same jobs until a date is typed
+      if (p) { st.start = p[2]; st.end = p[3]; } else { st.start = st.end = ""; st.months = +v.slice(1); }
+      go();
+    });
+    ["#jtFrom", "#jtTo"].forEach((s) => root.querySelector(s)?.addEventListener("change", () => {
+      const a = root.querySelector("#jtFrom"), b = root.querySelector("#jtTo");
+      if ((a.value && a.value < "2000") || (b.value && b.value < "2000")) return;        // still typing the year
+      const bad = a.value && b.value && a.value > b.value;
+      b.setCustomValidity(bad ? "The last date is before the first one" : "");
+      if (bad) { b.reportValidity(); return; }
+      st.start = a.value; st.end = b.value; go();
+    }));
+    root.querySelector("#jtRecent")?.addEventListener("change", (e) => { st.recent = e.target.checked; go(); });
     root.querySelector("#jtAlertSw").addEventListener("change", async (e) => {
       const on = e.target.checked;
       try { await api("/jobtrack/alerts/me", { method: "POST", body: JSON.stringify({ on }) }); st.alertOn = on; }
@@ -101,7 +150,7 @@ export async function jobTrackPage(routeFn) {
           <td>${r.flags.map((f) => chip(f.text, FLAGTONE[f.kind])).join(" ")}</td></tr>`; }).join("")}</tbody></table>`;
     }
     return `<table class="jt-t"><thead><tr><th>Job</th><th>PM</th><th>Quoted by</th><th>Ended</th><th class="r">Contract</th><th class="r">Est.</th><th class="r">Actual</th><th class="r">vs estimate</th><th></th><th>Biggest overrun</th></tr></thead><tbody>
-      ${list.map((r) => `<tr class="jt-click" data-job="${esc(r.id)}" data-name="${esc(r.name)}"><td><b>${esc(r.name)}</b> ${r.phase === "final" ? chip("Final", C.good) : r.late_bills ? chip("Bills may still come in", C.warn) : ""}${r.needs_reason && r.phase === "preliminary" && !r.late_bills ? ` ${chip("Reason needed at Closeout", C.quiet)}` : ""}</td>
+      ${list.map((r) => `<tr class="jt-click" data-job="${esc(r.id)}" data-name="${esc(r.name)}"><td><b>${esc(r.name)}</b><div class="text-[11px] text-black/50">${esc(r.work)}</div>${r.phase === "final" ? chip("Final", C.good) : r.late_bills ? chip("Bills may still come in", C.warn) : ""}${r.needs_reason && r.phase === "preliminary" && !r.late_bills ? ` ${chip("Reason needed at Closeout", C.quiet)}` : ""}</td>
         <td>${esc(r.pm)}</td><td>${esc(r.estimator)}</td><td>${day(r.end)}</td><td class="r">${money0(r.contract)}</td><td class="r">${pct1(r.est_margin)}</td><td class="r">${pct1(r.actual_margin)}</td>
         <td class="r font-bold ${gapCls(r.gap)}">${pts(r.gap)}</td><td>${divBar(r.gap, 20)}</td><td class="text-black/60">${r.driver ? `${esc(r.driver.category)} ${signed$(r.driver.amount)}` : ""}</td></tr>`).join("")}</tbody></table>`;
   }
@@ -112,6 +161,17 @@ export async function jobTrackPage(routeFn) {
       ${rows.map((r) => `<tr class="jt-click" data-group="${key}" data-name="${esc(r.name)}"><td><b>${esc(r.name)}</b><div class="text-[11px] text-black/50">${money0(r.contract)} contract</div></td><td class="r">${r.n}</td><td class="r">${pct1(r.est_margin)}</td>
         ${isLive ? `<td class="r">${r.planned_cost ? `${Math.round(r.cost / r.planned_cost * 100)}%` : "—"}</td>` : `<td class="r">${pct1(r.actual_margin)}</td><td class="r font-bold ${gapCls(r.gap)}">${pts(r.gap)}</td><td>${divBar(r.gap)}</td><td class="r">${r.over}</td>`}
         <td class="text-black/60">${r.driver ? `${esc(r.driver.category)} ${signed$(r.driver.amount)}` : ""}</td></tr>`).join("")}</tbody></table>`;
+  }
+
+  // By type of work (12/30): the money per type, each row opens its jobs.
+  function workCard(d, isLive) {
+    const profit = (r) => r.contract - r.cost;
+    return `<section class="card p-4 mb-4"><div class="jt-h">By type of work <span class="jt-hs">· from the labor lines on each job's accepted estimates. Click a type for its jobs.</span></div>
+      <div class="overflow-auto"><table class="jt-t"><thead><tr><th>Type of work</th><th class="r">Jobs</th><th class="r">Contract</th><th class="r">Est. cost</th><th class="r">${isLive ? "Cost so far" : "Actual cost"}</th>${isLive ? `<th class="r">Est. margin</th><th class="r">Spent</th>` : `<th class="r">Profit</th><th class="r">Est. margin</th><th class="r">Actual</th><th class="r">vs estimate</th><th></th><th class="r">Over</th>`}</tr></thead><tbody>
+      ${(d.works || []).map((r) => `<tr class="jt-click" data-group="work" data-name="${esc(r.name)}"><td><b>${esc(r.name)}</b></td><td class="r">${r.n}</td><td class="r">${money0(r.contract)}</td><td class="r">${money0(r.planned_cost)}</td><td class="r">${money0(r.cost)}</td>
+        ${isLive ? `<td class="r">${pct1(r.est_margin)}</td><td class="r">${r.planned_cost ? `${Math.round(r.cost / r.planned_cost * 100)}%` : "—"}</td>` : `<td class="r">${money0(profit(r))}</td><td class="r">${pct1(r.est_margin)}</td><td class="r">${pct1(r.actual_margin)}</td><td class="r font-bold ${gapCls(r.gap)}">${pts(r.gap)}</td><td>${divBar(r.gap)}</td><td class="r">${r.over}</td>`}</tr>`).join("") || `<tr><td colspan="11" class="text-black/55">No jobs in this view.</td></tr>`}
+      </tbody></table></div>
+      <div class="jt-note">A job counts once, at its whole contract. Rack jobs that also have wire guidance are their own type, because QuickBooks costs are tagged to the job and can't be split between the two.</div></section>`;
   }
 
   // ── Finished / Closed out ────────────────────────────────────────────────
@@ -134,6 +194,7 @@ export async function jobTrackPage(routeFn) {
         <section class="card p-4"><div class="jt-h">By estimator <span class="jt-hs">· how close each estimator's quotes came to real cost (pipeline "Quoted by")</span></div>${groupTable(d.estimators, "estimator", "Quoted by")}
           ${d.no_estimator ? `<div class="jt-note">${d.no_estimator} job${d.no_estimator === 1 ? " has" : "s have"} no estimator recorded in the pipeline.</div>` : ""}</section>
       </div>
+      ${workCard(d)}
       <section class="card p-4 mb-4"><div class="jt-h">By category <span class="jt-hs">· where quotes run high or low. "Tagged" = share of that spend that gets a job in QuickBooks; low means an under-run may just be bills nobody tagged.</span></div>
         <table class="jt-t"><thead><tr><th>Category</th><th class="r">Estimated</th><th class="r">Actual</th><th class="r">Difference</th><th class="r">vs estimate</th><th class="r">Jobs 10%+ over</th><th>Tagged</th></tr></thead><tbody>${cats}</tbody></table>
         <div class="jt-note">Discounts are no longer in "Other": since 12/8 they lower the contract (Discounts tab).</div></section>
@@ -159,6 +220,7 @@ export async function jobTrackPage(routeFn) {
       ${tile("flags", "Flagged", `${F.over || 0} over · ${F.headsup || 0} heads-up`, `${F.crewpay || 0} crew pay over the estimate · ${F.low || 0} not recorded yet?`, F.over ? "text-rose-700" : "")}</div>
       <p class="text-xs text-white/55 mb-3" style="max-width:62rem">Spent so far = QuickBooks cost + receipts the PM or crew logged that aren't in QuickBooks yet. Heads-up at ${Math.round(d.rules.headsup_pct * 100)}% of a category before the job ends, over past 100%. "Not recorded yet?" = well behind the job's pace: usually bills not in yet, not savings. The grey line is how far through its days the job is.</p>
       <section class="card p-4 mb-4"><div class="jt-h">Jobs underway</div><div class="overflow-auto">${jobsTable(list, { live: true })}</div></section>
+      ${workCard(d, true)}
       <div class="grid gap-4 xl:grid-cols-2">
         <section class="card p-4"><div class="jt-h">By PM</div>${groupTable(d.pms, "pm", "PM", true)}</section>
         <section class="card p-4"><div class="jt-h">By category</div><table class="jt-t"><thead><tr><th>Category</th><th class="r">Estimated</th><th class="r">So far</th><th class="r">Used</th><th class="r">Jobs over</th><th class="r">Heads-up</th></tr></thead><tbody>${cats}</tbody></table></section>
@@ -207,7 +269,7 @@ export async function jobTrackPage(routeFn) {
       onMount: (el) => el.querySelectorAll("[data-job]").forEach((tr) => tr.addEventListener("click", () => openJob(tr.dataset.job, tr.dataset.name))) });
   }
   function openGroup(d, key, name) {
-    const g = (key === "pm" ? d.pms : d.estimators).find((x) => x.name === name) || {};
+    const g = ({ pm: d.pms, estimator: d.estimators, work: d.works }[key] || []).find((x) => x.name === name) || {};
     const list = d.jobs.filter((r) => r[key] === name);
     const cats = {};
     list.forEach((r) => Object.entries(r.cats).forEach(([c, [e, a]]) => { const x = cats[c] ||= { e: 0, a: 0 }; if (e > 0) { x.e += e; x.a += a; } }));
@@ -215,7 +277,7 @@ export async function jobTrackPage(routeFn) {
       : `<div class="jt-k">${[["Jobs counted", g.n], ["Contracts", money0(g.contract)], ["Estimated margin", pct1(g.est_margin)], ["Actual margin", pct1(g.actual_margin)], ["Against the estimate", pts(g.gap), gapCls(g.gap)]].map(([l, v, c]) => `<div><div class="l">${l}</div><div class="v ${c || ""}">${v}</div></div>`).join("")}</div>`;
     const ct = `<div class="jt-card"><div class="jt-h">By category</div><table class="jt-t"><thead><tr><th>Category</th><th class="r">Estimated</th><th class="r">${live() ? "So far" : "Actual"}</th><th class="r">Difference</th></tr></thead><tbody>
       ${Object.entries(cats).filter(([, x]) => x.e > 0).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="r">${money0(x.e)}</td><td class="r">${money0(x.a)}</td><td class="r ${x.a > x.e ? "text-rose-700" : "text-emerald-700"}">${signed$(x.a - x.e)}</td></tr>`).join("")}</tbody></table></div>`;
-    jobListPanel(name, `${key === "pm" ? "PM" : "Quoted by"} · ${list.length} job${list.length === 1 ? "" : "s"} in this view`, list.sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0)), kp + ct);
+    jobListPanel(name, `${{ pm: "PM", work: "Type of work" }[key] || "Quoted by"} · ${list.length} job${list.length === 1 ? "" : "s"} in this view`, list.sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0)), kp + ct);
   }
   function openCategory(d, cat) {
     const list = d.jobs.filter((r) => r.cats[cat] && (r.cats[cat][0] > 0 || r.cats[cat][1] > 0))
@@ -233,7 +295,7 @@ export async function jobTrackPage(routeFn) {
       return discPanel("Every discount given", d.lines.filter((x) => x.given));
     }
     const list = live() ? d.jobs : d.jobs;
-    if (key === "over") return jobListPanel("Jobs over their estimate", "Cost above the estimated cost, counted jobs", d.jobs.filter((r) => r.cost > r.planned_cost && r.contract > 0 && r.planned_cost > 0 && r.cost > 0 && !r.late_bills).sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0)));
+    if (key === "over") return jobListPanel("Jobs over their estimate", "Cost above the estimated cost, counted jobs", d.jobs.filter((r) => r.cost > r.planned_cost && r.contract > 0 && r.planned_cost > 0 && r.counted).sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0)));
     if (key === "flags") return jobListPanel("Flagged jobs", "Underway jobs with a cost flag", d.jobs.filter((r) => r.flags.length));
     return jobListPanel(live() ? "Jobs underway" : "Jobs in this view", `${list.length} jobs`, [...list].sort((a, b) => (a.gap ?? 0) - (b.gap ?? 0)));
   }

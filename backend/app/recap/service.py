@@ -44,7 +44,7 @@ from app.db import engine
 
 YEAR = 2026
 TZ = ZoneInfo("America/Chicago")
-VERSION = "r13"
+VERSION = "r14"
 SNAP_KEY = f"recap2026:{VERSION}"   # a new version starts its own snapshot (the old one is never served)
 STALE = 1800                         # 12/17: older than this -> served as is, rebuilt in the background
 TEST_CUSTOMERS = ("App Test",)
@@ -641,7 +641,7 @@ def build():
               ],
               "note": f"Credit memos dated 2026: {int(credit[0])} for {_m(credit[1])} (not subtracted above)."
                       + (f" Test customer left out: {excluded['invoices']} invoices." if excluded["invoices"] else ""),
-              "source": "QuickBooks invoices and payments dated 2026; jobs from Project Setup dates; A/R from the Invoices page (same as Cash Flow); unbilled = accepted estimates minus invoiced, jobs with books open.",
+              "source": "Revenue here is what was invoiced; the Bookings & revenue tab's Revenue is the cash collected. QuickBooks invoices and payments dated 2026; jobs from Project Setup dates; A/R from the Invoices page (same as Cash Flow); unbilled = accepted estimates minus invoiced, jobs with books open.",
               "links": [_link("Invoices", "#/invoices"), _link("Projects", "#/pm")]})
 
     best_m = max(range(12), key=lambda i: rev_m[i])

@@ -33,18 +33,7 @@ RELATED_PAYEES = r"opi ventures"     # 12/17: related party (not confirmed by th
 SIZE_BANDS = [(0, 25000, "Under $25K"), (25000, 75000, "$25K-75K"), (75000, 150000, "$75K-150K"),
               (150000, 300000, "$150K-300K"), (300000, 1e12, "$300K+")]
 DUR_BANDS = [(1, 3, "1-3 days"), (4, 7, "4-7 days"), (8, 15, "8-15 days"), (16, 30, "16-30 days"), (31, 10000, "31+ days")]
-# first match wins (most specific first); matched on the won quote titles and the estimates' scope lines
-TYPES = [
-    ("Wire guidance", r"wire guid"),
-    ("Dismantle / relocate", r"dismantl|tear ?down|teardown|relocat|remov(e|al)\b|demo\b"),
-    ("Conveyor", r"conveyor"),
-    ("Mezzanine / pick module", r"mezzanine|pick module|platform|catwalk"),
-    ("Protection & safety", r"netting|guard|protect|backstop|bollard|bullnose|safety gate|column|end of aisle|barrier"),
-    ("Labels", r"\blabel"),
-    ("Repairs / replacements", r"repair|replac|upright swap|damage"),
-    ("Shelving / flow", r"shelv|carton flow|pallet flow|push ?back"),
-    ("Rack installation", r"rack|selective|structural|drive.?in|cantilever|upright|beam"),
-]
+# type of work: jobcost/worktype.py (12/30), the same as Margins & job cost "By type of work"
 
 
 def _m(v):
@@ -104,14 +93,6 @@ def _band(v, bands):
     return bands[-1][2]
 
 
-def _jtype(txt):
-    t = (txt or "").lower()
-    for lab, rx in TYPES:
-        if re.search(rx, t):
-            return lab
-    return "Other / not stated"
-
-
 def _in_year(j, y):
     return j["start"] <= f"{y}-12-31" and j["end"] >= f"{y}-01-01"
 
@@ -157,16 +138,8 @@ def load(conn, ctx):
     x["owner_n"] = len(owners)
     # office-entered estimates (POs and change orders logged in QuickBooks) are not quotes
     x["quotes"] = [o for o in x["opps"] if (o["quoted_by"] or "").strip().upper() not in OFFICE_ENTRY]
-    # what each job's scope says: estimate scope lines (first line) per project
-    scope = defaultdict(list)
-    for e, g, dsc in conn.execute(text("""
-        SELECT project_customer_qbo_id, group_item_name, LEFT(description, 120)
-        FROM qbo_sales_transaction_lines
-        WHERE transaction_entity_type = 'Estimate' AND line_level = 'parent' AND project_customer_qbo_id IS NOT NULL
-          AND (group_item_name IS NOT NULL OR description IS NOT NULL)""")).all():
-        if len(scope[str(e)]) < 12:
-            scope[str(e)].append(f"{g or ''} {(dsc or '').splitlines()[0] if dsc else ''}")
-    x["scope"] = scope
+    from app.bookings.routes import _year_months
+    x["bookings26"] = sum(m["bookings"] for m in _year_months(conn, [2026])[0][2026].values())   # the Bookings tab's own sum
     q = lambda sql: conn.execute(text(sql)).scalar() or 0
     x["counts"] = {
         "audit_2026": q("SELECT COUNT(*) FROM audit_log WHERE created_at >= '2026-01-01'"),
@@ -607,19 +580,14 @@ def crews(ctx):
 
 # ================================================================ ideal project
 def _job_attrs(ctx):
-    titles = defaultdict(list)
-    for o in ctx["quotes"]:
-        if o["project_qbo_id"] and o["title"]:
-            titles[str(o["project_qbo_id"])].append(o["title"])
     out = []
     for j in _settled(ctx):
         if not (j["end"] >= "2025-01-01"):
             continue
         s, e = date.fromisoformat(j["start"]), date.fromisoformat(j["end"])
         days = (e - s).days + 1
-        txt = " | ".join(titles.get(j["id"], [])) + " | " + " | ".join(ctx["scope"].get(j["id"], [])) + " | " + (j["name"] or "")
         out.append({**j, "days": days, "size": _band(j["contract"], SIZE_BANDS), "dur": _band(days, DUR_BANDS),
-                    "type": _jtype(txt), "travel": "Out of town (lodging)" if (j["est"].get("Lodging", 0) > 0 or j["act"].get("Lodging", 0) > 0) else "Local (no lodging)",
+                    "type": j.get("work") or "Other / not stated", "travel": "Out of town (lodging)" if (j["est"].get("Lodging", 0) > 0 or j["act"].get("Lodging", 0) > 0) else "Local (no lodging)",
                     "year": int(j["end"][:4])})
     return out
 
@@ -645,7 +613,9 @@ def _bucket_rows(js, key, order=None):
     return rows
 
 
-def _btable(rows, label):
+def _btable(rows, label, js=None):
+    if js:              # the whole table's line, so its contract total can be read off the slide
+        rows = rows + [{**_bucket_rows([{**j, "_all": "All jobs"} for j in js], "_all")[0]}]
     return {"head": [{"t": label}, {"t": "Jobs", "r": 1}, {"t": "Contract", "r": 1}, {"t": "Est. margin", "r": 1},
                      {"t": "After actual cost", "r": 1}, {"t": "Gross profit", "r": 1}, {"t": "GP / sched. day", "r": 1}, {"t": "Ran 10%+ over", "r": 1}],
             "rows": [[C(r["k"], "text", strong=True), C(r["jobs"], "int"), C(r["contract"], "money"), C(r["em"], "pct1"),
@@ -675,22 +645,27 @@ def ideal(ctx):
     yr = {y: _bucket_rows([j for j in js if j["year"] == y], "year") for y in (2025, 2026)}
     em_y = {y: (yr[y][0]["em"] if yr[y] else None) for y in yr}
     am_y = {y: (yr[y][0]["am"] if yr[y] else None) for y in yr}
-    s1 = {"key": "ideal_size", "title": "Which jobs pay best: size and duration", "prelim": True,
+    s1 = {"key": "ideal_size", "title": "Which jobs pay best: size and duration (finished since Jan 2025)", "prelim": True,
           "headline": sweet,
-          "blocks": [{"type": "table", **_btable(size, "Contract size")}, {"type": "table", **_btable(dur, "Scheduled length")}],
+          "blocks": [{"type": "table", **_btable(size, "Contract size")}, {"type": "table", **_btable(dur, "Scheduled length", js)}],
           "note": f"{len(js)} finished jobs ({n25} from 2025, {len(js) - n25} from 2026) that ended 45+ days ago with an estimate and costs in QuickBooks. "
                   "After actual cost = contract less QuickBooks costs tagged to the job (preliminary: the actual-margin rule isn't final); compare buckets on it, because 2025 estimates carry less cost detail "
                   f"(estimated margin {_pct(em_y[2025], 1)} in 2025 vs {_pct(em_y[2026], 1)} in 2026; after actual cost {_pct(am_y[2025], 1)} vs {_pct(am_y[2026], 1)}). GP per scheduled day = gross profit / calendar days from first to last scheduled day.",
           "source": "Accepted QuickBooks estimates (contract, estimated cost), QuickBooks bills and card purchases tagged to each job, Project Setup dates.",
           "links": [_link("Margins & job cost", "#/financials?tab=margins"), _link("Estimating", "#/estimating")]}
-    s2 = {"key": "ideal_type", "title": "Which jobs pay best: type of work and travel", "prelim": True,
+    cy = {y: sum(j["contract"] for j in js if j["year"] == y) for y in (2025, 2026)}
+    ctot = sum(cy.values())
+    s2 = {"key": "ideal_type", "title": "Which jobs pay best: type of work and travel (finished since Jan 2025)", "prelim": True,
           "headline": (f"{best_t['k']} jobs keep the most after cost ({_pct(best_t['am'], 1)}); {worst_t['k']} the least ({_pct(worst_t['am'], 1)}). "
                        + (lambda t: f"Out-of-town jobs keep {_pct(t[0]['am'], 1)} vs {_pct(t[1]['am'], 1)} local." if len(t) == 2 else "")(
                            sorted(trv, key=lambda r: r["k"] != "Out of town (lodging)")))
                        + (lambda r: f" Rack installation, the most common job ({r['jobs']}), keeps {_pct(r['am'], 1)} and {_pct(r['over'])} of them ran 10%+ over." if r else "")(
                            next((r for r in typ if r["k"] == "Rack installation"), None)) if best_t else "",
-          "blocks": [{"type": "table", "cls": "rc-dense", **_btable(typ, "Type of work")}, {"type": "table", "cls": "rc-dense", **_btable(trv, "Travel")}],
-          "source": "Type of work read from won quote titles and estimate scope lines (first keyword match); dealer vs end-user customer isn't recorded in the app, so not split. Costs as on the previous slide.",
+          "blocks": [{"type": "table", "cls": "rc-dense", **_btable(typ, "Type of work", js)}, {"type": "table", "cls": "rc-dense", **_btable(trv, "Travel")}],
+          "note": f"These contracts don't add up to 2026 bookings, on purpose. The {_m(ctot)} is the contracts of {len(js)} jobs that FINISHED from Jan 2025 to 45 days ago: {_m(cy[2025])} finished in 2025 and {_m(cy[2026])} in 2026. "
+                  f"Bookings ({_m(ctx['bookings26'])} in 2026) counts estimates customers ACCEPTED this year, including jobs still running or not started. "
+                  "Financials > Margins & job cost shows the two side by side for any dates. A job with rack and wire guidance work is one type, at its whole contract, because costs are tagged to the job.",
+          "source": "Type of work = the largest labor line on the accepted estimates (the quote title when the line doesn't say); dealer vs end-user customer isn't recorded in the app, so not split. Costs as on the previous slide.",
           "links": [_link("Pipeline", "#/pipeline"), _link("Estimating", "#/estimating")]}
     ctx["job_attrs"] = js
     return s1, s2

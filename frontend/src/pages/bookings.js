@@ -17,6 +17,8 @@ import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C, day, money0, money2, kpis } from "../utils/ui.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
 import { openEstimatePane } from "../utils/estimate-pane.js";
+import { finNotesHtml, wireFinNotes } from "../utils/fin-notes.js";
+import "../utils/jt-view.js";
 import { mountYearLines } from "../utils/year-lines.js";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -110,8 +112,10 @@ export async function bookingsPage(routeFn) {
       <div id="bkND"></div>
       <div id="bkDrill"></div>
       ${howHtml()}
+      ${finNotesHtml()}
       ${pastDueHtml(pd)}`;
     bind();
+    wireFinNotes(root, () => ({ start: `${s.year}-01-01`, end: isCur ? "" : `${s.year}-12-31` }));
     if (st.tr) mountYearLines(root.querySelector("#bkTrend"), st.tr, st.lines ||= {}, (y, m, kind) => showDrill(`${y}-${m}-${kind}`));
     if (st.nd) drawNoDate();
     if (st.drill) showDrill(st.drill, false);

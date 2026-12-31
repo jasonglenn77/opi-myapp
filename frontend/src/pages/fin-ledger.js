@@ -13,6 +13,8 @@ import { api } from "../api.js";
 import { setShell } from "../shell.js";
 import { escapeHtml as esc } from "../utils/html.js";
 import { chip, C, day, money0, kpis, projectLink } from "../utils/ui.js";
+import { finNotesHtml, wireFinNotes } from "../utils/fin-notes.js";
+import "../utils/jt-view.js";
 import { finTabsHtml } from "../utils/fin-tabs.js";
 import { exportFinancialRows } from "../utils/financial-export.js";
 
@@ -108,7 +110,7 @@ export async function finLedgerPage(routeFn) {
         ${list.length > st.limit ? `<div class="px-4 py-3 border-t border-black/10 text-sm text-black/55">Showing ${st.limit} of ${list.length}. <button type="button" class="pd-btn ml-2" id="flMore">Show all</button></div>` : ""}
       </section>
       <p class="text-xs text-white/50 mt-3" style="max-width:60rem">Contract = accepted estimates in QuickBooks. Invoiced and cost = QuickBooks invoices, and the bills, checks and card charges tagged to the project, refreshed at each QuickBooks sync. Profit so far = invoiced minus cost, so a job still being billed shows low until it's done; finished jobs' margins are on the Margins &amp; job cost tab. Status comes from Project Setup and Closeout.
-        <a class="text-white/70 underline" href="#/financials?tab=ledger&amp;v=old">Open the old ledger</a></p>`;
+        <a class="text-white/70 underline" href="#/financials?tab=ledger&amp;v=old">Open the old ledger</a></p>${finNotesHtml()}`;
     bind();
   }
 
@@ -161,6 +163,7 @@ export async function finLedgerPage(routeFn) {
   }
 
   function bind() {
+    wireFinNotes(root);
     root.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => { st.status = b.dataset.st; st.open = null; render(); }));
     root.querySelectorAll("[data-sort]").forEach((b) => b.addEventListener("click", () => {
       const k = b.dataset.sort;
