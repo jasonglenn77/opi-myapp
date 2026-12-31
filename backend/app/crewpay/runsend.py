@@ -113,7 +113,8 @@ def xlsx(on, rows, stamp, note=None):
             ws.append([_clean(r["crew"]), _clean(r["job"]), _clean(r["estimate"] or ""), r["labor"], r["housing"] or 0, r["got"] or 0,
                        to_pay(r), _clean((r["why"] if group is held else r["note"]) or "")])
         last = ws.max_row
-        ws.append(["Total", None, None, *[f"=SUM({c}{first}:{c}{last})" for c in "DEFG"]])
+        # plain numbers, not formulas: phone and email previews show a formula blank
+        ws.append(["Total", None, None, *[round(sum(float(r[k] or 0) for r in group), 2) for k in ("labor", "housing", "got")], total(group)])
         for c in ws[ws.max_row]:
             c.font = bold
         for row in ws.iter_rows(min_row=first, max_row=last + 1, min_col=4, max_col=7):
