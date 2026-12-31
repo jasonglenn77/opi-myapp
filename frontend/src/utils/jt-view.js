@@ -47,7 +47,7 @@ const CSS = `
 .jt-leg{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:rgba(0,0,0,.55);margin-top:6px}
 .jt-leg span{display:inline-flex;align-items:center;gap:5px}.jt-leg b{display:inline-block;width:10px;height:10px;border-radius:3px}
 .jt-btnrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-@media (max-width:640px){.jt-panel{width:100vw}.jt-body{padding:10px 8px 40px}}
+@media (max-width:640px){#jtRoot section.card,#jtRoot .grid>*{min-width:0;overflow-x:auto}#jtRoot #jtMonths{max-width:100%}.jt-panel{width:100vw}.jt-body{padding:10px 8px 40px}}
 `;
 (function inject() {
   if (document.getElementById("jt-css")) return;
