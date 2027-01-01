@@ -40,7 +40,7 @@ ESTIMATE_DEFAULTS = {
 ESTIMATE_DEFAULT_COLS = ", ".join(ESTIMATE_DEFAULTS)
 ESTIMATE_DEFAULT_VALS = ", ".join(f":{k}" for k in ESTIMATE_DEFAULTS)
 
-# Quote numbers: app/estimates/numbers.py (checks the live B151 before giving one out).
+# Quote numbers: app/estimates/numbers.py (app quotes start at 9000).
 from app.estimates.numbers import next_quote_number  # noqa: E402,F401 - used by the create paths
 
 

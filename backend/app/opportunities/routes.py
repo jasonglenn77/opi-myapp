@@ -472,7 +472,7 @@ def start_quote(opp_id: int, user=Depends(get_current_user)):
             c_first = parts[0] if parts else None
             c_last = " ".join(parts[1:]) if len(parts) > 1 else None
         # App-mint a quote number if this opportunity doesn't already have one
-        # (seeded rows keep their legacy 72xx; new app quotes get 8000+).
+        # (seeded rows keep their legacy 72xx; new app quotes get 9000+).
         qnum = o["quote_number"] or next_quote_number(conn)
         res = conn.execute(text(f"""
             INSERT INTO estimates
